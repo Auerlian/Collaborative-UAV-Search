@@ -1,4 +1,4 @@
-# Robotics team starter
+# Collaborative UAV Search — Group 4
 
 A shared Gazebo room and a basic drone for individual development. No search,
 SLAM, mission controller, dashboard or experiment results are included.
@@ -67,11 +67,88 @@ Check sensors with `ros2 topic hz /drone_0/scan` and `ros2 topic hz /drone_0/ima
 
 ## Where each person starts
 
-- Flight: `drone.sdf` and `test_drone.py`; replace the diagnostic pilot with your flight interface.
-- SLAM: add estimated odometry, sensor transforms and mapping using the lidar.
-- Environment: edit `world.sdf`; agree changes with the team so comparisons use the same room.
-- Vision: consume the RGB image and detect the pink block; there are no supplied detections.
-- Search and coordination: add your own nodes once pose and map topics are agreed.
+These proposed responsibilities follow the group proposal. Confirm them together
+before starting; the starter does not contain the future components listed below.
+
+| Owner | Area | First useful result | Main boundary |
+| --- | --- | --- | --- |
+| Abdal Suleiman | Drone model, flight and safety | One drone takes off, reaches a supplied waypoint, stops and lands. | Owns `drone.sdf` and the flight node; only this node sends velocity commands. |
+| Ahmad Suleiman | Localisation and shared mapping | Publish estimated pose and TF, then a lidar map for one drone. | Owns odometry, SLAM and map composition; documents coordinate frames. |
+| Alex Burnet | Environment | Everyone can run the same room, obstacles and target positions. | Owns `world.sdf`; keep a fixed baseline before adding generated worlds. |
+| Ruixin Ma | Computer vision | Detect the pink block from camera pixels and publish a detection. | Owns detector and camera calibration; no simulator labels or true target coordinates as detector inputs. |
+| Jiahe Fan | Search planning | Choose a reachable unexplored location from a map. | Owns frontier extraction and search scoring; proposes goals rather than flying drones. |
+| James Lapslie | Fleet coordination and integration | Assign different goals to drones, track status and reassign work after a failure. | Owns assignment and launch integration in `start.py`; does not duplicate flight or search algorithms. |
+
+Keep each new area in one small module initially. Add files when the functionality
+needs them, rather than creating empty packages for every planned feature.
+
+## Interfaces to agree before integration
+
+The topics above are already present. The topics below are a proposed contract
+for future work, not implemented functionality. Use metres and radians. Treat
+`map` as the agreed shared planning frame once localisation provides it.
+
+| Producer → consumer | Proposed interface | Meaning |
+| --- | --- | --- |
+| Localisation → flight, search, coordination | `/drone_i/pose_estimate`, `nav_msgs/msg/Odometry` | Estimated pose in the shared planning frame. Localisation also owns the sensor TF tree. |
+| Mapping → flight, search, coordination | `/map`, `nav_msgs/msg/OccupancyGrid` | Shared map, initially from one drone. |
+| Vision → target tracking | `/drone_i/detections`, `vision_msgs/msg/Detection2DArray` | Image-space detections with frame, timestamp and score. Converting pixels to world locations needs a separately agreed depth / target-plane assumption. |
+| Search → coordination | `/search/candidates`, `geometry_msgs/msg/PoseArray` | Candidate viewpoints in the shared planning frame. Keep scores in-process at first or agree a scored message when needed. |
+| Coordination → flight | `/drone_i/goal`, `geometry_msgs/msg/PoseStamped` | Assigned position and heading. |
+| Flight → coordination | `/drone_i/status`, `std_msgs/msg/String` | Repeated heartbeat: READY, MOVING, REACHED, BLOCKED or HOLD. Agree rate and timeout together. |
+
+Use `use_sim_time:=true` for simulation nodes. Agree the odometry source, TF
+ownership and map alignment before multiple drones use one map. Known starting
+pads are a reasonable first alignment assumption if documented. Ground truth
+remains on `/evaluation/*` for diagnostics and evaluation only.
+
+## Team workflow
+
+1. Everyone clones this repository and reproduces the take-off test unchanged.
+2. Create one issue for a small task, with one owner and a clear pass condition.
+3. Start a branch from the latest `main`, for example `flight/waypoints`,
+   `slam/pose`, `world/room`, `vision/pink-target`, `search/frontiers` or
+   `coordination/assignments`.
+4. Commit working steps with descriptions of what changed. Push your branch and
+   open a pull request into `main`; ask another teammate to review it.
+5. Include the command you ran, its result and any limitations in the pull request.
+   James checks integration when launch files or shared interfaces change.
+6. Merge after review and a relevant simulation check. Keep `main` runnable;
+   avoid direct pushes and force pushes to it. This is a team convention unless
+   repository rules are configured separately.
+
+Basic branch workflow:
+
+```bash
+git switch main
+git pull --ff-only
+git switch -c vision/pink-target
+# Make and test your changes.
+git add your_changed_file.py
+git commit -m "Detect pink target in camera images"
+git push -u origin vision/pink-target
+```
+
+Open the pull request on GitHub. Before the next task, update `main` and make a
+new branch. Coordinate changes to `start.py`, `world.sdf`, `drone.sdf` and topic
+names before editing them in parallel. Do not commit build folders, bags or videos;
+agree a separate location for large recorded data. Document external assets and
+AI assistance in the work they supported.
+
+## Integration milestones
+
+1. **Baseline:** all six members can launch and test the unchanged starter.
+2. **Single drone:** estimated pose and map, waypoint flight, and an image-based
+   detection work separately, then together. Search selects a goal and flight reaches it.
+3. **Three drones:** namespaces and map alignment are correct; the coordinator
+   assigns different goals and handles repeated target detections.
+4. **Recovery and evaluation:** stop one drone, show reassignment, and compare
+   one-drone versus three-drone search on the same fixed worlds. Record completion
+   time, targets found, collisions and localisation error across repeated runs.
+
+Meet briefly each week to demonstrate current code from `main`, integrate one
+small change at a time and agree the next tasks. Keep advanced environments,
+moving targets and learning-based search until the basic mission works.
 
 To try a different compatible SDF, run `python3 start.py --model /absolute/path/drone.sdf`.
 The replacement must use the `drone_0` model / topic naming convention and supply
