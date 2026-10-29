@@ -10,7 +10,7 @@ from furniture_catalogue import CATALOGUE
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.6'
+GENERATOR_VERSION = '0.7'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -572,6 +572,8 @@ def furnish(room, kind, zones, rng):
     inside = (room.x + t, room.y + t, room.x + room.w - t, room.y + room.h - t)
     placed = []
     for item in CATALOGUE[kind]:
+        if not item.required and rng.random() >= item.chance:
+            continue
         wanted = rng.randint(item.min_count, item.max_count)
         done = 0
         for _ in range(wanted):

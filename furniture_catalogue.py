@@ -53,49 +53,52 @@ class Item:
 
     placement is 'wall' (back against a wall), 'centre' (open floor, away from the walls) or
     'front_of' (in front of the parent model, facing it: on any side if the parent has no back).
-    Each room gets a random count between min_count and max_count. alternatives are tried, in order,
-    when model does not fit. If a required item cannot be placed, the room's type is changed.
+    A room includes the item with probability chance, and then places a random count between
+    min_count and max_count. alternatives are tried, in order, when model does not fit.
+    Required items are always included; if one cannot be placed, the room's type is changed.
     """
     model: Model
     placement: str
     min_count: int = 1
     max_count: int = 1
+    chance: float = 1.0
     required: bool = False
     parent: Model = None
     alternatives: tuple = ()
 
 
+# Required items come first so they get the pick of the walls.
 CATALOGUE = {
     'bedroom': [
         Item(BED, 'wall', required=True, alternatives=(SINGLE_BED,)),
-        Item(BEDSIDE_TABLE, 'wall', 0, 2),
-        Item(DRAWER, 'wall', 0, 1),
+        Item(BEDSIDE_TABLE, 'wall', 1, 2, chance=0.9),
+        Item(DRAWER, 'wall', chance=0.6),
     ],
     'bathroom': [
         Item(TOILET, 'wall', required=True),
-        Item(BATHTUB, 'wall', 0, 1),
+        Item(BATHTUB, 'wall', chance=0.8),
     ],
     'kitchen': [
         Item(OVEN, 'wall', required=True),
         Item(REFRIGERATOR, 'wall', required=True),
-        Item(KITCHEN_SINK, 'wall', 0, 1),
-        Item(KITCHEN_COUNTERTOP, 'wall', 0, 1),
+        Item(KITCHEN_COUNTERTOP, 'wall', chance=0.9),  # before the sink: it needs the longest free wall
+        Item(KITCHEN_SINK, 'wall', chance=0.9),
     ],
     'dining_room': [
         Item(TABLE, 'centre', required=True),
         Item(DINING_CHAIR, 'front_of', 2, 6, parent=TABLE),
-        Item(CABINET, 'wall', 0, 1),
+        Item(CABINET, 'wall', chance=0.5),
     ],
     'living_room': [
         Item(SOFA, 'wall', required=True),
-        Item(COFFEE_TABLE, 'front_of', 0, 1, parent=SOFA),
-        Item(ARMCHAIR, 'wall', 0, 2),
-        Item(TV_STAND, 'wall', 0, 1),
-        Item(BOOKSHELF, 'wall', 0, 1),
+        Item(COFFEE_TABLE, 'front_of', parent=SOFA, chance=0.8),
+        Item(ARMCHAIR, 'wall', 1, 2, chance=0.7),
+        Item(TV_STAND, 'wall', chance=0.6),
+        Item(BOOKSHELF, 'wall', chance=0.5),
     ],
     'cupboard': [
         Item(SQUARE_SHELF, 'wall', 1, 3, required=True),
-        Item(BOOKSHELF, 'wall', 0, 1),
+        Item(BOOKSHELF, 'wall', chance=0.5),
     ],
     'corridor': [],  # kept clear for flying
 }
