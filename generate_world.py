@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.3'
+GENERATOR_VERSION = '0.4'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -25,12 +25,13 @@ EPS = 1e-6
 
 CUPBOARD = 'cupboard'
 CORRIDOR = 'corridor'
-GENERAL_TYPES = ('bedroom', 'living_room', 'kitchen', 'dining_room')
+GENERAL_TYPES = ('bedroom', 'bathroom', 'living_room', 'kitchen', 'dining_room')
 # Floor tint per room type for --colour-rooms. Pink is avoided because the target is pink.
 ROOM_COLOURS = {
     CUPBOARD: '0.550 0.450 0.350 1',
     CORRIDOR: '0.600 0.600 0.600 1',
     'bedroom': '0.600 0.750 0.900 1',
+    'bathroom': '0.550 0.850 0.850 1',
     'living_room': '0.650 0.850 0.600 1',
     'kitchen': '0.950 0.900 0.600 1',
     'dining_room': '0.950 0.750 0.550 1',
