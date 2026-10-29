@@ -6,9 +6,11 @@ from pathlib import Path
 import random
 import xml.etree.ElementTree as ET
 
+from furniture_catalogue import CATALOGUE
+
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.5'
+GENERATOR_VERSION = '0.6'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -18,6 +20,12 @@ MIN_CORRIDOR_LENGTH = 6.0
 DOOR_WIDTH = 1.0
 DOOR_HEIGHT = 2.1
 DOOR_MARGIN = 0.3  # minimum solid wall between a door and the end of the shared wall
+DOOR_CLEARANCE = 1.0  # furniture stays this far back from a doorway, on both sides
+WALL_GAP = 0.02  # gap between a wall and furniture placed against it
+ITEM_GAP = 0.1  # minimum gap between two pieces of furniture
+FRONT_GAP = 0.3  # gap between a 'front_of' item and the furniture it faces
+CENTRE_CLEARANCE = 0.8  # 'centre' furniture stays this far from the walls
+PLACEMENT_ATTEMPTS = 30
 OUTER_WALL_COLOUR = '0.700 0.700 0.750 1'
 INNER_WALL_COLOUR = '0.600 0.700 0.800 1'
 FLOOR_COLOUR = '0.800 0.800 0.800 1'
@@ -109,6 +117,16 @@ class Door:
     axis: str
     coord: float
     centre: float
+
+
+@dataclass
+class Placed:
+    """A piece of furniture: model origin at (x, y) turned by yaw, covering rect (x0, y0, x1, y1)."""
+    model: object
+    x: float
+    y: float
+    yaw: float
+    rect: tuple
 
 
 def snap(value, grid):
@@ -421,12 +439,17 @@ def plan_doors(rooms, types, shared, rng, s):
     return doors
 
 
-def validate(rooms, types, doors):
-    """Raise ValueError if a room or door rule is broken or a room cannot be reached."""
+def door_counts(rooms, doors):
     count = [0] * len(rooms)
     for door in doors:
         count[door.a] += 1
         count[door.b] += 1
+    return count
+
+
+def validate(rooms, types, doors):
+    """Raise ValueError if a room or door rule is broken or a room cannot be reached."""
+    count = door_counts(rooms, doors)
     for i, kind in enumerate(types):
         if kind in LEAF_TYPES and count[i] != 1:
             raise ValueError(f'room_{i} is a {kind} with {count[i]} doors')
@@ -439,6 +462,175 @@ def validate(rooms, types, doors):
     if len(set(components(set(range(len(rooms))), door_links).values())) != 1:
         raise ValueError('some rooms cannot be reached through doors')
     return count
+
+
+SIDE_DIRECTIONS = {'+x': (1, 0), '-x': (-1, 0), '+y': (0, 1), '-y': (0, -1)}
+
+
+def turn(x, y, yaw):
+    c, s = round(math.cos(yaw)), round(math.sin(yaw))  # yaw is always a multiple of 90 degrees
+    return c * x - s * y, s * x + c * y
+
+
+def place_box(model, yaw, cx, cy):
+    """Place model turned by yaw with its bounding box centred on (cx, cy)."""
+    w, d = model.size[:2]
+    if abs(math.sin(yaw)) > 0.5:
+        w, d = d, w
+    ox, oy = turn(*model.centre, yaw)
+    return Placed(model, cx - ox, cy - oy, yaw, (cx - w / 2, cy - d / 2, cx + w / 2, cy + d / 2))
+
+
+def yaw_for_back(model, direction):
+    """Yaw that turns the model's back to point along direction (a unit (x, y) vector)."""
+    bx, by = SIDE_DIRECTIONS[model.back or '-y']
+    return (math.atan2(direction[1], direction[0]) - math.atan2(by, bx)) % (2 * math.pi)
+
+
+def footprint(model, yaw):
+    w, d = model.size[:2]
+    return (d, w) if abs(math.sin(yaw)) > 0.5 else (w, d)
+
+
+def propose(item, model, inside, placed, rng):
+    """One random candidate position for model (item's model or an alternative) inside the rectangle inside."""
+    x0, y0, x1, y1 = inside
+    if item.placement == 'wall':
+        direction = rng.choice(list(SIDE_DIRECTIONS.values()))  # from the room into the chosen wall
+        yaw = yaw_for_back(model, direction)
+        w, d = footprint(model, yaw)
+        if w > x1 - x0 or d > y1 - y0:
+            return None
+        if direction[0]:
+            cx = x1 - w / 2 - WALL_GAP if direction[0] > 0 else x0 + w / 2 + WALL_GAP
+            cy = rng.uniform(y0 + d / 2, y1 - d / 2)
+        else:
+            cy = y1 - d / 2 - WALL_GAP if direction[1] > 0 else y0 + d / 2 + WALL_GAP
+            cx = rng.uniform(x0 + w / 2, x1 - w / 2)
+        return place_box(model, yaw, cx, cy)
+    if item.placement == 'centre':
+        yaw = rng.choice((0.0, math.pi / 2))
+        w, d = footprint(model, yaw)
+        m = CENTRE_CLEARANCE
+        if w + 2 * m > x1 - x0 or d + 2 * m > y1 - y0:
+            return None
+        return place_box(model, yaw, rng.uniform(x0 + m + w / 2, x1 - m - w / 2),
+                         rng.uniform(y0 + m + d / 2, y1 - m - d / 2))
+    parents = [p for p in placed if p.model == item.parent]
+    if not parents:
+        return None
+    parent = rng.choice(parents)
+    if parent.model.back:
+        bx, by = SIDE_DIRECTIONS[parent.model.back]
+        direction = turn(-bx, -by, parent.yaw)  # the parent's front
+    else:
+        direction = rng.choice(list(SIDE_DIRECTIONS.values()))
+    yaw = yaw_for_back(model, direction)  # back away from the parent, so it faces it
+    w, d = footprint(model, yaw)
+    px0, py0, px1, py1 = parent.rect
+    if direction[0]:
+        cx = (px1 + FRONT_GAP + w / 2) if direction[0] > 0 else (px0 - FRONT_GAP - w / 2)
+        cy = rng.uniform(min(py0 + d / 2, (py0 + py1) / 2), max(py1 - d / 2, (py0 + py1) / 2))
+    else:
+        cy = (py1 + FRONT_GAP + d / 2) if direction[1] > 0 else (py0 - FRONT_GAP - d / 2)
+        cx = rng.uniform(min(px0 + w / 2, (px0 + px1) / 2), max(px1 - w / 2, (px0 + px1) / 2))
+    return place_box(model, yaw, cx, cy)
+
+
+def overlaps(a, b, gap=0.0):
+    return a[0] < b[2] + gap and b[0] < a[2] + gap and a[1] < b[3] + gap and b[1] < a[3] + gap
+
+
+def door_zones(doors):
+    """Floor areas in front of each doorway, on both sides, that furniture must keep clear."""
+    zones = []
+    for door in doors:
+        half = DOOR_WIDTH / 2 + 0.1
+        if door.axis == 'x':
+            zones.append((door.coord - DOOR_CLEARANCE, door.centre - half, door.coord + DOOR_CLEARANCE, door.centre + half))
+        else:
+            zones.append((door.centre - half, door.coord - DOOR_CLEARANCE, door.centre + half, door.coord + DOOR_CLEARANCE))
+    return zones
+
+
+def place_one(item, inside, placed, zones, rng):
+    """Try item's model, then each alternative, PLACEMENT_ATTEMPTS times; return the placement or None."""
+    for model in (item.model,) + item.alternatives:
+        for _ in range(PLACEMENT_ATTEMPTS):
+            p = propose(item, model, inside, placed, rng)
+            if (p and inside[0] - EPS <= p.rect[0] and inside[1] - EPS <= p.rect[1]
+                    and p.rect[2] <= inside[2] + EPS and p.rect[3] <= inside[3] + EPS
+                    and not any(overlaps(p.rect, q.rect, ITEM_GAP) for q in placed)
+                    and not any(overlaps(p.rect, z) for z in zones)):
+                return p
+    return None
+
+
+def furnish(room, kind, zones, rng):
+    """Place the catalogue furniture for kind in room; None if a required item does not fit."""
+    t = WALL_THICKNESS / 2
+    inside = (room.x + t, room.y + t, room.x + room.w - t, room.y + room.h - t)
+    placed = []
+    for item in CATALOGUE[kind]:
+        wanted = rng.randint(item.min_count, item.max_count)
+        done = 0
+        for _ in range(wanted):
+            p = place_one(item, inside, placed, zones, rng)
+            if p is None:
+                break  # no room for another of this item
+            placed.append(p)
+            done += 1
+        if item.required and done < item.min_count:
+            return None
+    return placed
+
+
+def furnish_rooms(rooms, types, doors, rng):
+    """Furnish every room, in place changing the type of any room whose required furniture won't fit.
+
+    A room that fails tries other types that keep the door rules (cupboards and bathrooms need exactly
+    one door) and the type limits. Afterwards any missing must-have type (kitchen, living room,
+    bathroom, bedroom) is moved to another room that can take it, if one exists.
+    Returns (furniture per room, list of messages about type changes).
+    """
+    zones = door_zones(doors)
+    door_count = door_counts(rooms, doors)
+    notes = []
+
+    def allowed(i, kind):
+        if kind == CORRIDOR or (kind in LEAF_TYPES and door_count[i] != 1):
+            return False
+        return not (kind in (KITCHEN, DINING_ROOM) and kind in types)
+
+    furniture = []
+    for i, room in enumerate(rooms):
+        items = furnish(room, types[i], zones, rng)
+        if items is None:
+            for kind in (BEDROOM, LIVING_ROOM, DINING_ROOM, BATHROOM, CUPBOARD):
+                if kind != types[i] and allowed(i, kind):
+                    items = furnish(room, kind, zones, rng)
+                    if items is not None:
+                        notes.append(f'room_{i}: {types[i]} furniture did not fit, now a {kind}')
+                        types[i] = kind
+                        break
+            else:
+                notes.append(f'room_{i}: no furniture fits, left empty as a {types[i]}')
+                items = []
+        furniture.append(items)
+
+    for kind in (KITCHEN, LIVING_ROOM, BATHROOM, BEDROOM):
+        if kind in types:
+            continue
+        spare = [i for i, k in enumerate(types) if k in GENERAL_TYPES and types.count(k) > 1 and allowed(i, kind)]
+        for i in spare:
+            items = furnish(rooms[i], kind, zones, rng)
+            if items is not None:
+                notes.append(f'room_{i}: {types[i]} changed to {kind} so the map has one')
+                types[i], furniture[i] = kind, items
+                break
+        else:
+            notes.append(f'no room can take a {kind}')
+    return furniture, notes
 
 
 def sub(parent, tag, text=None, **attrs):
@@ -487,7 +679,7 @@ def wall_boxes(wall, doors):
     return boxes
 
 
-def build_sdf(rooms, types, walls, doors, s, world_name, colour_rooms):
+def build_sdf(rooms, types, walls, doors, furniture, s, world_name, colour_rooms):
     sdf = ET.Element('sdf', version='1.9')
     world = sub(sdf, 'world', name=world_name)
     physics = sub(world, 'physics', name='4ms', type='ignored')
@@ -518,17 +710,28 @@ def build_sdf(rooms, types, walls, doors, s, world_name, colour_rooms):
                          ROOM_COLOURS[kind])
     for wall in walls:
         static_model(world, wall.name, wall_boxes(wall, doors), wall.colour)
+    for i, items in enumerate(furniture):
+        for k, p in enumerate(items):
+            include = sub(world, 'include')
+            sub(include, 'uri', p.model.uri)
+            sub(include, 'name', f'room_{i}_{p.model.name.lower().replace(" ", "_")}_{k}')
+            sub(include, 'pose', f'{p.x:.3f} {p.y:.3f} 0 0 0 {p.yaw:.4f}')
+            sub(include, 'static', 'true')
     ET.indent(sdf, space='  ')
     return ET.ElementTree(sdf)
 
 
 def generate(seed, s):
-    """Return (rooms, types, walls, doors) for the seed. Each stage uses its own seeded random stream."""
+    """Return (rooms, types, walls, doors, furniture, notes) for the seed.
+
+    Each stage uses its own seeded random stream, so changing a later stage leaves earlier ones alone.
+    """
     rooms, walls = generate_layout(seed, s)
     shared = find_shared_walls(rooms)
     types = assign_room_types(rooms, shared, random.Random(f'{seed}:types'), s)
     doors = plan_doors(rooms, types, shared, random.Random(f'{seed}:doors'), s)
-    return rooms, types, walls, doors
+    furniture, notes = furnish_rooms(rooms, types, doors, random.Random(f'{seed}:furniture'))
+    return rooms, types, walls, doors, furniture, notes
 
 
 def main():
@@ -550,13 +753,17 @@ def main():
     parser.add_argument('--extra-door-chance', type=float, default=defaults.extra_door_chance,
                         help='chance of a door on each wall left out of the spanning tree (0 to 1)')
     parser.add_argument('--colour-rooms', action='store_true', help='tint each floor by room type, for checking')
+    parser.add_argument('--no-furniture', action='store_true',
+                        help='leave out the furniture (it is downloaded from Gazebo Fuel on first use)')
     parser.add_argument('--output', type=Path, default=ROOT / 'generated_world.sdf')
     args = parser.parse_args()
     s = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
 
-    rooms, types, walls, doors = generate(args.seed, s)
+    rooms, types, walls, doors, furniture, notes = generate(args.seed, s)
     door_count = validate(rooms, types, doors)
-    tree = build_sdf(rooms, types, walls, doors, s, 'generated_world', args.colour_rooms)
+    if args.no_furniture:
+        furniture = [[] for _ in rooms]
+    tree = build_sdf(rooms, types, walls, doors, furniture, s, 'generated_world', args.colour_rooms)
     settings_text = ' '.join(f'{k}={v}' for k, v in asdict(s).items())
     with open(args.output, 'w', encoding='utf-8') as f:
         f.write("<?xml version='1.0' encoding='UTF-8'?>\n")
@@ -566,7 +773,9 @@ def main():
           f'(seed {args.seed}).')
     for i, (room, kind) in enumerate(zip(rooms, types)):
         print(f'  room_{i}: {kind:<12} x={room.x:.1f} y={room.y:.1f} size={room.w:.1f} x {room.h:.1f} m, '
-              f'{door_count[i]} door(s)')
+              f'{door_count[i]} door(s), {len(furniture[i])} furniture')
+    for note in notes:
+        print(f'Note: {note}')
     if max(s.width, s.depth) > GUI_GRID_SIZE:
         print(f'Note: Gazebo\'s GUI grid is {GUI_GRID_SIZE:.0f} m square, so it will not cover the whole map.')
 
