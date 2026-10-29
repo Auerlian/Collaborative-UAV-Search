@@ -1,13 +1,14 @@
 """Generate a seeded indoor world of rooms, corridors and doors using BSP: python3 generate_world.py --seed 7."""
 import argparse
 from dataclasses import asdict, dataclass, fields
+import math
 from pathlib import Path
 import random
 import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.4'
+GENERATOR_VERSION = '0.5'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -25,7 +26,22 @@ EPS = 1e-6
 
 CUPBOARD = 'cupboard'
 CORRIDOR = 'corridor'
-GENERAL_TYPES = ('bedroom', 'bathroom', 'living_room', 'kitchen', 'dining_room')
+BATHROOM = 'bathroom'
+BEDROOM = 'bedroom'
+KITCHEN = 'kitchen'
+DINING_ROOM = 'dining_room'
+LIVING_ROOM = 'living_room'
+GENERAL_TYPES = (BEDROOM, BATHROOM, LIVING_ROOM, KITCHEN, DINING_ROOM)
+LEAF_TYPES = (CUPBOARD, BATHROOM)  # rooms with exactly one door, never passed through
+# Preferred size of each type as a rank among the ordinary rooms: 0 is the smallest, 1 the largest.
+# Rooms near the preferred rank are more likely, not certain, to get that type. Bedrooms take what is left.
+SIZE_TARGETS = {LIVING_ROOM: 1.0, KITCHEN: 0.6, DINING_ROOM: 0.6, BATHROOM: 0.0}
+SIZE_SPREAD = 0.3
+BEDROOMS_PER_BATHROOM = 2.5
+DINING_ROOM_CHANCE = 0.75
+SECOND_LIVING_ROOM_CHANCE = 0.3
+DINING_NEXT_TO_KITCHEN_BOOST = 3.0
+BEDROOM_DOOR_PENALTY = 1.0  # added to a wall's random tree weight per bedroom it opens into
 # Floor tint per room type for --colour-rooms. Pink is avoided because the target is pink.
 ROOM_COLOURS = {
     CUPBOARD: '0.550 0.450 0.350 1',
@@ -231,7 +247,8 @@ def assign_room_types(rooms, shared, rng, s):
     A cupboard has exactly one door, so it may never be the only link between parts of the
     building, and it needs a non-cupboard neighbour to take that door. A corridor needs at
     least two doors, so it keeps at least two non-cupboard neighbours. Cupboards that break
-    these rules are turned back into ordinary rooms.
+    these rules are turned back into ordinary rooms, and then every ordinary room gets a type
+    from fill_general_types.
     """
     neighbours = neighbour_lists(len(rooms), shared)
     types = [None] * len(rooms)
@@ -271,16 +288,83 @@ def assign_room_types(rooms, shared, rng, s):
         else:
             break
 
-    return [t or rng.choice(GENERAL_TYPES) for t in types]
+    fill_general_types(rooms, types, neighbours, rng)
+    return types
+
+
+def door_rules_possible(types, neighbours):
+    """True if every one-door room and corridor can get its doors with the whole building connected."""
+    core = {i for i, kind in enumerate(types) if kind not in LEAF_TYPES}
+    if not core or len(set(components(core, neighbours).values())) != 1:
+        return False
+    for i, kind in enumerate(types):
+        open_count = sum(j in core for j in neighbours[i])
+        if (kind in LEAF_TYPES and open_count == 0) or (kind == CORRIDOR and open_count < 2):
+            return False
+    return True
+
+
+def pick_type_counts(n, rng):
+    """How many of each ordinary type to use for n rooms.
+
+    One kitchen, at least one living room, bedroom and bathroom, at most one dining room, and
+    roughly one bathroom per BEDROOMS_PER_BATHROOM bedrooms. Small maps drop types from the end
+    of (living room, kitchen, bedroom, bathroom).
+    """
+    counts = dict.fromkeys(GENERAL_TYPES, 0)
+    for kind in (LIVING_ROOM, KITCHEN, BEDROOM, BATHROOM)[:n]:
+        counts[kind] = 1
+    rest = max(0, n - 4)
+    if rest and rng.random() < DINING_ROOM_CHANCE:
+        counts[DINING_ROOM] = 1
+        rest -= 1
+    if rest >= 3 and rng.random() < SECOND_LIVING_ROOM_CHANCE:
+        counts[LIVING_ROOM] += 1
+        rest -= 1
+    if n >= 4:
+        sleeping = counts[BEDROOM] + counts[BATHROOM] + rest
+        counts[BATHROOM] = max(1, round(sleeping / (BEDROOMS_PER_BATHROOM + 1)))
+        counts[BEDROOM] = sleeping - counts[BATHROOM]
+    return counts
+
+
+def fill_general_types(rooms, types, neighbours, rng):
+    """Give every untyped room an ordinary type, in place, using weighted random choice by size.
+
+    Types are placed living rooms first, then bathrooms, kitchen and dining room; bedrooms take
+    the rooms left over. A bathroom only goes where its single door keeps the building
+    connected. A type that fits nowhere is skipped and its room becomes a bedroom instead.
+    """
+    general = [i for i, kind in enumerate(types) if kind is None]
+    counts = pick_type_counts(len(general), rng)
+    by_area = sorted(general, key=lambda i: (rooms[i].w * rooms[i].h, i))
+    rank = {i: k / (len(by_area) - 1) if len(by_area) > 1 else 0.5 for k, i in enumerate(by_area)}
+    for kind in (LIVING_ROOM, BATHROOM, KITCHEN, DINING_ROOM):
+        for _ in range(counts[kind]):
+            candidates = [i for i in general if types[i] is None]
+            if kind in LEAF_TYPES:
+                candidates = [i for i in candidates
+                              if door_rules_possible(types[:i] + [kind] + types[i + 1:], neighbours)]
+            if not candidates:
+                continue
+            weights = [math.exp(-((rank[i] - SIZE_TARGETS[kind]) / SIZE_SPREAD) ** 2) for i in candidates]
+            if kind == DINING_ROOM:
+                weights = [w * DINING_NEXT_TO_KITCHEN_BOOST if any(types[j] == KITCHEN for j in neighbours[i])
+                           else w for w, i in zip(weights, candidates)]
+            types[rng.choices(candidates, weights)[0]] = kind
+    for i in general:
+        types[i] = types[i] or BEDROOM
 
 
 def plan_doors(rooms, types, shared, rng, s):
     """Choose which shared walls get a door and where along the wall it goes.
 
-    Non-cupboard rooms are joined by a random spanning tree (Kruskal's algorithm on shuffled,
-    i.e. randomly weighted, walls). Each cupboard then gets one door to a non-cupboard neighbour,
-    extra doors are added between non-cupboard rooms to make loops, and corridors with fewer
-    than two doors get more.
+    Rooms other than cupboards and bathrooms are joined by a minimum spanning tree (Kruskal's
+    algorithm) over randomly weighted walls. Walls into bedrooms weigh more, so bedrooms are
+    joined last and usually get one door rather than becoming a through-route. Each cupboard
+    and bathroom then gets exactly one door, a kitchen and dining room that share a wall get a
+    door between them, extra doors are added (never into bedrooms) to make loops, and corridors
+    with fewer than two doors get more.
     """
     parent = list(range(len(rooms)))
 
@@ -291,32 +375,42 @@ def plan_doors(rooms, types, shared, rng, s):
         return i
 
     def open_wall(k):
-        return types[shared[k].a] != CUPBOARD and types[shared[k].b] != CUPBOARD
+        return types[shared[k].a] not in LEAF_TYPES and types[shared[k].b] not in LEAF_TYPES
+
+    def bedrooms(k):
+        return (types[shared[k].a] == BEDROOM) + (types[shared[k].b] == BEDROOM)
+
+    def door_count(i):
+        return sum(i in (shared[k].a, shared[k].b) for k in chosen)
 
     chosen = set()
-    order = list(range(len(shared)))
-    rng.shuffle(order)
-    for k in order:
+    weight = [rng.random() + BEDROOM_DOOR_PENALTY * bedrooms(k) for k in range(len(shared))]
+    for k in sorted(range(len(shared)), key=lambda k: weight[k]):
         ra, rb = root(shared[k].a), root(shared[k].b)
         if open_wall(k) and ra != rb:
             parent[ra] = rb
             chosen.add(k)
 
     for i, kind in enumerate(types):
-        if kind == CUPBOARD:
+        if kind in LEAF_TYPES:
             options = [k for k, w in enumerate(shared)
-                       if i in (w.a, w.b) and types[w.b if w.a == i else w.a] != CUPBOARD]
+                       if i in (w.a, w.b) and types[w.b if w.a == i else w.a] not in LEAF_TYPES]
             chosen.add(rng.choice(options))
 
+    for k, w in enumerate(shared):
+        if {types[w.a], types[w.b]} == {KITCHEN, DINING_ROOM}:
+            chosen.add(k)
+
     for k in range(len(shared)):
-        if k not in chosen and open_wall(k) and rng.random() < s.extra_door_chance:
+        if k not in chosen and open_wall(k) and not bedrooms(k) and rng.random() < s.extra_door_chance:
             chosen.add(k)
 
     for i, kind in enumerate(types):
         if kind == CORRIDOR:
             options = [k for k, w in enumerate(shared) if i in (w.a, w.b) and open_wall(k) and k not in chosen]
             rng.shuffle(options)
-            while sum(i in (shared[k].a, shared[k].b) for k in chosen) < 2:
+            options.sort(key=lambda k: -bedrooms(k))  # pop() takes walls that avoid bedrooms first
+            while door_count(i) < 2:
                 chosen.add(options.pop())
 
     doors = []
@@ -328,16 +422,19 @@ def plan_doors(rooms, types, shared, rng, s):
 
 
 def validate(rooms, types, doors):
-    """Raise ValueError if the door rules are broken or a room cannot be reached."""
+    """Raise ValueError if a room or door rule is broken or a room cannot be reached."""
     count = [0] * len(rooms)
     for door in doors:
         count[door.a] += 1
         count[door.b] += 1
     for i, kind in enumerate(types):
-        if kind == CUPBOARD and count[i] != 1:
-            raise ValueError(f'room_{i} is a cupboard with {count[i]} doors')
+        if kind in LEAF_TYPES and count[i] != 1:
+            raise ValueError(f'room_{i} is a {kind} with {count[i]} doors')
         if kind == CORRIDOR and count[i] < 2:
             raise ValueError(f'room_{i} is a corridor with {count[i]} doors')
+    for kind in (KITCHEN, DINING_ROOM):
+        if types.count(kind) > 1:
+            raise ValueError(f'{types.count(kind)} rooms are a {kind}')
     door_links = neighbour_lists(len(rooms), doors)
     if len(set(components(set(range(len(rooms))), door_links).values())) != 1:
         raise ValueError('some rooms cannot be reached through doors')
