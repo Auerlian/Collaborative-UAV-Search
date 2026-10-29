@@ -1,21 +1,53 @@
-"""Generate a seeded indoor world of box rooms using BSP: python3 generate_world.py --seed 7."""
+"""Generate a seeded indoor world of rooms, corridors and doors using BSP: python3 generate_world.py --seed 7."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 import random
 import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.2'
+GENERATOR_VERSION = '0.3'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
 FLOOR_THICKNESS = 0.1
+CORRIDOR_WIDTH = 2.0
+MIN_CORRIDOR_LENGTH = 6.0
+DOOR_WIDTH = 1.0
+DOOR_HEIGHT = 2.1
+DOOR_MARGIN = 0.3  # minimum solid wall between a door and the end of the shared wall
 OUTER_WALL_COLOUR = '0.700 0.700 0.750 1'
 INNER_WALL_COLOUR = '0.600 0.700 0.800 1'
 FLOOR_COLOUR = '0.800 0.800 0.800 1'
 GUI_GRID_SIZE = 20.0  # Gazebo always draws a 20 x 20 m, 1 m cell grid centred on the origin
+EPS = 1e-6
+
+CUPBOARD = 'cupboard'
+CORRIDOR = 'corridor'
+GENERAL_TYPES = ('bedroom', 'living_room', 'kitchen', 'dining_room')
+# Floor tint per room type for --colour-rooms. Pink is avoided because the target is pink.
+ROOM_COLOURS = {
+    CUPBOARD: '0.550 0.450 0.350 1',
+    CORRIDOR: '0.600 0.600 0.600 1',
+    'bedroom': '0.600 0.750 0.900 1',
+    'living_room': '0.650 0.850 0.600 1',
+    'kitchen': '0.950 0.900 0.600 1',
+    'dining_room': '0.950 0.750 0.550 1',
+}
+
+
+@dataclass
+class Settings:
+    width: float = 20.0
+    depth: float = 15.0
+    min_room: float = 3.0
+    max_room: float = 9.0
+    split_chance: float = 0.5
+    corridor_chance: float = 0.5
+    grid: float = 0.5
+    cupboard_area: float = 10.5
+    extra_door_chance: float = 0.2
 
 
 @dataclass
@@ -25,6 +57,7 @@ class Rect:
     y: float
     w: float
     h: float
+    corridor: bool = False
 
 
 @dataclass
@@ -36,6 +69,29 @@ class Wall:
     x1: float
     y1: float
     colour: str
+
+
+@dataclass
+class SharedWall:
+    """Part of a wall between rooms a and b that is long enough for a door.
+
+    axis 'x' means the wall lies on the line x = coord and runs from y = lo to y = hi; axis 'y' is the reverse.
+    """
+    a: int
+    b: int
+    axis: str
+    coord: float
+    lo: float
+    hi: float
+
+
+@dataclass
+class Door:
+    a: int
+    b: int
+    axis: str
+    coord: float
+    centre: float
 
 
 def snap(value, grid):
@@ -56,50 +112,63 @@ def split_axis(rect, rng, min_room):
     return 'x' if can_x else 'y' if can_y else None
 
 
-def bsp(rect, rng, min_room, max_room, split_chance, grid, rooms, walls):
+def cut(rect, axis, at, walls):
+    """Split rect with a wall at x = at (axis 'x') or y = at (axis 'y'); return the two halves."""
+    name = f'wall_{len(walls)}'
+    if axis == 'x':
+        walls.append(Wall(name, at, rect.y, at, rect.y + rect.h, INNER_WALL_COLOUR))
+        return Rect(rect.x, rect.y, at - rect.x, rect.h), Rect(at, rect.y, rect.x + rect.w - at, rect.h)
+    walls.append(Wall(name, rect.x, at, rect.x + rect.w, at, INNER_WALL_COLOUR))
+    return Rect(rect.x, rect.y, rect.w, at - rect.y), Rect(rect.x, at, rect.w, rect.y + rect.h - at)
+
+
+def bsp(rect, rng, s, rooms, walls):
     """Recursively split rect, appending leaf rooms and the wall made by each split.
 
     Areas larger than max_room are always split. Smaller areas that could still be split are
     split with probability split_chance, so some stay large while others become small rooms.
+    Large areas may instead be split by a corridor running the full length of the cut.
     """
-    axis = split_axis(rect, rng, min_room)
-    fits = rect.w <= max_room and rect.h <= max_room
-    if axis is None or (fits and rng.random() >= split_chance):
+    axis = split_axis(rect, rng, s.min_room)
+    fits = rect.w <= s.max_room and rect.h <= s.max_room
+    if axis is None or (fits and rng.random() >= s.split_chance):
         rooms.append(rect)
         return
-    name = f'wall_{len(walls)}'
-    if axis == 'x':
-        cut = snap(rng.uniform(rect.x + min_room, rect.x + rect.w - min_room), grid)
-        walls.append(Wall(name, cut, rect.y, cut, rect.y + rect.h, INNER_WALL_COLOUR))
-        first = Rect(rect.x, rect.y, cut - rect.x, rect.h)
-        second = Rect(cut, rect.y, rect.x + rect.w - cut, rect.h)
-    else:
-        cut = snap(rng.uniform(rect.y + min_room, rect.y + rect.h - min_room), grid)
-        walls.append(Wall(name, rect.x, cut, rect.x + rect.w, cut, INNER_WALL_COLOUR))
-        first = Rect(rect.x, rect.y, rect.w, cut - rect.y)
-        second = Rect(rect.x, cut, rect.w, rect.y + rect.h - cut)
-    bsp(first, rng, min_room, max_room, split_chance, grid, rooms, walls)
-    bsp(second, rng, min_room, max_room, split_chance, grid, rooms, walls)
+    start, span, length = (rect.x, rect.w, rect.h) if axis == 'x' else (rect.y, rect.h, rect.w)
+    room_for_corridor = span >= 2 * s.min_room + CORRIDOR_WIDTH and length >= MIN_CORRIDOR_LENGTH
+    if room_for_corridor and rng.random() < s.corridor_chance:
+        at = snap(rng.uniform(start + s.min_room, start + span - s.min_room - CORRIDOR_WIDTH), s.grid)
+        first, rest = cut(rect, axis, at, walls)
+        corridor, second = cut(rest, axis, at + CORRIDOR_WIDTH, walls)
+        corridor.corridor = True
+        bsp(first, rng, s, rooms, walls)
+        rooms.append(corridor)
+        bsp(second, rng, s, rooms, walls)
+        return
+    at = snap(rng.uniform(start + s.min_room, start + span - s.min_room), s.grid)
+    first, second = cut(rect, axis, at, walls)
+    bsp(first, rng, s, rooms, walls)
+    bsp(second, rng, s, rooms, walls)
 
 
-def generate_layout(seed, width, depth, min_room, max_room, split_chance, grid):
+def generate_layout(seed, s):
     """Return (rooms, walls) for the seed, centred on the origin. The same arguments always give the same layout."""
-    if min_room * 2 > max_room:
+    if s.min_room * 2 > s.max_room:
         raise ValueError('max_room must be at least twice min_room so oversized rooms can be split')
     rng = random.Random(seed)
     rooms, walls = [], []
     # Split from a corner at (0, 0) so cuts snap to the grid relative to the building edge.
-    bsp(Rect(0.0, 0.0, width, depth), rng, min_room, max_room, split_chance, grid, rooms, walls)
+    bsp(Rect(0.0, 0.0, s.width, s.depth), rng, s, rooms, walls)
     # Outer walls are lengthened by one thickness so the corners close.
     t = WALL_THICKNESS / 2
     walls += [
-        Wall('south_wall', -t, 0.0, width + t, 0.0, OUTER_WALL_COLOUR),
-        Wall('north_wall', -t, depth, width + t, depth, OUTER_WALL_COLOUR),
-        Wall('west_wall', 0.0, -t, 0.0, depth + t, OUTER_WALL_COLOUR),
-        Wall('east_wall', width, -t, width, depth + t, OUTER_WALL_COLOUR),
+        Wall('south_wall', -t, 0.0, s.width + t, 0.0, OUTER_WALL_COLOUR),
+        Wall('north_wall', -t, s.depth, s.width + t, s.depth, OUTER_WALL_COLOUR),
+        Wall('west_wall', 0.0, -t, 0.0, s.depth + t, OUTER_WALL_COLOUR),
+        Wall('east_wall', s.width, -t, s.width, s.depth + t, OUTER_WALL_COLOUR),
     ]
     # Shift everything so the building centre sits on the origin, under Gazebo's GUI grid.
-    dx, dy = -width / 2, -depth / 2
+    dx, dy = -s.width / 2, -s.depth / 2
     for room in rooms:
         room.x += dx
         room.y += dy
@@ -111,6 +180,169 @@ def generate_layout(seed, width, depth, min_room, max_room, split_chance, grid):
     return rooms, walls
 
 
+def find_shared_walls(rooms):
+    """Return every pair of rooms whose shared wall is long enough to hold a door."""
+    min_length = DOOR_WIDTH + 2 * DOOR_MARGIN
+    shared = []
+    for i, a in enumerate(rooms):
+        for j in range(i + 1, len(rooms)):
+            b = rooms[j]
+            if abs(a.x + a.w - b.x) < EPS or abs(b.x + b.w - a.x) < EPS:
+                axis, coord = 'x', b.x if abs(a.x + a.w - b.x) < EPS else a.x
+                lo, hi = max(a.y, b.y), min(a.y + a.h, b.y + b.h)
+            elif abs(a.y + a.h - b.y) < EPS or abs(b.y + b.h - a.y) < EPS:
+                axis, coord = 'y', b.y if abs(a.y + a.h - b.y) < EPS else a.y
+                lo, hi = max(a.x, b.x), min(a.x + a.w, b.x + b.w)
+            else:
+                continue
+            if hi - lo >= min_length - EPS:
+                shared.append(SharedWall(i, j, axis, coord, lo, hi))
+    return shared
+
+
+def neighbour_lists(count, shared):
+    neighbours = [[] for _ in range(count)]
+    for wall in shared:
+        neighbours[wall.a].append(wall.b)
+        neighbours[wall.b].append(wall.a)
+    return neighbours
+
+
+def components(rooms_in, neighbours):
+    """Connected groups among the room indices in rooms_in, as a {room: group id} dict."""
+    group = {}
+    for start in sorted(rooms_in):
+        if start in group:
+            continue
+        group[start] = start
+        stack = [start]
+        while stack:
+            for j in neighbours[stack.pop()]:
+                if j in rooms_in and j not in group:
+                    group[j] = start
+                    stack.append(j)
+    return group
+
+
+def assign_room_types(rooms, shared, rng, s):
+    """Give each room a type, settling the constrained types (cupboard, corridor) first.
+
+    A cupboard has exactly one door, so it may never be the only link between parts of the
+    building, and it needs a non-cupboard neighbour to take that door. A corridor needs at
+    least two doors, so it keeps at least two non-cupboard neighbours. Cupboards that break
+    these rules are turned back into ordinary rooms.
+    """
+    neighbours = neighbour_lists(len(rooms), shared)
+    types = [None] * len(rooms)
+    for i, room in enumerate(rooms):
+        if room.corridor:
+            types[i] = CORRIDOR
+        elif room.w * room.h <= s.cupboard_area:
+            types[i] = CUPBOARD
+
+    def open_neighbours(i):
+        return [j for j in neighbours[i] if types[j] != CUPBOARD]
+
+    for i in range(len(rooms)):
+        if types[i] == CORRIDOR:
+            for j in neighbours[i]:
+                if len(open_neighbours(i)) >= 2:
+                    break
+                if types[j] == CUPBOARD:
+                    types[j] = None
+            if len(open_neighbours(i)) < 2:
+                types[i] = None
+
+    while True:
+        cupboards = [i for i in range(len(rooms)) if types[i] == CUPBOARD]
+        core = {i for i in range(len(rooms)) if types[i] != CUPBOARD}
+        if not core and cupboards:
+            types[cupboards[0]] = None
+            continue
+        group = components(core, neighbours)
+        stranded = [i for i in cupboards if not open_neighbours(i)]
+        if len(set(group.values())) > 1:
+            # Prefer a cupboard that joins two groups; otherwise grow a group so a bridge appears.
+            bridges = [i for i in cupboards if len({group[j] for j in open_neighbours(i)}) >= 2]
+            types[(bridges or [i for i in cupboards if open_neighbours(i)])[0]] = None
+        elif stranded:
+            types[stranded[0]] = None
+        else:
+            break
+
+    return [t or rng.choice(GENERAL_TYPES) for t in types]
+
+
+def plan_doors(rooms, types, shared, rng, s):
+    """Choose which shared walls get a door and where along the wall it goes.
+
+    Non-cupboard rooms are joined by a random spanning tree (Kruskal's algorithm on shuffled,
+    i.e. randomly weighted, walls). Each cupboard then gets one door to a non-cupboard neighbour,
+    extra doors are added between non-cupboard rooms to make loops, and corridors with fewer
+    than two doors get more.
+    """
+    parent = list(range(len(rooms)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def open_wall(k):
+        return types[shared[k].a] != CUPBOARD and types[shared[k].b] != CUPBOARD
+
+    chosen = set()
+    order = list(range(len(shared)))
+    rng.shuffle(order)
+    for k in order:
+        ra, rb = root(shared[k].a), root(shared[k].b)
+        if open_wall(k) and ra != rb:
+            parent[ra] = rb
+            chosen.add(k)
+
+    for i, kind in enumerate(types):
+        if kind == CUPBOARD:
+            options = [k for k, w in enumerate(shared)
+                       if i in (w.a, w.b) and types[w.b if w.a == i else w.a] != CUPBOARD]
+            chosen.add(rng.choice(options))
+
+    for k in range(len(shared)):
+        if k not in chosen and open_wall(k) and rng.random() < s.extra_door_chance:
+            chosen.add(k)
+
+    for i, kind in enumerate(types):
+        if kind == CORRIDOR:
+            options = [k for k, w in enumerate(shared) if i in (w.a, w.b) and open_wall(k) and k not in chosen]
+            rng.shuffle(options)
+            while sum(i in (shared[k].a, shared[k].b) for k in chosen) < 2:
+                chosen.add(options.pop())
+
+    doors = []
+    for k in sorted(chosen):
+        w = shared[k]
+        offset = DOOR_MARGIN + DOOR_WIDTH / 2
+        doors.append(Door(w.a, w.b, w.axis, w.coord, rng.uniform(w.lo + offset, w.hi - offset)))
+    return doors
+
+
+def validate(rooms, types, doors):
+    """Raise ValueError if the door rules are broken or a room cannot be reached."""
+    count = [0] * len(rooms)
+    for door in doors:
+        count[door.a] += 1
+        count[door.b] += 1
+    for i, kind in enumerate(types):
+        if kind == CUPBOARD and count[i] != 1:
+            raise ValueError(f'room_{i} is a cupboard with {count[i]} doors')
+        if kind == CORRIDOR and count[i] < 2:
+            raise ValueError(f'room_{i} is a corridor with {count[i]} doors')
+    door_links = neighbour_lists(len(rooms), doors)
+    if len(set(components(set(range(len(rooms))), door_links).values())) != 1:
+        raise ValueError('some rooms cannot be reached through doors')
+    return count
+
+
 def sub(parent, tag, text=None, **attrs):
     element = ET.SubElement(parent, tag, attrs)
     if text is not None:
@@ -118,23 +350,46 @@ def sub(parent, tag, text=None, **attrs):
     return element
 
 
-def box_model(world, name, pose, size, colour):
-    """Append a static box model, matching the structure used in world.sdf."""
+def static_model(world, name, boxes, colour):
+    """Append a static model made of boxes, each given as (centre, size) in world coordinates."""
     model = sub(world, 'model', name=name)
     sub(model, 'static', 'true')
-    sub(model, 'pose', ' '.join(f'{v:.3f}' for v in pose) + ' 0 0 0')
     link = sub(model, 'link', name='link')
-    size_text = ' '.join(f'{v:.3f}' for v in size)
-    for tag, short in (('collision', 'c'), ('visual', 'v')):
-        part = sub(link, tag, name=short)
-        sub(sub(sub(part, 'geometry'), 'box'), 'size', size_text)
-        if tag == 'visual':
-            material = sub(part, 'material')
-            sub(material, 'ambient', colour)
-            sub(material, 'diffuse', colour)
+    for k, (centre, size) in enumerate(boxes):
+        for tag, short in (('collision', 'c'), ('visual', 'v')):
+            part = sub(link, tag, name=f'{short}{k}')
+            sub(part, 'pose', ' '.join(f'{v:.3f}' for v in centre) + ' 0 0 0')
+            sub(sub(sub(part, 'geometry'), 'box'), 'size', ' '.join(f'{v:.3f}' for v in size))
+            if tag == 'visual':
+                material = sub(part, 'material')
+                sub(material, 'ambient', colour)
+                sub(material, 'diffuse', colour)
 
 
-def build_sdf(rooms, walls, width, depth, world_name):
+def wall_boxes(wall, doors):
+    """Split a wall into solid boxes, leaving a doorway with a lintel above for each door on it."""
+    vertical = abs(wall.x0 - wall.x1) < EPS
+    axis, coord = ('x', wall.x0) if vertical else ('y', wall.y0)
+    s0, s1 = sorted((wall.y0, wall.y1) if vertical else (wall.x0, wall.x1))
+    centres = sorted(d.centre for d in doors
+                     if d.axis == axis and abs(d.coord - coord) < EPS and s0 < d.centre < s1)
+    pieces, start = [], s0  # (along start, along end, bottom, top)
+    for centre in centres:
+        lo, hi = centre - DOOR_WIDTH / 2, centre + DOOR_WIDTH / 2
+        pieces += [(start, lo, 0.0, WALL_HEIGHT), (lo, hi, DOOR_HEIGHT, WALL_HEIGHT)]
+        start = hi
+    pieces.append((start, s1, 0.0, WALL_HEIGHT))
+    boxes = []
+    for a, b, bottom, top in pieces:
+        mid, z = (a + b) / 2, (bottom + top) / 2
+        if vertical:
+            boxes.append(((coord, mid, z), (WALL_THICKNESS, b - a, top - bottom)))
+        else:
+            boxes.append(((mid, coord, z), (b - a, WALL_THICKNESS, top - bottom)))
+    return boxes
+
+
+def build_sdf(rooms, types, walls, doors, s, world_name, colour_rooms):
     sdf = ET.Element('sdf', version='1.9')
     world = sub(sdf, 'world', name=world_name)
     physics = sub(world, 'physics', name='4ms', type='ignored')
@@ -154,44 +409,67 @@ def build_sdf(rooms, walls, width, depth, world_name):
     sub(light, 'diffuse', '0.9 0.9 0.9 1')
 
     # The floor stops at the outside face of the outer walls so it doesn't spill past the building.
-    box_model(world, 'floor', (0.0, 0.0, -FLOOR_THICKNESS / 2),
-              (width + WALL_THICKNESS, depth + WALL_THICKNESS, FLOOR_THICKNESS), FLOOR_COLOUR)
+    static_model(world, 'floor', [((0.0, 0.0, -FLOOR_THICKNESS / 2),
+                                   (s.width + WALL_THICKNESS, s.depth + WALL_THICKNESS, FLOOR_THICKNESS))],
+                 FLOOR_COLOUR)
+    if colour_rooms:
+        # Thin tinted tiles just above the floor, so each room type can be checked by eye in Gazebo.
+        for i, (room, kind) in enumerate(zip(rooms, types)):
+            static_model(world, f'room_{i}_{kind}',
+                         [((room.x + room.w / 2, room.y + room.h / 2, 0.003), (room.w, room.h, 0.006))],
+                         ROOM_COLOURS[kind])
     for wall in walls:
-        horizontal = wall.y0 == wall.y1
-        length = abs(wall.x1 - wall.x0) if horizontal else abs(wall.y1 - wall.y0)
-        size = (length, WALL_THICKNESS, WALL_HEIGHT) if horizontal else (WALL_THICKNESS, length, WALL_HEIGHT)
-        centre = ((wall.x0 + wall.x1) / 2, (wall.y0 + wall.y1) / 2, WALL_HEIGHT / 2)
-        box_model(world, wall.name, centre, size, wall.colour)
+        static_model(world, wall.name, wall_boxes(wall, doors), wall.colour)
     ET.indent(sdf, space='  ')
     return ET.ElementTree(sdf)
 
 
+def generate(seed, s):
+    """Return (rooms, types, walls, doors) for the seed. Each stage uses its own seeded random stream."""
+    rooms, walls = generate_layout(seed, s)
+    shared = find_shared_walls(rooms)
+    types = assign_room_types(rooms, shared, random.Random(f'{seed}:types'), s)
+    doors = plan_doors(rooms, types, shared, random.Random(f'{seed}:doors'), s)
+    return rooms, types, walls, doors
+
+
 def main():
+    defaults = Settings()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seed', type=int, default=0)
-    parser.add_argument('--width', type=float, default=20.0, help='building size along x (m)')
-    parser.add_argument('--depth', type=float, default=15.0, help='building size along y (m)')
-    parser.add_argument('--min-room', type=float, default=3.0, help='smallest room side (m)')
-    parser.add_argument('--max-room', type=float, default=9.0, help='rooms larger than this are always split (m)')
-    parser.add_argument('--split-chance', type=float, default=0.5,
+    parser.add_argument('--width', type=float, default=defaults.width, help='building size along x (m)')
+    parser.add_argument('--depth', type=float, default=defaults.depth, help='building size along y (m)')
+    parser.add_argument('--min-room', type=float, default=defaults.min_room, help='smallest room side (m)')
+    parser.add_argument('--max-room', type=float, default=defaults.max_room,
+                        help='rooms larger than this are always split (m)')
+    parser.add_argument('--split-chance', type=float, default=defaults.split_chance,
                         help='chance of splitting a room that is already under --max-room (0 to 1)')
-    parser.add_argument('--grid', type=float, default=0.5, help='walls are snapped to this grid (m)')
+    parser.add_argument('--corridor-chance', type=float, default=defaults.corridor_chance,
+                        help='chance that a large split becomes a corridor (0 to 1)')
+    parser.add_argument('--grid', type=float, default=defaults.grid, help='walls are snapped to this grid (m)')
+    parser.add_argument('--cupboard-area', type=float, default=defaults.cupboard_area,
+                        help='rooms this size or smaller become cupboards (m^2)')
+    parser.add_argument('--extra-door-chance', type=float, default=defaults.extra_door_chance,
+                        help='chance of a door on each wall left out of the spanning tree (0 to 1)')
+    parser.add_argument('--colour-rooms', action='store_true', help='tint each floor by room type, for checking')
     parser.add_argument('--output', type=Path, default=ROOT / 'generated_world.sdf')
     args = parser.parse_args()
+    s = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
 
-    rooms, walls = generate_layout(args.seed, args.width, args.depth, args.min_room, args.max_room,
-                                   args.split_chance, args.grid)
-    tree = build_sdf(rooms, walls, args.width, args.depth, 'generated_world')
+    rooms, types, walls, doors = generate(args.seed, s)
+    door_count = validate(rooms, types, doors)
+    tree = build_sdf(rooms, types, walls, doors, s, 'generated_world', args.colour_rooms)
+    settings_text = ' '.join(f'{k}={v}' for k, v in asdict(s).items())
     with open(args.output, 'w', encoding='utf-8') as f:
         f.write("<?xml version='1.0' encoding='UTF-8'?>\n")
-        f.write(f'<!-- generate_world.py v{GENERATOR_VERSION}: seed={args.seed} width={args.width} '
-                f'depth={args.depth} min_room={args.min_room} max_room={args.max_room} '
-                f'split_chance={args.split_chance} grid={args.grid} -->\n')
+        f.write(f'<!-- generate_world.py v{GENERATOR_VERSION}: seed={args.seed} {settings_text} -->\n')
         tree.write(f, encoding='unicode')
-    print(f'Wrote {args.output} with {len(rooms)} rooms and {len(walls)} walls (seed {args.seed}).')
-    for i, room in enumerate(rooms):
-        print(f'  room_{i}: x={room.x:.1f} y={room.y:.1f} size={room.w:.1f} x {room.h:.1f} m')
-    if max(args.width, args.depth) > GUI_GRID_SIZE:
+    print(f'Wrote {args.output} with {len(rooms)} rooms, {len(doors)} doors and {len(walls)} walls '
+          f'(seed {args.seed}).')
+    for i, (room, kind) in enumerate(zip(rooms, types)):
+        print(f'  room_{i}: {kind:<12} x={room.x:.1f} y={room.y:.1f} size={room.w:.1f} x {room.h:.1f} m, '
+              f'{door_count[i]} door(s)')
+    if max(s.width, s.depth) > GUI_GRID_SIZE:
         print(f'Note: Gazebo\'s GUI grid is {GUI_GRID_SIZE:.0f} m square, so it will not cover the whole map.')
 
 
