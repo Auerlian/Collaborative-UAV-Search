@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.1'
+GENERATOR_VERSION = '0.2'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -56,10 +56,15 @@ def split_axis(rect, rng, min_room):
     return 'x' if can_x else 'y' if can_y else None
 
 
-def bsp(rect, rng, min_room, max_room, grid, rooms, walls):
-    """Recursively split rect, appending leaf rooms and the wall made by each split."""
+def bsp(rect, rng, min_room, max_room, split_chance, grid, rooms, walls):
+    """Recursively split rect, appending leaf rooms and the wall made by each split.
+
+    Areas larger than max_room are always split. Smaller areas that could still be split are
+    split with probability split_chance, so some stay large while others become small rooms.
+    """
     axis = split_axis(rect, rng, min_room)
-    if axis is None or (rect.w <= max_room and rect.h <= max_room):
+    fits = rect.w <= max_room and rect.h <= max_room
+    if axis is None or (fits and rng.random() >= split_chance):
         rooms.append(rect)
         return
     name = f'wall_{len(walls)}'
@@ -73,18 +78,18 @@ def bsp(rect, rng, min_room, max_room, grid, rooms, walls):
         walls.append(Wall(name, rect.x, cut, rect.x + rect.w, cut, INNER_WALL_COLOUR))
         first = Rect(rect.x, rect.y, rect.w, cut - rect.y)
         second = Rect(rect.x, cut, rect.w, rect.y + rect.h - cut)
-    bsp(first, rng, min_room, max_room, grid, rooms, walls)
-    bsp(second, rng, min_room, max_room, grid, rooms, walls)
+    bsp(first, rng, min_room, max_room, split_chance, grid, rooms, walls)
+    bsp(second, rng, min_room, max_room, split_chance, grid, rooms, walls)
 
 
-def generate_layout(seed, width, depth, min_room, max_room, grid):
+def generate_layout(seed, width, depth, min_room, max_room, split_chance, grid):
     """Return (rooms, walls) for the seed, centred on the origin. The same arguments always give the same layout."""
     if min_room * 2 > max_room:
         raise ValueError('max_room must be at least twice min_room so oversized rooms can be split')
     rng = random.Random(seed)
     rooms, walls = [], []
     # Split from a corner at (0, 0) so cuts snap to the grid relative to the building edge.
-    bsp(Rect(0.0, 0.0, width, depth), rng, min_room, max_room, grid, rooms, walls)
+    bsp(Rect(0.0, 0.0, width, depth), rng, min_room, max_room, split_chance, grid, rooms, walls)
     # Outer walls are lengthened by one thickness so the corners close.
     t = WALL_THICKNESS / 2
     walls += [
@@ -167,17 +172,21 @@ def main():
     parser.add_argument('--width', type=float, default=20.0, help='building size along x (m)')
     parser.add_argument('--depth', type=float, default=15.0, help='building size along y (m)')
     parser.add_argument('--min-room', type=float, default=3.0, help='smallest room side (m)')
-    parser.add_argument('--max-room', type=float, default=7.0, help='rooms larger than this are split (m)')
+    parser.add_argument('--max-room', type=float, default=9.0, help='rooms larger than this are always split (m)')
+    parser.add_argument('--split-chance', type=float, default=0.5,
+                        help='chance of splitting a room that is already under --max-room (0 to 1)')
     parser.add_argument('--grid', type=float, default=0.5, help='walls are snapped to this grid (m)')
     parser.add_argument('--output', type=Path, default=ROOT / 'generated_world.sdf')
     args = parser.parse_args()
 
-    rooms, walls = generate_layout(args.seed, args.width, args.depth, args.min_room, args.max_room, args.grid)
+    rooms, walls = generate_layout(args.seed, args.width, args.depth, args.min_room, args.max_room,
+                                   args.split_chance, args.grid)
     tree = build_sdf(rooms, walls, args.width, args.depth, 'generated_world')
     with open(args.output, 'w', encoding='utf-8') as f:
         f.write("<?xml version='1.0' encoding='UTF-8'?>\n")
         f.write(f'<!-- generate_world.py v{GENERATOR_VERSION}: seed={args.seed} width={args.width} '
-                f'depth={args.depth} min_room={args.min_room} max_room={args.max_room} grid={args.grid} -->\n')
+                f'depth={args.depth} min_room={args.min_room} max_room={args.max_room} '
+                f'split_chance={args.split_chance} grid={args.grid} -->\n')
         tree.write(f, encoding='unicode')
     print(f'Wrote {args.output} with {len(rooms)} rooms and {len(walls)} walls (seed {args.seed}).')
     for i, room in enumerate(rooms):
