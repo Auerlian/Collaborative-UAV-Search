@@ -10,7 +10,7 @@ from furniture_catalogue import CATALOGUE
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.7'
+GENERATOR_VERSION = '0.8'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -26,6 +26,13 @@ ITEM_GAP = 0.1  # minimum gap between two pieces of furniture
 FRONT_GAP = 0.3  # gap between a 'front_of' item and the furniture it faces
 CENTRE_CLEARANCE = 0.8  # 'centre' furniture stays this far from the walls
 PLACEMENT_ATTEMPTS = 30
+DRONE_RADIUS = 0.4  # the rotors in drone.sdf reach about 0.39 m from the drone's centre
+SPAWN_COUNT = 3  # the most drones start.py can launch
+SPAWN_CLEARANCE = 0.8  # a drone starts at least this far from walls and furniture
+SPAWN_SPACING = 1.5  # minimum distance between two drones at the start
+SPAWN_MIN_RUN = 2.0  # each drone must be able to fly this far straight ahead (its camera looks along +x)
+SPAWN_HEIGHT = 0.06  # resting height used by start.py for the fixed room
+SPAWN_GRID = 0.25
 OUTER_WALL_COLOUR = '0.700 0.700 0.750 1'
 INNER_WALL_COLOUR = '0.600 0.700 0.800 1'
 FLOOR_COLOUR = '0.800 0.800 0.800 1'
@@ -41,6 +48,7 @@ DINING_ROOM = 'dining_room'
 LIVING_ROOM = 'living_room'
 GENERAL_TYPES = (BEDROOM, BATHROOM, LIVING_ROOM, KITCHEN, DINING_ROOM)
 LEAF_TYPES = (CUPBOARD, BATHROOM)  # rooms with exactly one door, never passed through
+SPAWN_ROOM_TYPES = (LIVING_ROOM, DINING_ROOM, KITCHEN, BEDROOM)  # open rooms, not dead ends or narrow corridors
 # Preferred size of each type as a rank among the ordinary rooms: 0 is the smallest, 1 the largest.
 # Rooms near the preferred rank are more likely, not certain, to get that type. Bedrooms take what is left.
 SIZE_TARGETS = {LIVING_ROOM: 1.0, KITCHEN: 0.6, DINING_ROOM: 0.6, BATHROOM: 0.0}
@@ -127,6 +135,15 @@ class Placed:
     y: float
     yaw: float
     rect: tuple
+
+
+@dataclass
+class Spawn:
+    """Start pose of one drone: at (x, y) on the floor of the given room, facing along yaw."""
+    x: float
+    y: float
+    yaw: float
+    room: int
 
 
 def snap(value, grid):
@@ -681,7 +698,85 @@ def wall_boxes(wall, doors):
     return boxes
 
 
-def build_sdf(rooms, types, walls, doors, furniture, s, world_name, colour_rooms):
+def distance_to_rect(x, y, rect):
+    return math.hypot(max(rect[0] - x, 0.0, x - rect[2]), max(rect[1] - y, 0.0, y - rect[3]))
+
+
+def free_run(x, y, yaw, obstacles):
+    """How far a drone at (x, y) can fly along yaw before touching an obstacle rect."""
+    dx, dy = math.cos(yaw), math.sin(yaw)
+    best = math.inf
+    for x0, y0, x1, y1 in obstacles:
+        x0, y0, x1, y1 = x0 - DRONE_RADIUS, y0 - DRONE_RADIUS, x1 + DRONE_RADIUS, y1 + DRONE_RADIUS
+        near, far = 0.0, math.inf
+        for start, step, lo, hi in ((x, dx, x0, x1), (y, dy, y0, y1)):
+            if abs(step) < EPS:
+                if not lo <= start <= hi:
+                    near, far = 1.0, 0.0  # travelling parallel to this rect and outside it
+            else:
+                a, b = sorted(((lo - start) / step, (hi - start) / step))
+                near, far = max(near, a), min(far, b)
+        if near <= far:
+            best = min(best, near)
+    return best
+
+
+def open_spots(room, items, zones):
+    """Grid points in room that are clear of its walls and furniture and out of every doorway."""
+    t = WALL_THICKNESS / 2 + SPAWN_CLEARANCE
+    spots = []
+    for ix in range(int((room.w - 2 * t) / SPAWN_GRID) + 1):
+        for iy in range(int((room.h - 2 * t) / SPAWN_GRID) + 1):
+            x, y = room.x + t + ix * SPAWN_GRID, room.y + t + iy * SPAWN_GRID
+            if (all(distance_to_rect(x, y, p.rect) >= SPAWN_CLEARANCE for p in items)
+                    and all(distance_to_rect(x, y, z) >= DRONE_RADIUS for z in zones)):
+                spots.append((x, y))
+    return spots
+
+
+def choose_spawns(rooms, types, walls, doors, furniture, rng):
+    """Pick a start pose for every drone, all in one open room so they begin the search together.
+
+    Rooms with more open floor are more likely, and corridors are used only if no open room has
+    space. Each drone faces whichever of 8 directions has the longest clear run, which must be
+    at least SPAWN_MIN_RUN. Doorways do not block the run, so a drone may face out through one.
+    Raises ValueError if no room can take all the drones, so the layout can be rejected.
+    """
+    zones = door_zones(doors)
+    obstacles = [p.rect for items in furniture for p in items]
+    for wall in walls:
+        for (cx, cy, cz), (w, d, _) in wall_boxes(wall, doors):
+            if cz < DOOR_HEIGHT:  # solid wall, not the lintel above a door
+                obstacles.append((cx - w / 2, cy - d / 2, cx + w / 2, cy + d / 2))
+    headings = [k * math.pi / 4 for k in range(8)]
+    for allowed_types in (SPAWN_ROOM_TYPES, (CORRIDOR,)):
+        spots = {i: open_spots(rooms[i], furniture[i], zones) for i, kind in enumerate(types) if kind in allowed_types}
+        remaining = [i for i in spots if len(spots[i]) >= SPAWN_COUNT]
+        while remaining:
+            i = rng.choices(remaining, [len(spots[r]) for r in remaining])[0]
+            for _ in range(PLACEMENT_ATTEMPTS):
+                chosen = []
+                for x, y in rng.sample(spots[i], len(spots[i])):
+                    if all(math.hypot(x - a, y - b) >= SPAWN_SPACING for a, b in chosen):
+                        chosen.append((x, y))
+                        if len(chosen) == SPAWN_COUNT:
+                            break
+                if len(chosen) < SPAWN_COUNT:
+                    continue
+                spawns = []
+                for x, y in chosen:
+                    others = [(a - DRONE_RADIUS, b - DRONE_RADIUS, a + DRONE_RADIUS, b + DRONE_RADIUS)
+                              for a, b in chosen if (a, b) != (x, y)]
+                    yaw = max(headings, key=lambda h: free_run(x, y, h, obstacles + others))
+                    if free_run(x, y, yaw, obstacles + others) >= SPAWN_MIN_RUN:
+                        spawns.append(Spawn(x, y, yaw, i))
+                if len(spawns) == SPAWN_COUNT:
+                    return spawns
+            remaining.remove(i)
+    raise ValueError(f'no room has space to start {SPAWN_COUNT} drones')
+
+
+def build_sdf(rooms, types, walls, doors, furniture, spawns, s, world_name, colour_rooms):
     sdf = ET.Element('sdf', version='1.9')
     world = sub(sdf, 'world', name=world_name)
     physics = sub(world, 'physics', name='4ms', type='ignored')
@@ -719,12 +814,16 @@ def build_sdf(rooms, types, walls, doors, furniture, s, world_name, colour_rooms
             sub(include, 'name', f'room_{i}_{p.model.name.lower().replace(" ", "_")}_{k}')
             sub(include, 'pose', f'{p.x:.3f} {p.y:.3f} 0 0 0 {p.yaw:.4f}')
             sub(include, 'static', 'true')
+    # Named frames add nothing to the simulation; start.py reads them to place the drones.
+    for k, spawn in enumerate(spawns):
+        frame = sub(world, 'frame', name=f'drone_spawn_{k}')
+        sub(frame, 'pose', f'{spawn.x:.3f} {spawn.y:.3f} {SPAWN_HEIGHT} 0 0 {spawn.yaw:.4f}')
     ET.indent(sdf, space='  ')
     return ET.ElementTree(sdf)
 
 
 def generate(seed, s):
-    """Return (rooms, types, walls, doors, furniture, notes) for the seed.
+    """Return (rooms, types, walls, doors, furniture, spawns, notes) for the seed.
 
     Each stage uses its own seeded random stream, so changing a later stage leaves earlier ones alone.
     """
@@ -733,7 +832,8 @@ def generate(seed, s):
     types = assign_room_types(rooms, shared, random.Random(f'{seed}:types'), s)
     doors = plan_doors(rooms, types, shared, random.Random(f'{seed}:doors'), s)
     furniture, notes = furnish_rooms(rooms, types, doors, random.Random(f'{seed}:furniture'))
-    return rooms, types, walls, doors, furniture, notes
+    spawns = choose_spawns(rooms, types, walls, doors, furniture, random.Random(f'{seed}:spawns'))
+    return rooms, types, walls, doors, furniture, spawns, notes
 
 
 def main():
@@ -761,11 +861,11 @@ def main():
     args = parser.parse_args()
     s = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
 
-    rooms, types, walls, doors, furniture, notes = generate(args.seed, s)
+    rooms, types, walls, doors, furniture, spawns, notes = generate(args.seed, s)
     door_count = validate(rooms, types, doors)
     if args.no_furniture:
         furniture = [[] for _ in rooms]
-    tree = build_sdf(rooms, types, walls, doors, furniture, s, 'generated_world', args.colour_rooms)
+    tree = build_sdf(rooms, types, walls, doors, furniture, spawns, s, 'generated_world', args.colour_rooms)
     settings_text = ' '.join(f'{k}={v}' for k, v in asdict(s).items())
     with open(args.output, 'w', encoding='utf-8') as f:
         f.write("<?xml version='1.0' encoding='UTF-8'?>\n")
@@ -776,6 +876,9 @@ def main():
     for i, (room, kind) in enumerate(zip(rooms, types)):
         print(f'  room_{i}: {kind:<12} x={room.x:.1f} y={room.y:.1f} size={room.w:.1f} x {room.h:.1f} m, '
               f'{door_count[i]} door(s), {len(furniture[i])} furniture')
+    for k, spawn in enumerate(spawns):
+        print(f'  drone_{k}: starts in room_{spawn.room} at x={spawn.x:.2f} y={spawn.y:.2f}, '
+              f'facing {math.degrees(spawn.yaw):.0f} degrees')
     for note in notes:
         print(f'Note: {note}')
     if max(s.width, s.depth) > GUI_GRID_SIZE:

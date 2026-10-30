@@ -19,9 +19,11 @@ def make_world(model_path, count):
     if model is None or model.get('name') != 'drone_0':
         raise ValueError('The drone SDF must contain a model named drone_0')
     template = ET.tostring(model, encoding='unicode')
+    # Generated worlds name their safe start poses; the fixed room has none and uses the default.
+    spawns = {frame.get('name'): frame.findtext('pose') for frame in world.findall('frame')}
     for i in range(count):
         drone = ET.fromstring(template.replace('drone_0', f'drone_{i}'))
-        drone.find('pose').text = f'1.5 {1.5 + i} 0.06 0 0 0'
+        drone.find('pose').text = spawns.get(f'drone_spawn_{i}', f'1.5 {1.5 + i} 0.06 0 0 0')
         world.append(drone)
     return tree
 
