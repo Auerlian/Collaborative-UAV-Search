@@ -1,0 +1,135 @@
+# Capturing a dataset
+
+`capture_dataset.py` generates worlds, opens each one in Gazebo without a window, moves a camera around and saves
+images. It uses as many worlds as it needs to reach the number of images you ask for.
+
+The first argument is what to photograph: `objects` or `rooms`. `--count` is required.
+
+Use Ubuntu 24.04 with ROS 2 Jazzy and `ros-jazzy-ros-gz`, as described in the [README](README.md), and run it from this
+folder. `--plan-only` also runs without Gazebo or ROS.
+
+> **Status:** `capture_dataset.py` has not yet taken a real image in Gazebo. Its shot planning and file saving have
+> been tested without Gazebo. Do the [first test](#first-test) before relying on it.
+
+## First test
+
+This writes to a throwaway seed file so it doesn't use up real seeds. The first run also downloads the furniture.
+
+```bash
+python3 capture_dataset.py objects --assets Sofa --count 3 --used-seeds /tmp/test_seeds.txt
+```
+
+Look in `dataset/train/objects/Sofa/`. The three images should differ and show a sofa.
+
+## Objects
+
+Every model, 200 images each:
+
+```bash
+python3 capture_dataset.py objects --count 200
+```
+
+Only some models. Names ignore case, and an underscore can replace a space:
+
+```bash
+python3 capture_dataset.py objects --assets Sofa "Dining Chair" Toilet --count 200
+```
+
+Models: `Armchair`, `Bathtub`, `Bed`, `BedsideTable`, `Bookshelf`, `Cabinet`, `CoffeeTable`, `Dining Chair`,
+`Drawer`, `KitchenCountertop`, `KitchenSink`, `NormalBed`, `Oven`, `Refrigerator`, `Sofa`, `SquareShelf`, `TVStand`,
+`Table`, `Toilet`.
+
+## Rooms
+
+Every room type, 100 images each:
+
+```bash
+python3 capture_dataset.py rooms --count 100
+```
+
+Only some types:
+
+```bash
+python3 capture_dataset.py rooms --types bedroom kitchen --count 100
+```
+
+Room types: `bathroom`, `bedroom`, `corridor`, `cupboard`, `dining_room`, `kitchen`, `living_room`.
+
+## Camera settings
+
+```bash
+python3 capture_dataset.py objects --count 100 --image-size 640 480 --fov 70 --pitch 10 30 --camera-height 0.8 1.5
+```
+
+## All options
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--assets` | Models to photograph (`objects` only) | All |
+| `--types` | Room types to photograph (`rooms` only) | All |
+| `--count` | Images of each model or room type | Required |
+| `--split` | `train` or `test` | `train` |
+| `--per-target` | Images of each individual object or room before moving on | 3 |
+| `--image-size W H` | Image size in pixels | 320 240 |
+| `--fov` | Horizontal field of view in degrees | About 69 |
+| `--pitch` | Degrees below flat, or two values for a random range | Objects: aimed at the object. Rooms: about 20 |
+| `--camera-height` | Metres above the floor, or two values for a random range. Must stay below the 2.5 m walls | 0.5 to 1.8 |
+| `--output` | Dataset folder | `dataset` |
+| `--used-seeds` | Seed tracking file | `used_seeds.txt` |
+| `--plan-only` | Summarise the shots without Gazebo, and without recording seeds | Off |
+
+The image size and field of view defaults match the drone's camera. To see how many worlds a run will need without
+starting Gazebo:
+
+```bash
+python3 capture_dataset.py objects --count 50 --plan-only
+```
+
+## Training and test seeds
+
+| Split | Seeds |
+| --- | --- |
+| `train` | 0 to 49999 |
+| `test` | 50000 upwards |
+
+- A seed listed in `used_seeds.txt` is never captured again, across runs, modes and splits.
+- Commit `used_seeds.txt` so the team shares it.
+- Two people capturing at the same time will pick the same seeds. Take turns, then share the updated file.
+- Seeds are chosen lowest first. A seed is recorded once its world has loaded, just before its first image.
+- Each run adds `--count` new images. It doesn't count images already in the folder.
+
+## Output
+
+```text
+dataset/
+  train/
+    metadata.jsonl
+    objects/
+      Sofa/
+        seed000006_room3_000.png
+    rooms/
+      bedroom/
+        seed000012_room1_004.png
+```
+
+The folder name is the label. `metadata.jsonl` has one line per image, with its path, label, seed, generator version,
+room, target and camera pose. `dataset/` is ignored by git.
+
+## Limitations
+
+- Labels are folder names only. There are no bounding boxes or masks.
+- An object image can show other furniture, and only the object's centre is guaranteed to be in frame.
+- Worlds have no ceiling, so shots looking upwards show sky.
+- Capture always uses the default world settings. Seeds that can't produce a valid world are skipped.
+- Gazebo restarts for each world, and rendering is slow without a GPU.
+
+## Common problems
+
+| Message | Meaning | What to do |
+| --- | --- | --- |
+| `Color values were clamped` | Four Fuel models set a colour above 1 | Ignore it |
+| `libEGL warning` | No GPU, so Gazebo is rendering in software | Ignore it, but expect slow rendering |
+| `No image from the camera` | Gazebo isn't producing camera images | Check the Gazebo output above it, and that rendering works |
+| `Could not move the camera` | Gazebo rejected or didn't answer the move | Check the Gazebo output above it |
+| `worlds in a row had no valid shot` | The camera settings make the shots impossible, such as a steep fixed `--pitch` | Change `--pitch` or `--camera-height` |
+| `Ran out of training seeds` | Every seed from 0 to 49999 is used | Decide with the team how to extend the range |

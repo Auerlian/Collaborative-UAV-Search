@@ -1,0 +1,466 @@
+"""Capture training images of rooms or furniture from generated worlds, using Gazebo cameras.
+
+Examples, with ROS 2 sourced:
+  python3 capture_dataset.py objects --count 200                         every model
+  python3 capture_dataset.py objects --assets Sofa "Dining Chair" --count 200
+  python3 capture_dataset.py rooms --types bedroom kitchen --count 100 --split test
+  python3 capture_dataset.py rooms --count 20 --camera-height 1.0 --pitch 20 --plan-only
+
+Seeds 0-49999 are for training and 50000 upwards for testing. A seed in used_seeds.txt is never
+captured again, so no world appears twice across runs, modes or the two splits. Images are saved to
+<output>/<split>/<mode>/<class>/, with one line per image in <output>/<split>/metadata.jsonl.
+"""
+import argparse
+from dataclasses import dataclass
+import json
+import math
+import os
+from pathlib import Path
+import random
+import shutil
+import struct
+import subprocess
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+import zlib
+
+from furniture_catalogue import CATALOGUE
+import generate_world as gw
+
+
+ROOT = Path(__file__).resolve().parent
+USED_SEEDS_FILE = ROOT / 'used_seeds.txt'
+TEST_SEED_START = 50000  # seeds below this are for training, the rest for testing
+
+WORLD_NAME = 'generated_world'
+CAMERA_NAME = 'capture_camera'
+CAMERA_TOPIC = f'/{CAMERA_NAME}/image'
+CAMERA_RATE = 5  # images per simulated second
+# Defaults match the drone's camera in drone.sdf.
+DEFAULT_IMAGE_SIZE = (320, 240)
+DEFAULT_FOV = math.degrees(1.2)
+DEFAULT_PITCH = math.degrees(0.35)
+DEFAULT_HEIGHTS = (0.5, 1.8)
+CAMERA_MARGIN = 0.2  # the camera stays this far from walls and from furniture it is not above
+OBJECT_MIN_FILL = 0.3  # an object's largest side spans this share of the image width, or up to the max
+OBJECT_MAX_FILL = 0.8
+VIEW_ATTEMPTS = 50  # random camera positions tried for each shot
+MAX_EMPTY_SEEDS = 200  # give up after this many seeds in a row offer nothing to photograph
+SETTLE_FRAMES = 3  # frames discarded after moving the camera, as they may show the old view
+FRAME_TIMEOUT = 120.0  # seconds; rendering without a GPU is slow
+LOAD_TIMEOUT = 900.0  # seconds; the first run also downloads the furniture from Gazebo Fuel
+POSE_TIMEOUT_MS = 5000
+
+
+@dataclass
+class Camera:
+    width: int
+    height: int
+    fov: float  # horizontal, radians
+    pitch: tuple  # (min, max) radians below flat, or None to aim at the object
+    heights: tuple  # (min, max) metres above the floor
+
+    @property
+    def vertical_fov(self):
+        return 2 * math.atan(math.tan(self.fov / 2) * self.height / self.width)
+
+
+@dataclass
+class Shot:
+    """One image to take: the camera pose, and what the image is of."""
+    label: str
+    room: int
+    room_type: str
+    target_name: str  # the room or furniture model's name in the world
+    x: float
+    y: float
+    z: float
+    yaw: float
+    pitch: float
+
+
+def read_used_seeds(path):
+    if not path.exists():
+        return set()
+    return {int(line) for line in path.read_text().split()}
+
+
+def seeds_for_split(split):
+    """Every seed the split may use, lowest first. The test range has no upper limit."""
+    seed = 0 if split == 'train' else TEST_SEED_START
+    while split != 'train' or seed < TEST_SEED_START:
+        yield seed
+        seed += 1
+
+
+def furniture_in_way(x, y, z, items, skip=None):
+    """True if the point is inside the footprint of a piece of furniture that reaches its height."""
+    return any(p is not skip and p.model.size[2] + CAMERA_MARGIN > z and gw.distance_to_rect(x, y, p.rect) < CAMERA_MARGIN
+               for p in items)
+
+
+def line_of_sight(x, y, z, tx, ty, tz, items, target):
+    """True if no furniture other than the target lies between the camera and the point it looks at."""
+    for step in range(1, 20):
+        f = step / 20
+        px, py, pz = x + f * (tx - x), y + f * (ty - y), z + f * (tz - z)
+        for p in items:
+            if (p is not target and pz < p.model.size[2]
+                    and p.rect[0] <= px <= p.rect[2] and p.rect[1] <= py <= p.rect[3]):
+                return False
+    return True
+
+
+def inside_room(room):
+    m = gw.WALL_THICKNESS / 2 + CAMERA_MARGIN
+    return room.x + m, room.y + m, room.x + room.w - m, room.y + room.h - m
+
+
+def plan_object_shot(room, room_index, kind, placed, index, items, camera, rng):
+    """A camera pose in the room that sees the piece of furniture placed, or None."""
+    x0, y0, x1, y1 = inside_room(room)
+    rect = placed.rect
+    tx, ty, tz = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, placed.model.size[2] / 2
+    largest = max(rect[2] - rect[0], rect[3] - rect[1], placed.model.size[2])
+    near = largest / (2 * math.tan(camera.fov * OBJECT_MAX_FILL / 2))
+    far = largest / (2 * math.tan(camera.fov * OBJECT_MIN_FILL / 2))
+    for _ in range(VIEW_ATTEMPTS):
+        z = rng.uniform(*camera.heights)
+        angle, distance = rng.uniform(0, 2 * math.pi), rng.uniform(near, far)
+        x, y = tx + distance * math.cos(angle), ty + distance * math.sin(angle)
+        if not (x0 <= x <= x1 and y0 <= y <= y1) or furniture_in_way(x, y, z, items):
+            continue
+        aim = math.atan2(z - tz, distance)
+        pitch = aim if camera.pitch is None else rng.uniform(*camera.pitch)
+        if abs(pitch - aim) > 0.4 * camera.vertical_fov or abs(pitch) >= math.pi / 2:
+            continue  # with a fixed pitch the object would be too near the edge of the image
+        if line_of_sight(x, y, z, tx, ty, tz, items, placed):
+            yaw = math.atan2(ty - y, tx - x)
+            name = f'room_{room_index}_{placed.model.name.lower().replace(" ", "_")}_{index}'
+            return Shot(placed.model.name, room_index, kind, name, x, y, z, yaw, pitch)
+    return None
+
+
+def plan_room_shot(room, room_index, kind, items, camera, rng):
+    """A camera pose in the room looking across it towards the far side, or None."""
+    x0, y0, x1, y1 = inside_room(room)
+    cx, cy = room.x + room.w / 2, room.y + room.h / 2
+    pitch_range = camera.pitch or (math.radians(DEFAULT_PITCH),) * 2
+    for _ in range(VIEW_ATTEMPTS):
+        x, y, z = rng.uniform(x0, x1), rng.uniform(y0, y1), rng.uniform(*camera.heights)
+        if furniture_in_way(x, y, z, items):
+            continue
+        if math.hypot(cx - x, cy - y) < 0.5:
+            yaw = rng.uniform(-math.pi, math.pi)  # at the centre, so any direction looks across the room
+        else:
+            yaw = math.atan2(cy - y, cx - x) + rng.uniform(-0.3, 0.3)
+        return Shot(kind, room_index, kind, f'room_{room_index}', x, y, z, yaw, rng.uniform(*pitch_range))
+    return None
+
+
+def plan_shots(seed, rooms, types, furniture, mode, needed, per_target, camera):
+    """Choose the images to take in one world, without taking more of a class than are still needed."""
+    rng = random.Random(f'{seed}:capture')
+    remaining = dict(needed)
+    shots = []
+
+    def add(label, make_shot):
+        for _ in range(per_target):
+            if remaining.get(label, 0) > 0:
+                shot = make_shot()
+                if shot:
+                    shots.append(shot)
+                    remaining[label] -= 1
+
+    for i, (room, kind, items) in enumerate(zip(rooms, types, furniture)):
+        if mode == 'rooms':
+            add(kind, lambda: plan_room_shot(room, i, kind, items, camera, rng))
+        else:
+            for k, placed in enumerate(items):
+                add(placed.model.name, lambda: plan_object_shot(room, i, kind, placed, k, items, camera, rng))
+    return shots
+
+
+def write_png(path, width, height, step, data):
+    """Save RGB8 image data as a PNG, using only the standard library."""
+    rows = b''.join(b'\x00' + bytes(data[y * step:y * step + width * 3]) for y in range(height))
+
+    def chunk(tag, body):
+        return struct.pack('>I', len(body)) + tag + body + struct.pack('>I', zlib.crc32(tag + body))
+
+    path.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                     + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+def camera_model(camera):
+    """The camera as an SDF model: static and with no collision, so nothing can bump it."""
+    model = ET.Element('model', name=CAMERA_NAME)
+    gw.sub(model, 'static', 'true')
+    gw.sub(model, 'pose', '0 0 1 0 0 0')
+    link = gw.sub(model, 'link', name='link')
+    sensor = gw.sub(link, 'sensor', name='camera', type='camera')
+    gw.sub(sensor, 'topic', CAMERA_TOPIC)
+    gw.sub(sensor, 'update_rate', str(CAMERA_RATE))
+    gw.sub(sensor, 'always_on', '1')
+    settings = gw.sub(sensor, 'camera')
+    gw.sub(settings, 'horizontal_fov', f'{camera.fov:.5f}')
+    image = gw.sub(settings, 'image')
+    gw.sub(image, 'width', str(camera.width))
+    gw.sub(image, 'height', str(camera.height))
+    clip = gw.sub(settings, 'clip')
+    gw.sub(clip, 'near', '0.05')
+    gw.sub(clip, 'far', '40')
+    return model
+
+
+def quaternion(yaw, pitch):
+    """(x, y, z, w) for a camera turned by yaw and tilted down by pitch."""
+    cy, sy, cp, sp = math.cos(yaw / 2), math.sin(yaw / 2), math.cos(pitch / 2), math.sin(pitch / 2)
+    return -sy * sp, cy * sp, sy * cp, cy * cp
+
+
+class Capture:
+    """A ROS bridge and image subscriber that stay up while Gazebo is restarted for each world."""
+
+    def __init__(self, env):
+        import rclpy  # imported here so --plan-only works on machines without ROS
+        self.rclpy = rclpy
+        self.env = env
+        rclpy.init()
+        self.node = rclpy.create_node('capture_dataset')
+        from sensor_msgs.msg import Image
+        self.frames = 0
+        self.latest = None
+        self.node.create_subscription(Image, CAMERA_TOPIC, self.on_image, 10)
+        self.bridge = subprocess.Popen(
+            ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge',
+             f'{CAMERA_TOPIC}@sensor_msgs/msg/Image[gz.msgs.Image'], env=env, stdout=subprocess.DEVNULL)
+
+    def on_image(self, message):
+        self.frames += 1
+        self.latest = message
+
+    def drain(self):
+        """Throw away any frames still queued from the previous world."""
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            self.rclpy.spin_once(self.node, timeout_sec=0.05)
+
+    def next_frame(self, skip=0, timeout=FRAME_TIMEOUT):
+        """Wait for a new frame, ignoring the first skip of them."""
+        self.frames = 0
+        deadline = time.monotonic() + timeout
+        while self.frames <= skip:
+            if time.monotonic() > deadline:
+                raise RuntimeError('No image from the camera. Is Gazebo rendering? Check the output above.')
+            self.rclpy.spin_once(self.node, timeout_sec=0.05)
+        return self.latest
+
+    def move_camera(self, shot):
+        qx, qy, qz, qw = quaternion(shot.yaw, shot.pitch)
+        request = (f'name: "{CAMERA_NAME}" position: {{x: {shot.x} y: {shot.y} z: {shot.z}}} '
+                   f'orientation: {{x: {qx} y: {qy} z: {qz} w: {qw}}}')
+        result = subprocess.run(
+            ['gz', 'service', '-s', f'/world/{WORLD_NAME}/set_pose', '--reqtype', 'gz.msgs.Pose',
+             '--reptype', 'gz.msgs.Boolean', '--timeout', str(POSE_TIMEOUT_MS), '--req', request],
+            env=self.env, capture_output=True, text=True)
+        if 'data: true' not in result.stdout:
+            raise RuntimeError(f'Could not move the camera: {result.stdout} {result.stderr}')
+
+    def world(self, world_path):
+        return subprocess.Popen(['gz', 'sim', '-s', '-r', str(world_path)], env=self.env)
+
+    def close(self):
+        self.bridge.terminate()
+        stop(self.bridge)
+        self.node.destroy_node()
+        self.rclpy.shutdown()
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=8)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def capture_world(capture, seed, world, shots, camera, used_seeds_path, split, mode, output):
+    """Run Gazebo on the world and save every planned shot. Returns how many of each class were saved."""
+    saved = {}
+    with tempfile.TemporaryDirectory(prefix='capture-dataset-') as folder:
+        world_path = Path(folder) / 'world.sdf'
+        world.getroot().find('world').append(camera_model(camera))
+        world.write(world_path, encoding='unicode')
+        capture.drain()
+        gazebo = capture.world(world_path)
+        try:
+            capture.next_frame(timeout=LOAD_TIMEOUT)  # the world has loaded once the camera is producing images
+            # Recorded before the first image is written, so a seed is never reused even after a crash.
+            with open(used_seeds_path, 'a', encoding='utf-8') as f:
+                f.write(f'{seed}\n')
+            for n, shot in enumerate(shots):
+                capture.move_camera(shot)
+                image = capture.next_frame(skip=SETTLE_FRAMES)
+                if image.encoding != 'rgb8':
+                    raise RuntimeError(f'Expected rgb8 images but got {image.encoding}')
+                folder_path = output / split / mode / shot.label.replace(' ', '_')
+                folder_path.mkdir(parents=True, exist_ok=True)
+                path = folder_path / f'seed{seed:06d}_room{shot.room}_{n:03d}.png'
+                write_png(path, image.width, image.height, image.step, image.data)
+                record = {
+                    'image': str(path.relative_to(output / split)),
+                    'label': shot.label,
+                    'seed': seed,
+                    'generator_version': gw.GENERATOR_VERSION,
+                    'room': shot.room,
+                    'room_type': shot.room_type,
+                    'target': shot.target_name,
+                    'camera': {'x': round(shot.x, 3), 'y': round(shot.y, 3), 'z': round(shot.z, 3),
+                               'yaw': round(shot.yaw, 4), 'pitch': round(shot.pitch, 4),
+                               'fov': round(camera.fov, 4), 'width': camera.width, 'height': camera.height},
+                }
+                with open(output / split / 'metadata.jsonl', 'a', encoding='utf-8') as f:
+                    f.write(json.dumps(record) + '\n')
+                saved[shot.label] = saved.get(shot.label, 0) + 1
+        finally:
+            stop(gazebo)
+    return saved
+
+
+def model_names():
+    names = set()
+    for items in CATALOGUE.values():
+        for item in items:
+            names.update(model.name for model in (item.model,) + item.alternatives)
+    return sorted(names)
+
+
+def match_names(given, known, parser, what):
+    """Match names ignoring case and treating spaces and underscores alike."""
+    simple = {name.lower().replace(' ', '_'): name for name in known}
+    chosen = []
+    for name in given:
+        key = name.lower().replace(' ', '_')
+        if key not in simple:
+            parser.error(f'unknown {what} "{name}". Choose from: {", ".join(known)}')
+        chosen.append(simple[key])
+    return chosen
+
+
+def value_or_range(values, parser, flag):
+    if len(values) > 2:
+        parser.error(f'{flag} takes one value, or two for a random range')
+    return (values[0], values[-1]) if values[0] <= values[-1] else (values[-1], values[0])
+
+
+def parse_arguments():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--count', type=int, required=True, help='images to take of each object or room type')
+    common.add_argument('--split', choices=('train', 'test'), default='train',
+                        help=f'train uses seeds below {TEST_SEED_START}, test uses the rest')
+    common.add_argument('--per-target', type=int, default=3,
+                        help='images of each individual object or room before moving on')
+    common.add_argument('--image-size', type=int, nargs=2, default=DEFAULT_IMAGE_SIZE, metavar=('WIDTH', 'HEIGHT'))
+    common.add_argument('--fov', type=float, default=DEFAULT_FOV, help='horizontal field of view (degrees)')
+    common.add_argument('--pitch', type=float, nargs='+', metavar='DEGREES',
+                        help='angle below flat, or two values for a random range. Default: objects are aimed at '
+                             f'directly, rooms use {DEFAULT_PITCH:.0f}')
+    common.add_argument('--camera-height', type=float, nargs='+', default=list(DEFAULT_HEIGHTS), metavar='METRES',
+                        help='height above the floor, or two values for a random range')
+    common.add_argument('--output', type=Path, default=ROOT / 'dataset')
+    common.add_argument('--used-seeds', type=Path, default=USED_SEEDS_FILE)
+    common.add_argument('--plan-only', action='store_true',
+                        help='work out the shots and print a summary, without Gazebo or recording any seeds')
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    modes = parser.add_subparsers(dest='mode', required=True)
+    objects = modes.add_parser('objects', parents=[common], help='images of furniture')
+    objects.add_argument('--assets', nargs='+', metavar='MODEL', help='model names; default is all of them')
+    rooms = modes.add_parser('rooms', parents=[common], help='images of rooms')
+    rooms.add_argument('--types', nargs='+', metavar='TYPE', help='room types; default is all of them')
+    args = parser.parse_args()
+
+    if args.mode == 'objects':
+        known = model_names()
+        args.classes = match_names(args.assets, known, parser, 'asset') if args.assets else known
+    else:
+        known = sorted(CATALOGUE)
+        args.classes = match_names(args.types, known, parser, 'room type') if args.types else known
+    heights = value_or_range(args.camera_height, parser, '--camera-height')
+    if heights[0] <= 0 or heights[1] >= gw.WALL_HEIGHT:
+        parser.error(f'--camera-height must be above 0 and below the {gw.WALL_HEIGHT} m walls')
+    pitch = None
+    if args.pitch:
+        pitch = tuple(math.radians(v) for v in value_or_range(args.pitch, parser, '--pitch'))
+    if not 0 < args.fov < 180:
+        parser.error('--fov must be between 0 and 180 degrees')
+    if args.count < 1 or args.per_target < 1:
+        parser.error('--count and --per-target must be at least 1')
+    args.camera = Camera(args.image_size[0], args.image_size[1], math.radians(args.fov), pitch, heights)
+    return args, parser
+
+
+def main():
+    args, parser = parse_arguments()
+    if not args.plan_only and (not shutil.which('gz') or not shutil.which('ros2')):
+        parser.error('Run in Ubuntu with Gazebo installed and ROS 2 Jazzy sourced, or use --plan-only.')
+
+    settings = gw.Settings()
+    needed = {label: args.count for label in args.classes}
+    used = read_used_seeds(args.used_seeds)
+    capture = None
+    if not args.plan_only:
+        env = os.environ.copy()
+        env['GZ_PARTITION'] = f'capture_dataset_{os.getpid()}'
+        capture = Capture(env)
+    worlds = empty = 0
+    try:
+        for seed in seeds_for_split(args.split):
+            if not any(needed.values()):
+                break
+            if seed in used:
+                continue
+            try:
+                rooms, types, walls, doors, furniture, spawns, _ = gw.generate(seed, settings)
+                gw.validate(rooms, types, doors)
+            except ValueError:
+                continue  # this seed cannot make a valid world
+            shots = plan_shots(seed, rooms, types, furniture, args.mode, needed, args.per_target, args.camera)
+            if not shots:
+                empty += 1
+                if empty >= MAX_EMPTY_SEEDS:
+                    raise RuntimeError(f'{MAX_EMPTY_SEEDS} worlds in a row had no valid shot for: '
+                                       f'{[k for k, v in needed.items() if v]}. Check the camera settings.')
+                continue
+            empty = 0
+            worlds += 1
+            if args.plan_only:
+                saved = {}
+                for shot in shots:
+                    saved[shot.label] = saved.get(shot.label, 0) + 1
+            else:
+                world = gw.build_sdf(rooms, types, walls, doors, furniture, spawns, settings, WORLD_NAME, False)
+                saved = capture_world(capture, seed, world, shots, args.camera, args.used_seeds, args.split,
+                                      args.mode, args.output)
+            for label, number in saved.items():
+                needed[label] -= number
+            left = sum(needed.values())
+            print(f'Seed {seed}: {sum(saved.values())} images, {left} still to take.', flush=True)
+        else:
+            raise RuntimeError('Ran out of training seeds.')
+    finally:
+        if capture:
+            capture.close()
+    done = 'Would use' if args.plan_only else 'Used'
+    print(f'{done} {worlds} worlds for {len(args.classes)} classes, {args.count} images each.')
+    missing = {k: v for k, v in needed.items() if v}
+    if missing:
+        print(f'Still missing: {missing}')
+
+
+if __name__ == '__main__':
+    main()
