@@ -6,11 +6,11 @@ from pathlib import Path
 import random
 import xml.etree.ElementTree as ET
 
-from furniture_catalogue import CATALOGUE
+from furniture_catalogue import CATALOGUE, Model
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.8'
+GENERATOR_VERSION = '0.10'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -33,6 +33,11 @@ SPAWN_SPACING = 1.5  # minimum distance between two drones at the start
 SPAWN_MIN_RUN = 2.0  # each drone must be able to fly this far straight ahead (its camera looks along +x)
 SPAWN_HEIGHT = 0.06  # resting height used by start.py for the fixed room
 SPAWN_GRID = 0.25
+# The search target: a 0.43 m figure. The mesh is Y-up (glTF), so it is rolled 90 degrees to stand on the floor.
+# size and centre are for the standing figure, measured from the mesh.
+TARGET_MESH = ROOT / 'models' / 'target' / 'meccha_chameleon.glb'
+TARGET = Model('MecchaChameleon', 0, (0.14, 0.079, 0.433), (0.022, 0.0), None)
+TARGET_MESH_ROLL = math.pi / 2
 OUTER_WALL_COLOUR = '0.700 0.700 0.750 1'
 INNER_WALL_COLOUR = '0.600 0.700 0.800 1'
 FLOOR_COLOUR = '0.800 0.800 0.800 1'
@@ -81,6 +86,8 @@ class Settings:
     grid: float = 0.5
     cupboard_area: float = 10.5
     extra_door_chance: float = 0.2
+    target_chance: float = 0.004
+    min_targets: int = 3
 
 
 @dataclass
@@ -698,6 +705,54 @@ def wall_boxes(wall, doors):
     return boxes
 
 
+def place_targets(rooms, furniture, doors, rng, s):
+    """Place the search targets on free floor at a random angle.
+
+    Each room first has a target_chance of holding one. If that gives fewer than min_targets, rooms
+    without a target are picked at random until there are enough; only if those run out does a room
+    get a second one. A target is kept out of furniture and other targets (with ITEM_GAP) and out of
+    doorway areas, and a room with no free floor for it is skipped.
+    Returns a list of (room index, Placed). Raises ValueError if min_targets cannot be met.
+    """
+    zones = door_zones(doors)
+    w, d = TARGET.size[:2]
+    radius = math.hypot(w / 2, d / 2)  # covers the figure at any angle
+    m = WALL_THICKNESS / 2 + radius + WALL_GAP
+
+    def place(i):
+        room = rooms[i]
+        for _ in range(PLACEMENT_ATTEMPTS):
+            cx, cy = rng.uniform(room.x + m, room.x + room.w - m), rng.uniform(room.y + m, room.y + room.h - m)
+            if (all(distance_to_rect(cx, cy, p.rect) >= radius + ITEM_GAP
+                        for p in furniture[i] + [p for r, p in targets if r == i])
+                    and all(distance_to_rect(cx, cy, z) >= radius for z in zones)):
+                yaw = rng.uniform(0, 2 * math.pi)
+                ox, oy = TARGET.centre
+                c, s_ = math.cos(yaw), math.sin(yaw)
+                x, y = cx - (c * ox - s_ * oy), cy - (s_ * ox + c * oy)
+                return i, Placed(TARGET, x, y, yaw, (cx - radius, cy - radius, cx + radius, cy + radius))
+        return None
+
+    targets = []
+    chosen = [i for i in range(len(rooms)) if rng.random() < s.target_chance]
+    for i in chosen:
+        target = place(i)
+        if target:
+            targets.append(target)
+    spare = [i for i in range(len(rooms)) if i not in chosen]
+    rng.shuffle(spare)
+    again = list(range(len(rooms)))
+    rng.shuffle(again)
+    queue = again * s.min_targets + spare  # pop() takes the empty rooms first, then shares rooms
+    while len(targets) < s.min_targets and queue:
+        target = place(queue.pop())
+        if target:
+            targets.append(target)
+    if len(targets) < s.min_targets:
+        raise ValueError(f'only {len(targets)} rooms have free floor for a target, need {s.min_targets}')
+    return sorted(targets, key=lambda t: t[0])
+
+
 def distance_to_rect(x, y, rect):
     return math.hypot(max(rect[0] - x, 0.0, x - rect[2]), max(rect[1] - y, 0.0, y - rect[3]))
 
@@ -734,7 +789,7 @@ def open_spots(room, items, zones):
     return spots
 
 
-def choose_spawns(rooms, types, walls, doors, furniture, rng):
+def choose_spawns(rooms, types, walls, doors, furniture, targets, rng):
     """Pick a start pose for every drone, all in one open room so they begin the search together.
 
     Rooms with more open floor are more likely, and corridors are used only if no open room has
@@ -743,14 +798,15 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
     Raises ValueError if no room can take all the drones, so the layout can be rejected.
     """
     zones = door_zones(doors)
-    obstacles = [p.rect for items in furniture for p in items]
+    obstacles = [p.rect for items in furniture for p in items] + [p.rect for _, p in targets]
+    in_room = [items + [p for r, p in targets if r == i] for i, items in enumerate(furniture)]
     for wall in walls:
         for (cx, cy, cz), (w, d, _) in wall_boxes(wall, doors):
             if cz < DOOR_HEIGHT:  # solid wall, not the lintel above a door
                 obstacles.append((cx - w / 2, cy - d / 2, cx + w / 2, cy + d / 2))
     headings = [k * math.pi / 4 for k in range(8)]
     for allowed_types in (SPAWN_ROOM_TYPES, (CORRIDOR,)):
-        spots = {i: open_spots(rooms[i], furniture[i], zones) for i, kind in enumerate(types) if kind in allowed_types}
+        spots = {i: open_spots(rooms[i], in_room[i], zones) for i, kind in enumerate(types) if kind in allowed_types}
         remaining = [i for i in spots if len(spots[i]) >= SPAWN_COUNT]
         while remaining:
             i = rng.choices(remaining, [len(spots[r]) for r in remaining])[0]
@@ -776,7 +832,22 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
     raise ValueError(f'no room has space to start {SPAWN_COUNT} drones')
 
 
-def build_sdf(rooms, types, walls, doors, furniture, spawns, s, world_name, colour_rooms):
+def target_model(world, name, p):
+    """Append the search target as a static model: the mesh to look at, and a box to bump into."""
+    model = sub(world, 'model', name=name)
+    sub(model, 'static', 'true')
+    sub(model, 'pose', f'{p.x:.3f} {p.y:.3f} 0 0 0 {p.yaw:.4f}')
+    link = sub(model, 'link', name='link')
+    visual = sub(link, 'visual', name='visual')
+    sub(visual, 'pose', f'0 0 0 {TARGET_MESH_ROLL:.6f} 0 0')
+    sub(sub(sub(visual, 'geometry'), 'mesh'), 'uri', str(TARGET_MESH))
+    collision = sub(link, 'collision', name='collision')
+    w, d, h = TARGET.size
+    sub(collision, 'pose', f'{TARGET.centre[0]:.3f} {TARGET.centre[1]:.3f} {h / 2:.3f} 0 0 0')
+    sub(sub(sub(collision, 'geometry'), 'box'), 'size', f'{w:.3f} {d:.3f} {h:.3f}')
+
+
+def build_sdf(rooms, types, walls, doors, furniture, targets, spawns, s, world_name, colour_rooms):
     sdf = ET.Element('sdf', version='1.9')
     world = sub(sdf, 'world', name=world_name)
     physics = sub(world, 'physics', name='4ms', type='ignored')
@@ -814,6 +885,8 @@ def build_sdf(rooms, types, walls, doors, furniture, spawns, s, world_name, colo
             sub(include, 'name', f'room_{i}_{p.model.name.lower().replace(" ", "_")}_{k}')
             sub(include, 'pose', f'{p.x:.3f} {p.y:.3f} 0 0 0 {p.yaw:.4f}')
             sub(include, 'static', 'true')
+    for k, (_, p) in enumerate(targets):
+        target_model(world, f'target_{k}', p)
     # Named frames add nothing to the simulation; start.py reads them to place the drones.
     for k, spawn in enumerate(spawns):
         frame = sub(world, 'frame', name=f'drone_spawn_{k}')
@@ -823,7 +896,9 @@ def build_sdf(rooms, types, walls, doors, furniture, spawns, s, world_name, colo
 
 
 def generate(seed, s):
-    """Return (rooms, types, walls, doors, furniture, spawns, notes) for the seed.
+    """Return (rooms, types, walls, doors, furniture, targets, spawns, notes) for the seed.
+
+    targets is a list of (room index, Placed).
 
     Each stage uses its own seeded random stream, so changing a later stage leaves earlier ones alone.
     """
@@ -832,8 +907,9 @@ def generate(seed, s):
     types = assign_room_types(rooms, shared, random.Random(f'{seed}:types'), s)
     doors = plan_doors(rooms, types, shared, random.Random(f'{seed}:doors'), s)
     furniture, notes = furnish_rooms(rooms, types, doors, random.Random(f'{seed}:furniture'))
-    spawns = choose_spawns(rooms, types, walls, doors, furniture, random.Random(f'{seed}:spawns'))
-    return rooms, types, walls, doors, furniture, spawns, notes
+    targets = place_targets(rooms, furniture, doors, random.Random(f'{seed}:targets'), s)
+    spawns = choose_spawns(rooms, types, walls, doors, furniture, targets, random.Random(f'{seed}:spawns'))
+    return rooms, types, walls, doors, furniture, targets, spawns, notes
 
 
 def main():
@@ -855,17 +931,22 @@ def main():
     parser.add_argument('--extra-door-chance', type=float, default=defaults.extra_door_chance,
                         help='chance of a door on each wall left out of the spanning tree (0 to 1)')
     parser.add_argument('--colour-rooms', action='store_true', help='tint each floor by room type, for checking')
+    parser.add_argument('--target-chance', type=float, default=defaults.target_chance,
+                        help='chance of each room holding the search target (0 to 1)')
+    parser.add_argument('--min-targets', type=int, default=defaults.min_targets,
+                        help='fewest targets a world may have; extra rooms are picked at random to reach it')
     parser.add_argument('--no-furniture', action='store_true',
                         help='leave out the furniture (it is downloaded from Gazebo Fuel on first use)')
     parser.add_argument('--output', type=Path, default=ROOT / 'generated_world.sdf')
     args = parser.parse_args()
     s = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
 
-    rooms, types, walls, doors, furniture, spawns, notes = generate(args.seed, s)
+    rooms, types, walls, doors, furniture, targets, spawns, notes = generate(args.seed, s)
     door_count = validate(rooms, types, doors)
     if args.no_furniture:
         furniture = [[] for _ in rooms]
-    tree = build_sdf(rooms, types, walls, doors, furniture, spawns, s, 'generated_world', args.colour_rooms)
+    tree = build_sdf(rooms, types, walls, doors, furniture, targets, spawns, s, 'generated_world',
+                     args.colour_rooms)
     settings_text = ' '.join(f'{k}={v}' for k, v in asdict(s).items())
     with open(args.output, 'w', encoding='utf-8') as f:
         f.write("<?xml version='1.0' encoding='UTF-8'?>\n")
@@ -876,6 +957,10 @@ def main():
     for i, (room, kind) in enumerate(zip(rooms, types)):
         print(f'  room_{i}: {kind:<12} x={room.x:.1f} y={room.y:.1f} size={room.w:.1f} x {room.h:.1f} m, '
               f'{door_count[i]} door(s), {len(furniture[i])} furniture')
+    for k, (i, p) in enumerate(targets):
+        print(f'  target_{k}: in room_{i} ({types[i]}) at x={p.x:.2f} y={p.y:.2f}')
+    if not targets:
+        print('  No target in this world.')
     for k, spawn in enumerate(spawns):
         print(f'  drone_{k}: starts in room_{spawn.room} at x={spawn.x:.2f} y={spawn.y:.2f}, '
               f'facing {math.degrees(spawn.yaw):.0f} degrees')

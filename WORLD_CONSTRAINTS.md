@@ -1,6 +1,6 @@
 # World constraints
 
-The rules `generate_world.py` follows when it builds a world, written for generator version 0.8.
+The rules `generate_world.py` follows when it builds a world, written for generator version 0.10.
 The numbers are defaults. Those with a flag can be changed from the command line; the rest are constants
 at the top of `generate_world.py`. Furniture rules are in `furniture_catalogue.py`.
 
@@ -111,13 +111,27 @@ Chairs are not required, so a dining room can end up with fewer than two if they
 - If that removes the only kitchen, living room, bathroom or bedroom, another room takes that type if it can.
 - If nothing fits, the room stays empty and the terminal prints a note.
 
+## Search target
+
+- Each room, of any type, has a 0.4% chance (`--target-chance`) of holding the target.
+- Every world has at least 3 targets (`--min-targets`). If the random chance gives fewer, rooms without a target are
+  picked at random until there are 3. With the defaults this is nearly always what decides them, so a typical world
+  has exactly 3, in 3 different rooms.
+- A room only gets a second target if there are not enough rooms otherwise, as in very small maps.
+- If there is not enough free floor anywhere for the minimum, the generator stops with an error.
+- The target is a 0.43 m figure, `models/target/meccha_chameleon.glb`, standing on the floor at a random angle.
+- It goes on free floor: inside the room, at least 0.1 m from furniture and other targets, and out of the doorway areas. A room with no
+  free floor for it gets none.
+- Its collision is a box around the figure. The world file points to the mesh by its full path on the machine that
+  generated it.
+
 ## Drone start positions
 
 - Three start positions, all in one room, are stored in the SDF as frames (`drone_spawn_0` to `drone_spawn_2`)
   at 0.06 m height. `start.py` reads them, and worlds without them use its old default positions.
 - The room is a living room, dining room, kitchen or bedroom, with more open floor making it more likely.
   Corridors are only a fallback. Cupboards and bathrooms are never used.
-- Each drone starts at least 0.8 m from walls and furniture, at least 0.4 m outside door areas, and at least
+- Each drone starts at least 0.8 m from walls, furniture and targets, at least 0.4 m outside door areas, and at least
   1.5 m from other drones.
 - Each drone faces the best of 8 directions and must have at least 2 m of clear flight that way, allowing for
   the drone's 0.4 m radius.
@@ -126,12 +140,14 @@ Chairs are not required, so a dining room can end up with fewer than two if they
 ## Reproducibility
 
 - The same seed and settings give an identical file.
-- Layout, types, doors, furniture and start positions each use their own random stream from the seed.
+- Layout, types, doors, furniture, targets and start positions each use their own random stream from the seed.
+  Changing the target chance moves no walls, doors or furniture.
 - The generator version, seed and settings are written at the top of each SDF.
 
 ## Not enforced yet
 
-Figures are from 1,000 seeds with default settings, at generator version 0.8.
+Figures are from 1,000 seeds with default settings, at generator version 0.8. Targets, added in 0.9, are
+not counted as furniture in these figures.
 
 - **Furniture can cut off rooms.** Doorways stay clear, but furniture can still block the way between a doorway
   and the rest of a room. Maps with an unreachable room: 13% when flying at 1 m (furniture taller than 0.9 m
@@ -142,4 +158,4 @@ Figures are from 1,000 seeds with default settings, at generator version 0.8.
   at 9 × 7 m and about 50% at 6 × 6 m.
 - **Doorway clearance is unconfirmed.** The drone is about 0.64 m across its rotors, leaving about 18 cm each side
   in a 1 m door when flying straight through.
-- **Not built yet:** targets and difficulty settings.
+- **Not built yet:** difficulty settings.

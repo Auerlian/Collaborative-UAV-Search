@@ -425,7 +425,7 @@ def main():
             if seed in used:
                 continue
             try:
-                rooms, types, walls, doors, furniture, spawns, _ = gw.generate(seed, settings)
+                rooms, types, walls, doors, furniture, targets, spawns, _ = gw.generate(seed, settings)
                 gw.validate(rooms, types, doors)
             except ValueError:
                 continue  # this seed cannot make a valid world
@@ -443,7 +443,8 @@ def main():
                 for shot in shots:
                     saved[shot.label] = saved.get(shot.label, 0) + 1
             else:
-                world = gw.build_sdf(rooms, types, walls, doors, furniture, spawns, settings, WORLD_NAME, False)
+                world = gw.build_sdf(rooms, types, walls, doors, furniture, targets, spawns, settings, WORLD_NAME,
+                                     False)
                 saved = capture_world(capture, seed, world, shots, args.camera, args.used_seeds, args.split,
                                       args.mode, args.output)
             for label, number in saved.items():
