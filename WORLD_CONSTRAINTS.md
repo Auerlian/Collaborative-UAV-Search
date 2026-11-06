@@ -1,6 +1,6 @@
 # World constraints
 
-The rules `generate_world.py` follows when it builds a world, written for generator version 0.10.
+The rules `generate_world.py` follows when it builds a world, written for generator version 0.11.
 The numbers are defaults. Those with a flag can be changed from the command line; the rest are constants
 at the top of `generate_world.py`. Furniture rules are in `furniture_catalogue.py`.
 
@@ -113,15 +113,17 @@ Chairs are not required, so a dining room can end up with fewer than two if they
 
 ## Search target
 
-- Each room, of any type, has a 0.4% chance (`--target-chance`) of holding the target.
-- Every world has at least 3 targets (`--min-targets`). If the random chance gives fewer, rooms without a target are
-  picked at random until there are 3. With the defaults this is nearly always what decides them, so a typical world
-  has exactly 3, in 3 different rooms.
-- A room only gets a second target if there are not enough rooms otherwise, as in very small maps.
-- If there is not enough free floor anywhere for the minimum, the generator stops with an error.
+- Targets are never in the drones' start room. The start room is chosen first, then the targets.
+- All other rooms, of any type, are visited in a random order. The first 3 (`--min-targets`) with free floor each get a
+  target. Every room after that has a 10% chance (`--extra-target-chance`) of getting one too.
+- So a world has at least 3 targets, and bigger maps tend to have more. With default settings, 37% of worlds have 3,
+  38% have 4, 18% have 5, and the rest 6 to 9.
+- A room only gets a second target if there are too few rooms otherwise, as in very small maps.
+- If there is not enough free floor outside the start room for the minimum, the generator stops with an error. Maps
+  of only one or two rooms always fail this.
 - The target is a 0.43 m figure, `models/target/meccha_chameleon.glb`, standing on the floor at a random angle.
-- It goes on free floor: inside the room, at least 0.1 m from furniture and other targets, and out of the doorway areas. A room with no
-  free floor for it gets none.
+- It goes on free floor: inside the room, at least 0.1 m from furniture and other targets, and out of the doorway
+  areas.
 - Its collision is a box around the figure. The world file points to the mesh by its full path on the machine that
   generated it.
 
@@ -131,7 +133,7 @@ Chairs are not required, so a dining room can end up with fewer than two if they
   at 0.06 m height. `start.py` reads them, and worlds without them use its old default positions.
 - The room is a living room, dining room, kitchen or bedroom, with more open floor making it more likely.
   Corridors are only a fallback. Cupboards and bathrooms are never used.
-- Each drone starts at least 0.8 m from walls, furniture and targets, at least 0.4 m outside door areas, and at least
+- Each drone starts at least 0.8 m from walls and furniture, at least 0.4 m outside door areas, and at least
   1.5 m from other drones.
 - Each drone faces the best of 8 directions and must have at least 2 m of clear flight that way, allowing for
   the drone's 0.4 m radius.
@@ -140,8 +142,8 @@ Chairs are not required, so a dining room can end up with fewer than two if they
 ## Reproducibility
 
 - The same seed and settings give an identical file.
-- Layout, types, doors, furniture, targets and start positions each use their own random stream from the seed.
-  Changing the target chance moves no walls, doors or furniture.
+- Layout, types, doors, furniture, start positions and targets each use their own random stream from the seed.
+  Changing the target settings moves no walls, doors, furniture or drone start positions.
 - The generator version, seed and settings are written at the top of each SDF.
 
 ## Not enforced yet

@@ -10,7 +10,7 @@ from furniture_catalogue import CATALOGUE, Model
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.10'
+GENERATOR_VERSION = '0.11'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -86,8 +86,8 @@ class Settings:
     grid: float = 0.5
     cupboard_area: float = 10.5
     extra_door_chance: float = 0.2
-    target_chance: float = 0.004
     min_targets: int = 3
+    extra_target_chance: float = 0.1
 
 
 @dataclass
@@ -705,51 +705,47 @@ def wall_boxes(wall, doors):
     return boxes
 
 
-def place_targets(rooms, furniture, doors, rng, s):
-    """Place the search targets on free floor at a random angle.
+def place_targets(rooms, furniture, doors, start_room, rng, s):
+    """Place the search targets on free floor at a random angle, never in the drones' start room.
 
-    Each room first has a target_chance of holding one. If that gives fewer than min_targets, rooms
-    without a target are picked at random until there are enough; only if those run out does a room
-    get a second one. A target is kept out of furniture and other targets (with ITEM_GAP) and out of
-    doorway areas, and a room with no free floor for it is skipped.
+    Rooms are visited in a random order. The first min_targets rooms that have free floor each get a
+    target, and every room after that has extra_target_chance of getting one too, so bigger maps tend
+    to have more. Only if there are too few rooms for the minimum does a room get a second target.
+    A target is kept out of furniture and other targets (with ITEM_GAP) and out of doorway areas.
     Returns a list of (room index, Placed). Raises ValueError if min_targets cannot be met.
     """
     zones = door_zones(doors)
     w, d = TARGET.size[:2]
     radius = math.hypot(w / 2, d / 2)  # covers the figure at any angle
     m = WALL_THICKNESS / 2 + radius + WALL_GAP
+    targets = []
 
     def place(i):
         room = rooms[i]
         for _ in range(PLACEMENT_ATTEMPTS):
             cx, cy = rng.uniform(room.x + m, room.x + room.w - m), rng.uniform(room.y + m, room.y + room.h - m)
             if (all(distance_to_rect(cx, cy, p.rect) >= radius + ITEM_GAP
-                        for p in furniture[i] + [p for r, p in targets if r == i])
+                    for p in furniture[i] + [p for r, p in targets if r == i])
                     and all(distance_to_rect(cx, cy, z) >= radius for z in zones)):
                 yaw = rng.uniform(0, 2 * math.pi)
                 ox, oy = TARGET.centre
                 c, s_ = math.cos(yaw), math.sin(yaw)
                 x, y = cx - (c * ox - s_ * oy), cy - (s_ * ox + c * oy)
-                return i, Placed(TARGET, x, y, yaw, (cx - radius, cy - radius, cx + radius, cy + radius))
-        return None
+                targets.append((i, Placed(TARGET, x, y, yaw, (cx - radius, cy - radius, cx + radius, cy + radius))))
+                return True
+        return False
 
-    targets = []
-    chosen = [i for i in range(len(rooms)) if rng.random() < s.target_chance]
-    for i in chosen:
-        target = place(i)
-        if target:
-            targets.append(target)
-    spare = [i for i in range(len(rooms)) if i not in chosen]
-    rng.shuffle(spare)
-    again = list(range(len(rooms)))
-    rng.shuffle(again)
-    queue = again * s.min_targets + spare  # pop() takes the empty rooms first, then shares rooms
-    while len(targets) < s.min_targets and queue:
-        target = place(queue.pop())
-        if target:
-            targets.append(target)
+    order = [i for i in range(len(rooms)) if i != start_room]
+    rng.shuffle(order)
+    for i in order:
+        if len(targets) < s.min_targets or rng.random() < s.extra_target_chance:
+            place(i)
+    for i in order * s.min_targets:  # too few rooms: share them
+        if len(targets) >= s.min_targets:
+            break
+        place(i)
     if len(targets) < s.min_targets:
-        raise ValueError(f'only {len(targets)} rooms have free floor for a target, need {s.min_targets}')
+        raise ValueError(f'only room for {len(targets)} targets outside the start room, need {s.min_targets}')
     return sorted(targets, key=lambda t: t[0])
 
 
@@ -789,7 +785,7 @@ def open_spots(room, items, zones):
     return spots
 
 
-def choose_spawns(rooms, types, walls, doors, furniture, targets, rng):
+def choose_spawns(rooms, types, walls, doors, furniture, rng):
     """Pick a start pose for every drone, all in one open room so they begin the search together.
 
     Rooms with more open floor are more likely, and corridors are used only if no open room has
@@ -798,15 +794,14 @@ def choose_spawns(rooms, types, walls, doors, furniture, targets, rng):
     Raises ValueError if no room can take all the drones, so the layout can be rejected.
     """
     zones = door_zones(doors)
-    obstacles = [p.rect for items in furniture for p in items] + [p.rect for _, p in targets]
-    in_room = [items + [p for r, p in targets if r == i] for i, items in enumerate(furniture)]
+    obstacles = [p.rect for items in furniture for p in items]
     for wall in walls:
         for (cx, cy, cz), (w, d, _) in wall_boxes(wall, doors):
             if cz < DOOR_HEIGHT:  # solid wall, not the lintel above a door
                 obstacles.append((cx - w / 2, cy - d / 2, cx + w / 2, cy + d / 2))
     headings = [k * math.pi / 4 for k in range(8)]
     for allowed_types in (SPAWN_ROOM_TYPES, (CORRIDOR,)):
-        spots = {i: open_spots(rooms[i], in_room[i], zones) for i, kind in enumerate(types) if kind in allowed_types}
+        spots = {i: open_spots(rooms[i], furniture[i], zones) for i, kind in enumerate(types) if kind in allowed_types}
         remaining = [i for i in spots if len(spots[i]) >= SPAWN_COUNT]
         while remaining:
             i = rng.choices(remaining, [len(spots[r]) for r in remaining])[0]
@@ -907,8 +902,9 @@ def generate(seed, s):
     types = assign_room_types(rooms, shared, random.Random(f'{seed}:types'), s)
     doors = plan_doors(rooms, types, shared, random.Random(f'{seed}:doors'), s)
     furniture, notes = furnish_rooms(rooms, types, doors, random.Random(f'{seed}:furniture'))
-    targets = place_targets(rooms, furniture, doors, random.Random(f'{seed}:targets'), s)
-    spawns = choose_spawns(rooms, types, walls, doors, furniture, targets, random.Random(f'{seed}:spawns'))
+    # Drones first, so the targets can be kept out of their start room.
+    spawns = choose_spawns(rooms, types, walls, doors, furniture, random.Random(f'{seed}:spawns'))
+    targets = place_targets(rooms, furniture, doors, spawns[0].room, random.Random(f'{seed}:targets'), s)
     return rooms, types, walls, doors, furniture, targets, spawns, notes
 
 
@@ -931,10 +927,10 @@ def main():
     parser.add_argument('--extra-door-chance', type=float, default=defaults.extra_door_chance,
                         help='chance of a door on each wall left out of the spanning tree (0 to 1)')
     parser.add_argument('--colour-rooms', action='store_true', help='tint each floor by room type, for checking')
-    parser.add_argument('--target-chance', type=float, default=defaults.target_chance,
-                        help='chance of each room holding the search target (0 to 1)')
     parser.add_argument('--min-targets', type=int, default=defaults.min_targets,
-                        help='fewest targets a world may have; extra rooms are picked at random to reach it')
+                        help='fewest search targets a world has')
+    parser.add_argument('--extra-target-chance', type=float, default=defaults.extra_target_chance,
+                        help='chance of each further room also holding a target, once the minimum is placed (0 to 1)')
     parser.add_argument('--no-furniture', action='store_true',
                         help='leave out the furniture (it is downloaded from Gazebo Fuel on first use)')
     parser.add_argument('--output', type=Path, default=ROOT / 'generated_world.sdf')
