@@ -23,7 +23,7 @@ Look in `dataset/train/objects/Sofa/`. The three images should differ and show a
 
 ## Objects
 
-Every model, 200 images each:
+Every model and the search target, 200 images each:
 
 ```bash
 python3 capture_dataset.py objects --count 200
@@ -37,7 +37,13 @@ python3 capture_dataset.py objects --assets Sofa "Dining Chair" Toilet --count 2
 
 Models: `Armchair`, `Bathtub`, `Bed`, `BedsideTable`, `Bookshelf`, `Cabinet`, `CoffeeTable`, `Dining Chair`,
 `Drawer`, `KitchenCountertop`, `KitchenSink`, `NormalBed`, `Oven`, `Refrigerator`, `Sofa`, `SquareShelf`, `TVStand`,
-`Table`, `Toilet`.
+`Table`, `Target`, `Toilet`.
+
+`Target` is the search target. Every world has at least three, so it's quick to collect:
+
+```bash
+python3 capture_dataset.py objects --assets target --count 500
+```
 
 ## Rooms
 
@@ -113,12 +119,15 @@ dataset/
 ```
 
 The folder name is the label. `metadata.jsonl` has one line per image, with its path, label, seed, generator version,
-room, target and camera pose. `dataset/` is ignored by git.
+room, subject (the room or model's name in the world), camera pose, and `search_targets_in_room`: how many search
+targets are in the same room. `dataset/` is ignored by git.
 
 ## Limitations
 
 - Labels are folder names only. There are no bounding boxes or masks.
 - An object image can show other furniture, and only the object's centre is guaranteed to be in frame.
+- Room and furniture images can also show a search target. Use `search_targets_in_room` to find or drop them; it
+  counts targets in the room, not whether one is actually in view.
 - Worlds have no ceiling, so shots looking upwards show sky.
 - Capture always uses the default world settings. Seeds that can't produce a valid world are skipped.
 - Gazebo restarts for each world, and rendering is slow without a GPU.

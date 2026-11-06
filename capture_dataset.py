@@ -78,6 +78,7 @@ class Shot:
     z: float
     yaw: float
     pitch: float
+    search_targets: int = 0  # how many search targets are in the room
 
 
 def read_used_seeds(path):
@@ -117,7 +118,7 @@ def inside_room(room):
     return room.x + m, room.y + m, room.x + room.w - m, room.y + room.h - m
 
 
-def plan_object_shot(room, room_index, kind, placed, index, items, camera, rng):
+def plan_object_shot(room, room_index, kind, placed, name, items, camera, rng):
     """A camera pose in the room that sees the piece of furniture placed, or None."""
     x0, y0, x1, y1 = inside_room(room)
     rect = placed.rect
@@ -137,7 +138,6 @@ def plan_object_shot(room, room_index, kind, placed, index, items, camera, rng):
             continue  # with a fixed pitch the object would be too near the edge of the image
         if line_of_sight(x, y, z, tx, ty, tz, items, placed):
             yaw = math.atan2(ty - y, tx - x)
-            name = f'room_{room_index}_{placed.model.name.lower().replace(" ", "_")}_{index}'
             return Shot(placed.model.name, room_index, kind, name, x, y, z, yaw, pitch)
     return None
 
@@ -159,8 +159,12 @@ def plan_room_shot(room, room_index, kind, items, camera, rng):
     return None
 
 
-def plan_shots(seed, rooms, types, furniture, mode, needed, per_target, camera):
-    """Choose the images to take in one world, without taking more of a class than are still needed."""
+def plan_shots(seed, rooms, types, furniture, targets, mode, needed, per_target, camera):
+    """Choose the images to take in one world, without taking more of a class than are still needed.
+
+    In objects mode the search targets are a class too, labelled 'Target'. Targets also block the
+    camera's view and position like furniture does.
+    """
     rng = random.Random(f'{seed}:capture')
     remaining = dict(needed)
     shots = []
@@ -174,11 +178,17 @@ def plan_shots(seed, rooms, types, furniture, mode, needed, per_target, camera):
                     remaining[label] -= 1
 
     for i, (room, kind, items) in enumerate(zip(rooms, types, furniture)):
+        in_room = [(f'target_{k}', p) for k, (r, p) in enumerate(targets) if r == i]
+        obstacles = items + [p for _, p in in_room]
+        first = len(shots)
         if mode == 'rooms':
-            add(kind, lambda: plan_room_shot(room, i, kind, items, camera, rng))
+            add(kind, lambda: plan_room_shot(room, i, kind, obstacles, camera, rng))
         else:
-            for k, placed in enumerate(items):
-                add(placed.model.name, lambda: plan_object_shot(room, i, kind, placed, k, items, camera, rng))
+            subjects = [(f'room_{i}_{p.model.name.lower().replace(" ", "_")}_{k}', p) for k, p in enumerate(items)]
+            for name, placed in subjects + in_room:
+                add(placed.model.name, lambda: plan_object_shot(room, i, kind, placed, name, obstacles, camera, rng))
+        for shot in shots[first:]:
+            shot.search_targets = len(in_room)
     return shots
 
 
@@ -318,7 +328,8 @@ def capture_world(capture, seed, world, shots, camera, used_seeds_path, split, m
                     'generator_version': gw.GENERATOR_VERSION,
                     'room': shot.room,
                     'room_type': shot.room_type,
-                    'target': shot.target_name,
+                    'search_targets_in_room': shot.search_targets,
+                    'subject': shot.target_name,  # the room or model's name in the world
                     'camera': {'x': round(shot.x, 3), 'y': round(shot.y, 3), 'z': round(shot.z, 3),
                                'yaw': round(shot.yaw, 4), 'pitch': round(shot.pitch, 4),
                                'fov': round(camera.fov, 4), 'width': camera.width, 'height': camera.height},
@@ -332,7 +343,7 @@ def capture_world(capture, seed, world, shots, camera, used_seeds_path, split, m
 
 
 def model_names():
-    names = set()
+    names = {gw.TARGET.name}
     for items in CATALOGUE.values():
         for item in items:
             names.update(model.name for model in (item.model,) + item.alternatives)
@@ -429,7 +440,7 @@ def main():
                 gw.validate(rooms, types, doors)
             except ValueError:
                 continue  # this seed cannot make a valid world
-            shots = plan_shots(seed, rooms, types, furniture, args.mode, needed, args.per_target, args.camera)
+            shots = plan_shots(seed, rooms, types, furniture, targets, args.mode, needed, args.per_target, args.camera)
             if not shots:
                 empty += 1
                 if empty >= MAX_EMPTY_SEEDS:

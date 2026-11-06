@@ -36,7 +36,7 @@ SPAWN_GRID = 0.25
 # The search target: a 0.43 m figure. The mesh is Y-up (glTF), so it is rolled 90 degrees to stand on the floor.
 # size and centre are for the standing figure, measured from the mesh.
 TARGET_MESH = ROOT / 'models' / 'target' / 'meccha_chameleon.glb'
-TARGET = Model('MecchaChameleon', 0, (0.14, 0.079, 0.433), (0.022, 0.0), None)
+TARGET = Model('Target', 0, (0.14, 0.079, 0.433), (0.022, 0.0), None)
 TARGET_MESH_ROLL = math.pi / 2
 OUTER_WALL_COLOUR = '0.700 0.700 0.750 1'
 INNER_WALL_COLOUR = '0.600 0.700 0.800 1'
