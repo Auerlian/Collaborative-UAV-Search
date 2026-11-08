@@ -1,0 +1,404 @@
+import rclpy
+from rclpy.node import Node
+from dataclasses import dataclass
+import numpy as np
+import gtsam
+from drone_measurements.msg import Keyframe as KeyframeMsg
+from sensor_msgs_py import point_cloud2
+from sensor_msgs.msg import PointCloud2
+from geometry_msgs.msg import PoseStamped, TransformStamped
+from nav_msgs.msg import Path
+from std_msgs.msg import Header
+from scipy.spatial.transform import Rotation as R
+from tf2_ros import TransformBroadcaster
+import open3d as o3d
+from scipy.spatial import KDTree
+from std_srvs.srv import Empty
+
+@dataclass(slots=True)
+class Keyframe:
+    kf_id: int
+    gtsam_key: int                     # gtsam.symbol('a', kf_id) produces an int key
+    T_odom: np.ndarray                 # 4x4 float64 transformation matrix
+    points: np.ndarray                 # (N, 3) downsampled point cloud
+    ring_key: np.ndarray               # 1D Ring Key vector for fast KD-Tree lookup
+    scan_context: np.ndarray           # 2D Scan Context matrix for yaw alignment/verification
+    stamp: float
+
+def ros_pose_to_matrix(pose_msg) -> np.ndarray:
+    T = np.eye(4, dtype=np.float64)
+    q = pose_msg.orientation
+    T[:3, :3] = R.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+    T[:3, 3] = [pose_msg.position.x, pose_msg.position.y, pose_msg.position.z]
+    return T
+
+def matrix_to_gtsam(T: np.ndarray) -> gtsam.Pose3:
+    return gtsam.Pose3(T)
+
+def np_unflatten_array(array, shape):
+    """Reshape a 1D numpy array into the specified shape."""
+    return array.reshape(shape)
+
+class SlamBackendNode(Node):
+    """Example node that publishes messages and listens for incoming messages."""
+
+    def __init__(self):
+        super().__init__('slam_backend')
+        
+        self.keyframes: dict[str, dict[int, Keyframe]] = {'drone1':{}}
+        self.robot_ids = {'drone1': 'a', 'drone2': 'b', 'drone3': 'c'}  # Add more robot IDs as needed
+        self.count_since_last_loop_closure = 0
+        self.octomap_cloud_pub = self.create_publisher(PointCloud2, '/octomap_cloud_in', 50)
+        self.octomap_reset_client = self.create_client(Empty, '/octomap_server/reset')
+        self._octomap_replay_keyframes = []
+        self._octomap_replay_index = 0
+        self._octomap_replay_timer = None
+        self._last_octomap_stamp_ns = 0
+
+        prior_sigmas = np.array([1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4], dtype=float)
+        self.prior_noise = gtsam.noiseModel.Diagonal.Sigmas(prior_sigmas)
+
+        odom_sigmas = np.array([0.02, 0.02, 0.05, 0.05, 0.05, 0.05], dtype=float)
+        self.odom_noise = gtsam.noiseModel.Diagonal.Sigmas(odom_sigmas)
+
+        loop_sigmas = np.array([0.05, 0.05, 0.1, 0.1, 0.1, 0.1], dtype=float)
+        base_loop_noise = gtsam.noiseModel.Diagonal.Sigmas(loop_sigmas)
+        self.loop_noise = gtsam.noiseModel.Robust.Create(
+            gtsam.noiseModel.mEstimator.Huber.Create(1.345),
+            base_loop_noise,
+        )
+
+        # self.graph = gtsam.NonlinearFactorGraph()
+
+        self.isam = gtsam.ISAM2()
+        self.current_estimate = gtsam.Values()
+        self.tf_broadcast = TransformBroadcaster(self)
+
+        self.path_publisher = self.create_publisher(Path, '/map/drone1/path', 10)
+        self.cloud_publisher = self.create_publisher(PointCloud2, '/map/cloud', 10)
+        self.subscription = self.create_subscription(
+            KeyframeMsg,
+            "keyframe_result",
+            self.keyframe_callback,
+            10,
+        )
+        # self.timer = self.create_timer(publish_period, self.publisher_callback)
+        # self.message_count = 0
+
+        # self.get_logger().info(
+        #     f'Publishing to "{output_topic}" and listening on "{input_topic}"'
+        # )
+
+    def keyframe_callback(self, message):
+        # Process the incoming keyframe message
+        self.get_logger().info(f"Received keyframe message")
+        kf_message = Keyframe(
+            kf_id=message.keyframe_id,
+            gtsam_key= gtsam.symbol(self.robot_ids[message.robot_id], message.keyframe_id),
+            T_odom=ros_pose_to_matrix(message.pose),
+            points=point_cloud2.read_points_numpy(message.downsampled_cloud, field_names=("x", "y", "z"), skip_nans=True),
+            ring_key=np.asarray(message.scan_key, dtype=np.float32),
+            scan_context=np.asarray(message.scan_context, dtype=np.float32).reshape(
+                (message.scan_context_rows, message.scan_context_cols)),
+            stamp=message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+        )
+        self.keyframes[message.robot_id][message.keyframe_id] = kf_message
+        self.graph_update(message.robot_id, message.keyframe_id)
+        
+    def graph_update(self, robot_id: str, keyframe_id: int):
+        """Process a specific keyframe for a given robot."""
+        new_factor = gtsam.NonlinearFactorGraph()
+        new_values = gtsam.Values()
+        if keyframe_id == 0:
+            # Add prior factor for the first keyframe
+            kf = self.keyframes[robot_id][keyframe_id]
+            new_factor.add(gtsam.PriorFactorPose3(kf.gtsam_key, matrix_to_gtsam(kf.T_odom), self.prior_noise))
+            new_values.insert(kf.gtsam_key, matrix_to_gtsam(kf.T_odom))
+        elif keyframe_id > 0:
+            # Add odometry factor for subsequent keyframes
+            kf_prev = self.keyframes[robot_id][keyframe_id - 1]
+            kf_curr = self.keyframes[robot_id][keyframe_id]
+            T_prev = matrix_to_gtsam(kf_prev.T_odom)
+            T_curr = matrix_to_gtsam(kf_curr.T_odom)
+            T_relative = T_prev.between(T_curr)
+            new_factor.add(gtsam.BetweenFactorPose3(kf_prev.gtsam_key, kf_curr.gtsam_key, T_relative, self.odom_noise))
+            # new_values.insert(kf_curr.gtsam_key, T_curr)
+            T_map_prev = self.current_estimate.atPose3(kf_prev.gtsam_key)
+            T_map_curr_guess = T_map_prev.compose(T_relative)
+            new_values.insert(kf_curr.gtsam_key, T_map_curr_guess)
+        loop_detected = self.loop_closure(robot_id, keyframe_id, new_factor, new_values)
+        self.isam.update(new_factor, new_values)
+        self.current_estimate = self.isam.calculateEstimate()
+        self.publish_correction(robot_id, keyframe_id)
+        self.publish_optimized_map()
+        if loop_detected:
+            self.reset_octomap_and_replay()
+        else:
+            self.send_keyframe_to_octomap(
+                self.keyframes[robot_id][keyframe_id],
+                self.next_octomap_stamp(),
+            )
+
+    @staticmethod
+    def scan_context_distance(
+        scan_context_a: np.ndarray,
+        scan_context_b: np.ndarray,
+    ) -> tuple[float, int]:
+        """Return the minimum cosine distance and its circular column shift."""
+        best_distance = float('inf')
+        best_shift = 0
+        for shift in range(scan_context_a.shape[1]):
+            shifted = np.roll(scan_context_a, shift, axis=1)
+            norm_a = np.linalg.norm(shifted, axis=0)
+            norm_b = np.linalg.norm(scan_context_b, axis=0)
+            valid = (norm_a > 0) & (norm_b > 0)
+            if not np.any(valid):
+                distance = 1.0
+            else:
+                dot = np.sum(shifted[:, valid] * scan_context_b[:, valid], axis=0)
+                similarities = dot / (norm_a[valid] * norm_b[valid])
+                distance = 1.0 - np.mean(np.clip(similarities, 0.0, 1.0))
+            if distance < best_distance:
+                best_distance = float(distance)
+                best_shift = shift
+        return best_distance, best_shift
+
+    def loop_closure(self, robot_id: str, keyframe_id: int, new_factor: gtsam.NonlinearFactorGraph, new_values: gtsam.Values) -> bool:
+        if self.count_since_last_loop_closure < 4:
+            self.count_since_last_loop_closure += 1
+            return False  # Skip loop closure for the first 4 keyframes
+        if keyframe_id < 20:
+            return False  # Skip loop closure for the first 20 keyframes
+        
+        candidates = [
+            kf for kf in self.keyframes[robot_id].values()
+            if kf.kf_id < (keyframe_id - 19)
+        ]
+        if not candidates:
+            return False
+
+        kd_tree = KDTree([kf.ring_key for kf in candidates])
+        k = min(5, len(candidates))
+        top_5_indices = np.atleast_1d(
+            kd_tree.query(self.keyframes[robot_id][keyframe_id].ring_key, k=k)[1]
+        )
+        matches = []
+        for idx in top_5_indices:
+            candidate_kf = candidates[int(idx)]
+            candidate_sc = candidate_kf.scan_context
+            current_sc = self.keyframes[robot_id][keyframe_id].scan_context
+            distance, shift = self.scan_context_distance(current_sc, candidate_sc)
+            matches.append((distance, shift))
+        index = int(np.argmin([distance for distance, _ in matches]))
+        distance, best_shift = matches[index]
+        if distance < 0.2:
+            candidate_kf = candidates[int(top_5_indices[index])]
+            candidate_points = candidate_kf.points
+            current_points = self.keyframes[robot_id][keyframe_id].points
+            if candidate_points.size == 0 or current_points.size == 0:
+                self.get_logger().warn(f"Empty point cloud for loop closure between keyframe {keyframe_id} and candidate {candidate_kf.kf_id}.")
+                return False
+            source_pcd = o3d.geometry.PointCloud()
+            source_pcd.points = o3d.utility.Vector3dVector(current_points)
+            target_pcd = o3d.geometry.PointCloud()
+            target_pcd.points = o3d.utility.Vector3dVector(candidate_points)
+            threshold = 0.5
+            yaw = best_shift * (2.0 * np.pi / current_sc.shape[1])
+            trans_init = np.eye(4)
+            trans_init[:3, :3] = R.from_euler('z', yaw).as_matrix()
+            reg_p2p = o3d.pipelines.registration.registration_icp(
+                source_pcd, target_pcd, threshold, trans_init,
+                o3d.pipelines.registration.TransformationEstimationPointToPoint()
+            )
+            current_key = self.keyframes[robot_id][keyframe_id].gtsam_key
+            current_pose = new_values.atPose3(current_key)
+            candidate_pose = self.current_estimate.atPose3(candidate_kf.gtsam_key)
+
+            est_dist = np.linalg.norm(
+                current_pose.translation() - candidate_pose.translation()
+            )
+            if reg_p2p.fitness > 0.65 and reg_p2p.inlier_rmse < 0.15 and est_dist < 5.0:
+                T_relative = reg_p2p.transformation
+                new_factor.add(gtsam.BetweenFactorPose3(
+                    self.keyframes[robot_id][candidate_kf.kf_id].gtsam_key,
+                    self.keyframes[robot_id][keyframe_id].gtsam_key,
+                    matrix_to_gtsam(T_relative),
+                    self.loop_noise
+                ))
+                self.count_since_last_loop_closure = 0  # Reset the counter after a successful loop closure
+                self.get_logger().info(f"Loop closure added between keyframe {keyframe_id} and candidate {candidate_kf.kf_id}.")
+                return True  # Loop closure added successfully
+                
+        return False  # No valid loop closure found
+
+
+    
+    def next_octomap_stamp(self):
+        """Return a timestamp strictly newer than the previous OctoMap update."""
+        stamp = self.get_clock().now().to_msg()
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        stamp_ns = max(stamp_ns, self._last_octomap_stamp_ns + 1_000_000)
+        stamp.sec = stamp_ns // 1_000_000_000
+        stamp.nanosec = stamp_ns % 1_000_000_000
+        self._last_octomap_stamp_ns = stamp_ns
+        return stamp
+
+    def reset_octomap_and_replay(self):
+        """Reset OctoMap, then replay all optimized keyframes in timestamp order."""
+        if self._octomap_replay_timer is not None:
+            self._octomap_replay_timer.cancel()
+            self._octomap_replay_timer = None
+
+        future = self.octomap_reset_client.call_async(Empty.Request())
+        future.add_done_callback(self._on_octomap_reset)
+
+    def _on_octomap_reset(self, future):
+        exception = future.exception()
+        if exception is not None:
+            self.get_logger().error(f"Failed to reset OctoMap: {exception}")
+            return
+
+        self._octomap_replay_keyframes = sorted(
+            (kf for robot_keyframes in self.keyframes.values() for kf in robot_keyframes.values()),
+            key=lambda kf: kf.stamp,
+        )
+        self._octomap_replay_index = 0
+        if not self._octomap_replay_keyframes:
+            return
+        self._octomap_replay_timer = self.create_timer(
+            0.05,
+            self._replay_next_octomap_keyframe,
+        )
+
+    def _replay_next_octomap_keyframe(self):
+        kf = self._octomap_replay_keyframes[self._octomap_replay_index]
+        self.send_keyframe_to_octomap(kf, self.next_octomap_stamp())
+        self._octomap_replay_index += 1
+        if self._octomap_replay_index == len(self._octomap_replay_keyframes):
+            self._octomap_replay_timer.cancel()
+            self._octomap_replay_timer = None
+
+
+    def publish_optimized_map(self):
+        """Publish the optimized drone1 path and merged map cloud."""
+        stamp = self.get_clock().now().to_msg()
+        path = Path()
+        path.header.stamp = stamp
+        path.header.frame_id = 'map'
+
+        drone_keyframes = self.keyframes.get('drone1', {})
+        for keyframe_id in sorted(drone_keyframes):
+            kf = drone_keyframes[keyframe_id]
+            if not self.current_estimate.exists(kf.gtsam_key):
+                continue
+
+            pose_matrix = self.current_estimate.atPose3(kf.gtsam_key).matrix()
+            pose = PoseStamped()
+            pose.header.stamp = stamp
+            pose.header.frame_id = 'map'
+            pose.pose.position.x = float(pose_matrix[0, 3])
+            pose.pose.position.y = float(pose_matrix[1, 3])
+            pose.pose.position.z = float(pose_matrix[2, 3])
+            quaternion = R.from_matrix(pose_matrix[:3, :3]).as_quat()
+            pose.pose.orientation.x = float(quaternion[0])
+            pose.pose.orientation.y = float(quaternion[1])
+            pose.pose.orientation.z = float(quaternion[2])
+            pose.pose.orientation.w = float(quaternion[3])
+            path.poses.append(pose)
+
+        self.path_publisher.publish(path)
+
+        transformed_clouds = []
+        for robot_keyframes in self.keyframes.values():
+            for kf in robot_keyframes.values():
+                if not self.current_estimate.exists(kf.gtsam_key) or kf.points.size == 0:
+                    continue
+                pose_matrix = self.current_estimate.atPose3(kf.gtsam_key).matrix()
+                points = np.asarray(kf.points).reshape((-1, 3))
+                points_map = points @ pose_matrix[:3, :3].T + pose_matrix[:3, 3]
+                transformed_clouds.append(points_map)
+
+        points_map = np.vstack(transformed_clouds) if transformed_clouds else np.empty((0, 3))
+        if points_map.size:
+            cloud = o3d.geometry.PointCloud()
+            cloud.points = o3d.utility.Vector3dVector(points_map)
+            points_map = np.asarray(cloud.voxel_down_sample(voxel_size=0.2).points)
+
+        cloud_header = Header()
+        cloud_header.stamp = stamp
+        cloud_header.frame_id = 'map'
+        self.cloud_publisher.publish(point_cloud2.create_cloud_xyz32(cloud_header, points_map))
+
+    def send_keyframe_to_octomap(self, kf: Keyframe, stamp_msg):
+        """Publish a keyframe cloud with its optimized pose for octomap."""
+        pose_matrix = self.current_estimate.atPose3(kf.gtsam_key).matrix()
+
+        transform_message = TransformStamped()
+        transform_message.header.stamp = stamp_msg
+        transform_message.header.frame_id = 'map'
+        transform_message.child_frame_id = 'octomap_sensor'
+        transform_message.transform.translation.x = float(pose_matrix[0, 3])
+        transform_message.transform.translation.y = float(pose_matrix[1, 3])
+        transform_message.transform.translation.z = float(pose_matrix[2, 3])
+        quaternion = R.from_matrix(pose_matrix[:3, :3]).as_quat()
+        transform_message.transform.rotation.x = float(quaternion[0])
+        transform_message.transform.rotation.y = float(quaternion[1])
+        transform_message.transform.rotation.z = float(quaternion[2])
+        transform_message.transform.rotation.w = float(quaternion[3])
+        self.tf_broadcast.sendTransform(transform_message)
+
+        cloud_header = Header()
+        cloud_header.stamp = stamp_msg
+        cloud_header.frame_id = 'octomap_sensor'
+        cloud = point_cloud2.create_cloud_xyz32(
+            cloud_header,
+            np.asarray(kf.points).reshape((-1, 3)),
+        )
+        self.octomap_cloud_pub.publish(cloud)
+
+    def publish_correction(self, robot_id, keyframe_id):
+        """Publish the corrected pose for a specific keyframe."""
+        if robot_id not in self.keyframes or keyframe_id not in self.keyframes[robot_id]:
+            self.get_logger().warn(f"Keyframe {keyframe_id} for robot {robot_id} not found.")
+            return
+        kf = self.keyframes[robot_id][keyframe_id]
+        optimized_pose = self.current_estimate.atPose3(kf.gtsam_key).matrix()
+        raw_odom = self.keyframes[robot_id][keyframe_id].T_odom 
+        updated_odom = optimized_pose @ np.linalg.inv(raw_odom)
+        transform_message = TransformStamped()
+        transform_message.header.stamp = self.get_clock().now().to_msg()
+        transform_message.header.frame_id = "map"
+        transform_message.child_frame_id = f"{robot_id}/odom"
+        transform_message.transform.translation.x = float(updated_odom[0, 3])
+        transform_message.transform.translation.y = float(updated_odom[1, 3])
+        transform_message.transform.translation.z = float(updated_odom[2, 3])
+        rotation_matrix = updated_odom[:3, :3]
+        rotation_quat = R.from_matrix(rotation_matrix).as_quat()
+        transform_message.transform.rotation.x = float(rotation_quat[0])
+        transform_message.transform.rotation.y = float(rotation_quat[1])
+        transform_message.transform.rotation.z = float(rotation_quat[2])
+        transform_message.transform.rotation.w = float(rotation_quat[3])
+        self.tf_broadcast.sendTransform(transform_message)
+
+        # Here you would publish the corrected pose, e.g., as a ROS message
+        # For demonstration, we just log it
+        self.get_logger().info(
+            f"Corrected pose for robot {robot_id}, keyframe {keyframe_id}: {optimized_pose}"
+        )
+
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = SlamBackendNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
