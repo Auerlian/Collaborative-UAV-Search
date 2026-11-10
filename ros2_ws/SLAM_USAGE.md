@@ -1,6 +1,10 @@
-# 3D Drone LiDAR SLAM Stack — Team Usage Guide
+# 3D Collaborative Drone LiDAR SLAM Stack — Usage Guide
 
-## 1. Prerequisites
+Environment-independent 3D LiDAR SLAM stack supporting **single-drone** and **multi-drone (collaborative)** operation with a shared global point cloud and OctoMap.
+
+---
+
+## 1. Prerequisites & Build
 
 ```bash
 # ROS 2 packages (Jazzy)
@@ -11,7 +15,7 @@ sudo apt install ros-jazzy-kiss-icp ros-jazzy-octomap-server \
 pip install numpy scipy open3d gtsam
 ```
 
-Build the workspace:
+Build the SLAM packages:
 ```bash
 colcon build --packages-select drone_measurements drone_frontend slam_backend
 source install/setup.bash
@@ -19,15 +23,15 @@ source install/setup.bash
 
 ---
 
-## 2. Launch
+## 2. Launching the SLAM Stack
 
-The SLAM launch file is environment-independent (start your simulator or drone driver separately):
+Start your simulator, bag playback, or drone drivers separately, then launch either mode below.
 
+### Option A: Single-Drone Mode
 ```bash
 ros2 launch slam_backend slam_stack.launch.py
 ```
-
-Optional arguments (with defaults):
+Optional arguments:
 ```bash
 ros2 launch slam_backend slam_stack.launch.py \
   drone_name:=drone1 \
@@ -39,52 +43,72 @@ ros2 launch slam_backend slam_stack.launch.py \
   rviz:=false
 ```
 
+### Option B: Multi-Drone Collaborative Mode (3 Drones, 1 Shared Map)
+```bash
+ros2 launch slam_backend multi_slam_stack.launch.py
+```
+Optional arguments:
+```bash
+ros2 launch slam_backend multi_slam_stack.launch.py \
+  drones:=drone1,drone2,drone3 \
+  map_frame:=map \
+  use_sim_time:=true \
+  octomap_resolution:=0.20 \
+  rviz:=false
+```
+
 ---
 
-## 3. Required Inputs
+## 3. Required Inputs (Per Drone `droneN`)
 
-The SLAM stack only requires **3D LiDAR scans** and the static sensor mount TF:
+For each drone in `drones` (e.g., `drone1`, `drone2`, `drone3`), the environment/driver must provide:
 
 | Input | Topic / Frame | Type | Notes |
 |---|---|---|---|
-| **3D LiDAR Cloud** | `/drone1/points` | `sensor_msgs/msg/PointCloud2` | 360° 3D point cloud (`x, y, z`) |
-| **Sensor Extrinsic TF** | `drone1/base_link` $\rightarrow$ `drone1/lidar_link` | `tf2` static transform | Offset from drone body to LiDAR |
-| **Sim Clock** *(sim only)* | `/clock` | `rosgraph_msgs/msg/Clock` | Needed when `use_sim_time:=true` |
+| **3D LiDAR Cloud** | `/<droneN>/points` | `sensor_msgs/msg/PointCloud2` | 360° 3D point cloud (`x, y, z`) |
+| **Sensor Extrinsic TF** | `<droneN>/base_link` $\rightarrow$ `<droneN>/lidar_link` | `tf2` static transform | Fixed offset from drone body to LiDAR |
+| **Sim Clock** *(sim only)* | `/clock` | `rosgraph_msgs/msg/Clock` | Required when `use_sim_time:=true` |
 
-*(Note: Do **not** broadcast `world -> drone1/base_link` from ground truth while SLAM is running.)*
+*(Do **not** publish `world -> <droneN>/base_link` on TF while SLAM is running; KISS-ICP and the SLAM backend own the TF tree above `<droneN>/base_link`.)*
 
 ---
 
 ## 4. Outputs (For Navigation, Planning & Control)
 
-### A. Pose & TF Tree
+### A. Global TF Tree & Per-Drone Poses
+For every drone `droneN` (`drone1`, `drone2`, `drone3`):
 ```text
-map ──(slam_backend)──> drone1/odom ──(kiss_icp, 10 Hz)──> drone1/base_link ──(static)──> drone1/lidar_link
+map ──(slam_backend)──> <droneN>/odom ──(kiss_icp, 10 Hz)──> <droneN>/base_link ──(static)──> <droneN>/lidar_link
 ```
-* **Live global drone pose:** Query TF from `map` $\rightarrow$ `drone1/base_link`.
-* **Local smooth odometry:** `/kiss/odometry` (`nav_msgs/msg/Odometry`).
-* **Optimized trajectory:** `/map/drone1/path` (`nav_msgs/msg/Path` in `map` frame).
+* **Live global pose of `droneN`:** Query TF from `map` $\rightarrow$ `<droneN>/base_link`.
+* **Local smooth odometry:** `/<droneN>/kiss/odometry` (`nav_msgs/msg/Odometry`, or `/kiss/odometry` in single-drone mode).
+* **Optimized trajectory per drone:** `/map/<droneN>/path` (`nav_msgs/msg/Path` in `map` frame).
 
-### B. Map Representations (in `map` frame)
+### B. Shared Global Map Representations (in `map` frame)
+All drones contribute to a single unified map in the `map` frame:
+
 | Topic | Type | Description / Typical Consumer |
 |---|---|---|
-| `/map/cloud` | `sensor_msgs/msg/PointCloud2` | Merged, loop-corrected 3D point cloud map ($0.2\text{ m}$ voxels) |
-| `/octomap_binary` | `octomap_msgs/msg/Octomap` | Compact 3D occupancy octree (free vs. occupied) for 3D planners |
+| `/map/cloud` | `sensor_msgs/msg/PointCloud2` | Merged, loop-corrected 3D point cloud from all drones ($0.2\text{ m}$ voxels) |
+| `/octomap_binary` | `octomap_msgs/msg/Octomap` | Compact 3D occupancy octree (free vs. occupied) for 3D path planners |
 | `/octomap_full` | `octomap_msgs/msg/Octomap` | Full probabilistic 3D octree |
-| `/occupied_cells_vis_array` | `visualization_msgs/msg/MarkerArray` | Occupied 3D voxel centers $(x, y, z)$ — easy to read in Python & RViz |
+| `/occupied_cells_vis_array` | `visualization_msgs/msg/MarkerArray` | Occupied 3D voxel centers $(x, y, z)$ in `map` — easy to read in Python & RViz |
 | `/projected_map` | `nav_msgs/msg/OccupancyGrid` | 2D top-down occupancy grid slice |
 
 ---
 
-## 5. Viewing & Saving the OctoMap
+## 5. Viewing & Saving the Shared Map
 
-* **Live in RViz2:** Set **Fixed Frame** to `map`, then add `/map/cloud` (`PointCloud2`), `/map/drone1/path` (`Path`), and `/occupied_cells_vis_array` (`MarkerArray`).
-* **Save OctoMap to disk after a run:**
+* **Live in RViz2:** Set **Fixed Frame** to `map`, then add:
+  * `/map/cloud` (`PointCloud2`)
+  * `/map/drone1/path`, `/map/drone2/path`, `/map/drone3/path` (`Path`)
+  * `/occupied_cells_vis_array` (`MarkerArray`)
+* **Save the OctoMap to disk after a run:**
   ```bash
-  ros2 run octomap_server octomap_saver_node --ros-args -p octomap_path:=map.bt
+  ros2 run octomap_server octomap_saver_node --ros-args -p octomap_path:=shared_map.bt
   ```
-* **View saved `.bt` file offline:**
+* **Inspect a saved `.bt` file offline:**
   ```bash
   sudo apt install octovis
-  octovis map.bt
+  octovis shared_map.bt
   ```
