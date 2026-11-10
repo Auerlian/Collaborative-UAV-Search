@@ -8,7 +8,7 @@ slam_backend) are installed before starting:
   - 1x Central GTSAM Pose-Graph + Loop-Closure backend (slam_backend / slam_backend_node)
   - 1x Central OctoMap 3D occupancy server (octomap_server / octomap_server_node)
 
-Launch the 3-drone simulation separately, e.g.:
+Launch the 3-drone simulation or drivers separately, e.g.:
   Terminal 1 (sim):   ros2 launch drone_slam_sim multi_sim.launch.py
   Terminal 2 (SLAM):  ros2 launch slam_backend multi_slam_stack.launch.py
 """
@@ -43,6 +43,16 @@ REQUIRED_ROS_PACKAGES = {
 
 def _as_bool(context, name: str) -> bool:
     return LaunchConfiguration(name).perform(context).lower() in ('true', '1', 'yes')
+
+
+def _parse_xyzyaw(context, name: str) -> list[float]:
+    raw = LaunchConfiguration(name).perform(context)
+    vals = [float(v.strip()) for v in raw.split(',') if v.strip()]
+    if len(vals) == 3:
+        vals.append(0.0)
+    if len(vals) != 4:
+        raise ValueError(f'Launch argument "{name}" must be "x,y,z" or "x,y,z,yaw" (got "{raw}")')
+    return vals
 
 
 def _check_dependencies(frontend_pkg: str, backend_pkg: str) -> None:
@@ -91,6 +101,10 @@ def _launch_setup(context):
     min_range = float(LaunchConfiguration('min_range').perform(context))
     octomap_res = float(LaunchConfiguration('octomap_resolution').perform(context))
     octomap_max_range = float(LaunchConfiguration('octomap_max_range').perform(context))
+
+    drone1_spawn = _parse_xyzyaw(context, 'drone1_spawn')
+    drone2_spawn = _parse_xyzyaw(context, 'drone2_spawn')
+    drone3_spawn = _parse_xyzyaw(context, 'drone3_spawn')
 
     sim_time_param = {'use_sim_time': use_sim_time}
     actions = []
@@ -148,7 +162,14 @@ def _launch_setup(context):
             executable=backend_exec,
             name='slam_backend',
             output='screen',
-            parameters=[sim_time_param],
+            parameters=[
+                sim_time_param,
+                {
+                    'drone1_spawn': drone1_spawn,
+                    'drone2_spawn': drone2_spawn,
+                    'drone3_spawn': drone3_spawn,
+                },
+            ],
         )
     )
 
@@ -198,6 +219,21 @@ def generate_launch_description():
             'drones',
             default_value='drone1,drone2,drone3',
             description='Comma-separated list of drone namespaces',
+        ),
+        DeclareLaunchArgument(
+            'drone1_spawn',
+            default_value='0.0,0.0,0.0,0.0',
+            description='Initial [x,y,z,yaw] (m, rad) of drone1 relative to map frame',
+        ),
+        DeclareLaunchArgument(
+            'drone2_spawn',
+            default_value='20.0,0.0,0.0,0.0',
+            description='Initial [x,y,z,yaw] (m, rad) of drone2 relative to map frame',
+        ),
+        DeclareLaunchArgument(
+            'drone3_spawn',
+            default_value='10.0,17.320508,0.0,0.0',
+            description='Initial [x,y,z,yaw] (m, rad) of drone3 relative to map frame',
         ),
         DeclareLaunchArgument('map_frame', default_value='map'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
