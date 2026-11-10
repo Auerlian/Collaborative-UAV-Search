@@ -17,6 +17,7 @@ class KeyframeProcessor(Node):
 
     def __init__(self):
         super().__init__('keyframe_processor')
+        self.drone_name = self.declare_parameter('drone_name', 'drone1').value
         self.previous_position = None
         self.previous_orientation = None
         self.tf_buffer = Buffer()
@@ -27,7 +28,7 @@ class KeyframeProcessor(Node):
 
         self.result_publisher = self.create_publisher(
             Keyframe,
-            'keyframe_result',
+            '/keyframe_result',
             10,
         )
 
@@ -35,13 +36,13 @@ class KeyframeProcessor(Node):
         # topics used by your application. Add one subscription per input topic.
         self.input_subscription_1 = self.create_subscription(
             Odometry,
-            'kiss/odometry',
+            f'/{self.drone_name}/kiss/odometry',
             self.ProcessOdometry,
             10,
         )
         self.input_subscription_2 = self.create_subscription(
             PointCloud2,
-            'drone1/points',
+            f'/{self.drone_name}/points',
             self.input_2_callback,
             10,
         )
@@ -67,8 +68,6 @@ class KeyframeProcessor(Node):
             keyframe = True 
             accumulated_distance = 0.0
             accumulated_rotation = 0.0
-            self.previous_position = message.pose.pose.position
-            self.previous_orientation = current_rot
         
         
         if accumulated_distance >= 1 or (accumulated_rotation >= 60.0 and accumulated_distance >=0.2) or keyframe:
@@ -106,8 +105,8 @@ class KeyframeProcessor(Node):
             downsampled_points = np.asarray(downsampled_pcd.points, dtype=np.float32)
             try:
                 tf_msg = self.tf_buffer.lookup_transform(
-                    'drone1/base_link',                  # target frame
-                    self.latest_point_cloud.header.frame_id,  # source frame ('drone1/lidar_link')
+                    f'{self.drone_name}/base_link',       # target frame
+                    self.latest_point_cloud.header.frame_id,  # source frame
                     rclpy.time.Time()
                 )
             except TransformException as ex:
@@ -122,14 +121,21 @@ class KeyframeProcessor(Node):
             
             # Transform all N points: P_base = P_lidar @ R^T + t
             downsampled_points = (downsampled_points @ rot_matrix.T) + trans_vec
-            header.frame_id = 'drone1/base_link'
+            if downsampled_points.size == 0:
+                self.get_logger().warn("No points available after downsampling.")
+                return False
+            floor_z = np.percentile(downsampled_points[:, 2], 2)
+            downsampled_points = downsampled_points[
+                downsampled_points[:, 2] > floor_z + 0.15
+            ]
+            header.frame_id = f'{self.drone_name}/base_link'
             scan_context, ring_key = self.gen_scan_context(downsampled_points)
             if scan_context is None or ring_key is None:
                 self.get_logger().warn("Failed to generate scan context for keyframe.")
                 return False
             point_cloud_msg = point_cloud2.create_cloud_xyz32(header, downsampled_points)
             keyframe = Keyframe()
-            keyframe.robot_id = "drone1"
+            keyframe.robot_id = self.drone_name
             keyframe.keyframe_id = self.keyframe_id_counter
             self.keyframe_id_counter += 1
             keyframe.header = header

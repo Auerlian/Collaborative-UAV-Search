@@ -101,6 +101,7 @@ def _launch_setup(context):
     kiss_icp_node = Node(
         package='kiss_icp',
         executable='kiss_icp_node',
+        namespace=drone_name,
         name='kiss_icp_node',
         output='screen',
         remappings=[
