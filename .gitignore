@@ -5,3 +5,6 @@ __pycache__/
 build/
 install/
 log/
+generated_world.sdf
+dataset/
+world.sdf
