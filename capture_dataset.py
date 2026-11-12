@@ -79,6 +79,13 @@ class Shot:
     yaw: float
     pitch: float
     search_targets: int = 0  # how many search targets are in the room
+    subject: dict = None  # the subject's box in the world: centre, yaw and size (see subject_box)
+
+
+def subject_box(cx, cy, size, yaw):
+    """Metadata for a box standing on the floor: its centre, its turn about z, and its size along its own axes."""
+    return {'x': round(cx, 3), 'y': round(cy, 3), 'z': round(size[2] / 2, 3), 'yaw': round(yaw % (2 * math.pi), 4),
+            'size_x': round(size[0], 3), 'size_y': round(size[1], 3), 'size_z': round(size[2], 3)}
 
 
 def read_used_seeds(path):
@@ -138,7 +145,8 @@ def plan_object_shot(room, room_index, kind, placed, name, items, camera, rng):
             continue  # with a fixed pitch the object would be too near the edge of the image
         if line_of_sight(x, y, z, tx, ty, tz, items, placed):
             yaw = math.atan2(ty - y, tx - x)
-            return Shot(placed.model.name, room_index, kind, name, x, y, z, yaw, pitch)
+            return Shot(placed.model.name, room_index, kind, name, x, y, z, yaw, pitch,
+                        subject=subject_box(tx, ty, placed.model.size, placed.yaw))
     return None
 
 
@@ -155,7 +163,8 @@ def plan_room_shot(room, room_index, kind, items, camera, rng):
             yaw = rng.uniform(-math.pi, math.pi)  # at the centre, so any direction looks across the room
         else:
             yaw = math.atan2(cy - y, cx - x) + rng.uniform(-0.3, 0.3)
-        return Shot(kind, room_index, kind, f'room_{room_index}', x, y, z, yaw, rng.uniform(*pitch_range))
+        box = subject_box(cx, cy, (room.w, room.h, gw.WALL_HEIGHT), 0.0)
+        return Shot(kind, room_index, kind, f'room_{room_index}', x, y, z, yaw, rng.uniform(*pitch_range), subject=box)
     return None
 
 
@@ -330,6 +339,7 @@ def capture_world(capture, seed, world, shots, camera, used_seeds_path, split, m
                     'room_type': shot.room_type,
                     'search_targets_in_room': shot.search_targets,
                     'subject': shot.target_name,  # the room or model's name in the world
+                    'subject_box': shot.subject,
                     'camera': {'x': round(shot.x, 3), 'y': round(shot.y, 3), 'z': round(shot.z, 3),
                                'yaw': round(shot.yaw, 4), 'pitch': round(shot.pitch, 4),
                                'fov': round(camera.fov, 4), 'width': camera.width, 'height': camera.height},
