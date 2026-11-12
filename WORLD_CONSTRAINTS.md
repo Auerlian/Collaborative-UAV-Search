@@ -1,6 +1,6 @@
 # World constraints
 
-The rules `generate_world.py` follows when it builds a world, written for generator version 0.12.
+The rules `generate_world.py` follows when it builds a world, written for generator version 0.13.
 The numbers are defaults. Those with a flag can be changed from the command line; the rest are constants
 at the top of `generate_world.py`. Furniture rules are in `furniture_catalogue.py`.
 
@@ -78,34 +78,58 @@ This is weighted randomness, not a strict order.
 - **Reachability:** every room must be reachable through doors. The generator stops with an error if not.
   This check ignores furniture (see [Not enforced yet](#not-enforced-yet)).
 
-## Furniture
+## Detail level
 
-Models come from Gazebo Fuel (OpenRobotics) and are pinned to specific versions. Most are CC-BY 4.0 and need
-crediting; Table, Cabinet and Bookshelf are CC0. `--no-furniture` leaves them out.
+`--detail` sets how dressed the rooms are. Everything else, including the start positions and targets, is the same
+at every level.
+
+| Level | What the rooms get | Items per world |
+| --- | --- | --- |
+| `basic` | Furniture only, exactly as generator 0.12 made it | about 35 |
+| `decorated` | Furniture, plus paint, floor colours, rugs, mats and posters | about 35 |
+| `full` (default) | All of that, plus props | about 80 |
+
+The Fuel furniture is the 19 models listed first in `furniture_catalogue.py` (`FURNITURE`); everything else in the
+catalogue is a prop.
+
+## Furniture and props
+
+Props are only placed at the `full` detail level. Furniture and some props come from Gazebo Fuel and are pinned to
+specific versions. Other props are Poly Haven models stored in `models/props/`. Sources and licences are in `models/props/CREDITS.md`. `--no-furniture` leaves
+all of them out.
 
 ### Placement
 
-- **Against a wall:** back to the wall, 2 cm off it.
-- **Centre:** at least 0.8 m from every wall.
-- **In front of:** faces its parent from 0.3 m away. If the parent has no back, any side can be used.
-- **Spacing:** pieces stay at least 0.1 m apart and fully inside the room.
-- **Doorways:** an area 1.2 m wide and 1 m deep, on both sides of each door, stays clear.
+- **Against a wall:** on the floor, back to the wall, 2 cm off it.
+- **Centre:** on the floor, at least 0.8 m from every wall.
+- **In front of:** on the floor, facing its parent from 0.3 m away. If the parent has no back, any side can be used.
+- **On:** standing on the top surface of its parent, such as a TV on its stand or a kettle on the counter. It may
+  stick out up to 4 cm past the edge. If both have a back, it faces the same way as its parent.
+- **Wall-hung:** flat on a wall, with its middle at a random height: 1.4–1.65 m for pictures and mirrors, 1.75–1.95 m
+  for clocks.
+- **Ceiling:** hanging from the ceiling within 0.3 m of the middle of the room.
+- **Spacing:** pieces stay at least 0.1 m apart where they are at the same height, and fully inside the room. A piece
+  on top of another is allowed to touch it.
+- **Doorways:** an area 1.2 m wide and 1 m deep, on both sides of each door, stays clear of everything except items
+  standing on other furniture and ceiling lights. This also keeps pictures from hanging beside a door.
 - **Attempts:** each piece gets 30 tries, then its alternative (if it has one) gets 30 tries.
 
 ### What each room gets
 
 | Room | Required | Optional (chance) |
 | --- | --- | --- |
-| Bedroom | Double bed, or single if it won't fit | Bedside tables 1–2 (90%), drawer (60%) |
-| Bathroom | Toilet | Bathtub (80%) |
-| Kitchen | Oven, fridge | Countertop (90%), sink (90%) |
-| Dining room | Table in the centre | Chairs 2–6 facing the table (always tried), cabinet (50%) |
-| Living room | Sofa | Coffee table in front of the sofa (80%), armchairs 1–2 (70%), TV stand (60%), bookshelf (50%) |
-| Cupboard | 1–3 shelves (at least 1 must fit) | Bookshelf (50%) |
-| Corridor | None, kept clear for flying | None |
+| Bedroom | Double bed, or single if it won't fit | Bedside tables 1–2 (90%), drawer (60%), alarm clock on a bedside table (50%), small plant on a bedside table (30%), teddy on the drawer (30%), floor lamp (30%), guitar (30%), backpack (40%), basket (30%), large plant (30%), mirror (40%), ceiling light (90%) |
+| Bathroom | Toilet | Bathtub (80%), cleaning bottle (40%), basket (30%), mirror (70%), ceiling light (80%) |
+| Kitchen | Oven, fridge | Countertop (90%), sink (90%), kettle (70%), toaster (50%) and fruit bowl (50%) on the countertop, bin (70%), wall clock (40%), ceiling light (90%) |
+| Dining room | Table in the centre | Chairs 2–6 facing the table (always tried), cabinet (50%), 2–4 plates (70%) and a vase (50%) on the table, small plant on the cabinet (40%), large plant (40%), wide picture (60%), chandelier or ceiling light (90%) |
+| Living room | Sofa | Coffee table in front of the sofa (80%), armchairs 1–2 (70%), TV stand (60%), bookshelf (50%), TV on the stand (90%), vase on the coffee table (40%), small plant on the bookshelf (40%), large plant (60%), floor lamp (50%), side table (40%), picture (50%), wide picture (50%), wall clock (30%), ceiling light (90%) |
+| Cupboard | 1–3 shelves (at least 1 must fit) | Bookshelf (50%), 1–2 cardboard boxes (70%), cleaning bottle (50%) |
+| Corridor | None | Picture (50%), wide picture (40%), mirror (30%), wall clock (30%), ceiling light (90%). The floor stays clear for flying |
 
 Chairs are not required, so a dining room can end up with fewer than two if they do not fit. This is rare: 3 of
 764 dining rooms across 1,000 seeds had a single chair, and none had zero.
+
+With default settings a world has about 80 furniture items and props.
 
 ### When required furniture won't fit
 
@@ -113,6 +137,24 @@ Chairs are not required, so a dining room can end up with fewer than two if they
   break the door rules or the kitchen and dining room limits.
 - If that removes the only kitchen, living room, bathroom or bedroom, another room takes that type if it can.
 - If nothing fits, the room stays empty and the terminal prints a note.
+
+## Decoration
+
+Decoration is only added at the `decorated` and `full` detail levels. It is made of coloured boxes with no collision, so it blocks nothing and is ignored by every placement
+rule except where noted.
+
+- **Paint:** each room's walls get one colour from a palette for its room type, on the inside faces only, with the
+  doorways left open. No wall is light grey, as that is the target's colour.
+- **Floors:** each room gets a floor colour: wood tones for bedrooms, living rooms, dining rooms and corridors (or
+  carpet in some bedrooms), tiles for kitchens and bathrooms, and plain grey for cupboards.
+- **Rugs:** two-tone rugs near the middle of bedrooms (70%), living rooms (80%) and dining rooms (50%). They can go
+  under furniture.
+- **Runners:** a 0.7 m wide runner along 40–70% of a corridor (60%).
+- **Mats:** in bathrooms (70%) and kitchens (40%), on floor not covered by furniture.
+- **Posters:** 1–3 abstract posters in each bedroom (80% each), made of a frame, a background and a few coloured
+  blocks. They hang like pictures and keep clear of furniture, other wall items and doorways.
+- `--colour-rooms` replaces the floor colours with one tint per room type, for checking types by eye. Nothing else
+  changes.
 
 ## Search target
 
@@ -140,12 +182,14 @@ Chairs are not required, so a dining room can end up with fewer than two if they
   1.5 m from other drones.
 - Each drone faces the best of 8 directions and must have at least 2 m of clear flight that way, allowing for
   the drone's 0.4 m radius.
+- Anything whose bottom is more than 1.5 m up, such as a ceiling light, does not count as in the way.
 - If no room qualifies, the generator stops with an error.
 
 ## Reproducibility
 
 - The same seed and settings give an identical file.
-- Layout, types, doors, furniture, start positions and targets each use their own random stream from the seed.
+- Layout, types, doors, furniture, start positions, targets and decoration each use their own random stream from
+  the seed.
   Changing the target settings moves no walls, doors, furniture or drone start positions.
 - The generator version, seed and settings are written at the top of each SDF.
 

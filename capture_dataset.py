@@ -82,9 +82,9 @@ class Shot:
     subject: dict = None  # the subject's box in the world: centre, yaw and size (see subject_box)
 
 
-def subject_box(cx, cy, size, yaw):
-    """Metadata for a box standing on the floor: its centre, its turn about z, and its size along its own axes."""
-    return {'x': round(cx, 3), 'y': round(cy, 3), 'z': round(size[2] / 2, 3), 'yaw': round(yaw % (2 * math.pi), 4),
+def subject_box(cx, cy, size, yaw, bottom=0.0):
+    """Metadata for a box with its bottom at height bottom: its centre, its turn about z, and its size along its own axes."""
+    return {'x': round(cx, 3), 'y': round(cy, 3), 'z': round(bottom + size[2] / 2, 3), 'yaw': round(yaw % (2 * math.pi), 4),
             'size_x': round(size[0], 3), 'size_y': round(size[1], 3), 'size_z': round(size[2], 3)}
 
 
@@ -103,18 +103,21 @@ def seeds_for_split(split):
 
 
 def furniture_in_way(x, y, z, items, skip=None):
-    """True if the point is inside the footprint of a piece of furniture that reaches its height."""
-    return any(p is not skip and p.model.size[2] + CAMERA_MARGIN > z and gw.distance_to_rect(x, y, p.rect) < CAMERA_MARGIN
-               for p in items)
+    """True if the point is within CAMERA_MARGIN of a piece of furniture, counting its height."""
+    return any(p is not skip and p.z - CAMERA_MARGIN < z < p.top + CAMERA_MARGIN
+               and gw.distance_to_rect(x, y, p.rect) < CAMERA_MARGIN for p in items)
 
 
 def line_of_sight(x, y, z, tx, ty, tz, items, target):
-    """True if no furniture other than the target lies between the camera and the point it looks at."""
+    """True if no furniture lies between the camera and the point it looks at.
+
+    The target and what it stands on are ignored, since a stand's box can rise above its top surface (a tap).
+    """
     for step in range(1, 20):
         f = step / 20
         px, py, pz = x + f * (tx - x), y + f * (ty - y), z + f * (tz - z)
         for p in items:
-            if (p is not target and pz < p.model.size[2]
+            if (p is not target and p is not target.on and p.z <= pz < p.top
                     and p.rect[0] <= px <= p.rect[2] and p.rect[1] <= py <= p.rect[3]):
                 return False
     return True
@@ -129,7 +132,7 @@ def plan_object_shot(room, room_index, kind, placed, name, items, camera, rng):
     """A camera pose in the room that sees the piece of furniture placed, or None."""
     x0, y0, x1, y1 = inside_room(room)
     rect = placed.rect
-    tx, ty, tz = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, placed.model.size[2] / 2
+    tx, ty, tz = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2, placed.z + placed.model.size[2] / 2
     largest = max(rect[2] - rect[0], rect[3] - rect[1], placed.model.size[2])
     near = largest / (2 * math.tan(camera.fov * OBJECT_MAX_FILL / 2))
     far = largest / (2 * math.tan(camera.fov * OBJECT_MIN_FILL / 2))
@@ -146,7 +149,7 @@ def plan_object_shot(room, room_index, kind, placed, name, items, camera, rng):
         if line_of_sight(x, y, z, tx, ty, tz, items, placed):
             yaw = math.atan2(ty - y, tx - x)
             return Shot(placed.model.name, room_index, kind, name, x, y, z, yaw, pitch,
-                        subject=subject_box(tx, ty, placed.model.size, placed.yaw))
+                        subject=subject_box(tx, ty, placed.model.size, placed.yaw, placed.z))
     return None
 
 
@@ -394,6 +397,8 @@ def parse_arguments():
                         help='height above the floor, or two values for a random range')
     common.add_argument('--output', type=Path, default=ROOT / 'dataset')
     common.add_argument('--used-seeds', type=Path, default=USED_SEEDS_FILE)
+    common.add_argument('--detail', choices=gw.DETAIL_LEVELS, default=gw.Settings().detail,
+                        help='how dressed the rooms are; props only appear at full')
     common.add_argument('--plan-only', action='store_true',
                         help='work out the shots and print a summary, without Gazebo or recording any seeds')
 
@@ -430,7 +435,7 @@ def main():
     if not args.plan_only and (not shutil.which('gz') or not shutil.which('ros2')):
         parser.error('Run in Ubuntu with Gazebo installed and ROS 2 Jazzy sourced, or use --plan-only.')
 
-    settings = gw.Settings()
+    settings = gw.Settings(detail=args.detail)
     needed = {label: args.count for label in args.classes}
     used = read_used_seeds(args.used_seeds)
     capture = None
@@ -446,7 +451,7 @@ def main():
             if seed in used:
                 continue
             try:
-                rooms, types, walls, doors, furniture, targets, spawns, _ = gw.generate(seed, settings)
+                rooms, types, walls, doors, furniture, targets, spawns, decor, _ = gw.generate(seed, settings)
                 gw.validate(rooms, types, doors)
             except ValueError:
                 continue  # this seed cannot make a valid world
@@ -464,8 +469,8 @@ def main():
                 for shot in shots:
                     saved[shot.label] = saved.get(shot.label, 0) + 1
             else:
-                world = gw.build_sdf(rooms, types, walls, doors, furniture, targets, spawns, settings, WORLD_NAME,
-                                     False)
+                world = gw.build_sdf(rooms, types, walls, doors, furniture, targets, spawns, decor, settings,
+                                     WORLD_NAME)
                 saved = capture_world(capture, seed, world, shots, args.camera, args.used_seeds, args.split,
                                       args.mode, args.output)
             for label, number in saved.items():

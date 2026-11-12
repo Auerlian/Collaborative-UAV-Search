@@ -6,11 +6,11 @@ from pathlib import Path
 import random
 import xml.etree.ElementTree as ET
 
-from furniture_catalogue import CATALOGUE, Model
+from furniture_catalogue import CATALOGUE, FURNITURE, Model, PICTURE_HEIGHTS
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.12'
+GENERATOR_VERSION = '0.13'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -26,6 +26,7 @@ ITEM_GAP = 0.1  # minimum gap between two pieces of furniture
 FRONT_GAP = 0.3  # gap between a 'front_of' item and the furniture it faces
 CENTRE_CLEARANCE = 0.8  # 'centre' furniture stays this far from the walls
 PLACEMENT_ATTEMPTS = 30
+ON_OVERHANG = 0.04  # an item standing on furniture may stick out this far past its edge, like a TV on its stand
 DRONE_RADIUS = 0.4  # the rotors in drone.sdf reach about 0.39 m from the drone's centre
 SPAWN_COUNT = 3  # the most drones start.py can launch
 SPAWN_CLEARANCE = 0.8  # a drone starts at least this far from walls and furniture
@@ -35,9 +36,9 @@ SPAWN_HEIGHT = 0.06  # resting height used by start.py for the fixed room
 SPAWN_GRID = 0.25
 # The search target: a 0.43 m figure. The mesh is Y-up (glTF), so it is rolled 90 degrees to stand on the floor.
 # size and centre are for the standing figure, measured from the mesh.
-TARGET_MESH = ROOT / 'models' / 'target' / 'meccha_chameleon.glb'
-TARGET = Model('Target', 0, (0.14, 0.079, 0.433), (0.022, 0.0), None)
-TARGET_MESH_ROLL = math.pi / 2
+TARGET = Model('Target', 0, (0.14, 0.079, 0.433), (0.022, 0.0), None, path='models/target/meccha_chameleon.glb',
+               roll=math.pi / 2)
+SPAWN_IGNORE_ABOVE = 1.5  # things whose bottom is higher than this (ceiling lights) don't block a drone's start
 OUTER_WALL_COLOUR = '0.700 0.700 0.750 1'
 INNER_WALL_COLOUR = '0.600 0.700 0.800 1'
 FLOOR_COLOUR = '0.800 0.800 0.800 1'
@@ -64,7 +65,38 @@ DINING_ROOM_CHANCE = 0.75
 SECOND_LIVING_ROOM_CHANCE = 0.3
 DINING_NEXT_TO_KITCHEN_BOOST = 3.0
 BEDROOM_DOOR_PENALTY = 1.0  # added to a wall's random tree weight per bedroom it opens into
-# Floor tint per room type for --colour-rooms. Pink is avoided because the target is pink.
+# Paint and floor colours per room type, as RGB. Each room picks one at random. The target is light grey (0.8),
+# so none of the walls are that colour.
+WALL_PALETTES = {
+    BEDROOM: [(0.70, 0.78, 0.88), (0.74, 0.82, 0.72), (0.80, 0.76, 0.86), (0.93, 0.88, 0.76)],
+    LIVING_ROOM: [(0.92, 0.87, 0.76), (0.86, 0.74, 0.64), (0.80, 0.82, 0.68), (0.70, 0.66, 0.60)],
+    KITCHEN: [(0.96, 0.92, 0.74), (0.78, 0.88, 0.80), (0.95, 0.85, 0.72)],
+    DINING_ROOM: [(0.45, 0.56, 0.48), (0.45, 0.52, 0.65), (0.66, 0.42, 0.38), (0.92, 0.87, 0.76)],
+    BATHROOM: [(0.78, 0.88, 0.90), (0.72, 0.84, 0.80), (0.95, 0.94, 0.88)],
+    CORRIDOR: [(0.86, 0.82, 0.74), (0.74, 0.72, 0.68), (0.82, 0.86, 0.80)],
+    CUPBOARD: [(0.84, 0.80, 0.70), (0.66, 0.64, 0.60)],
+}
+WOOD = [(0.55, 0.40, 0.26), (0.68, 0.52, 0.36), (0.42, 0.30, 0.20), (0.74, 0.62, 0.46)]
+TILES = [(0.88, 0.88, 0.86), (0.66, 0.70, 0.74), (0.58, 0.52, 0.46), (0.30, 0.32, 0.34)]
+FLOOR_PALETTES = {
+    BEDROOM: WOOD + [(0.55, 0.52, 0.50), (0.42, 0.46, 0.52)],  # wood, or carpet
+    LIVING_ROOM: WOOD, DINING_ROOM: WOOD, CORRIDOR: WOOD,
+    KITCHEN: TILES, BATHROOM: TILES,
+    CUPBOARD: [(0.60, 0.60, 0.58)],
+}
+TEXTILES = [(0.62, 0.20, 0.18), (0.20, 0.30, 0.50), (0.85, 0.75, 0.55), (0.30, 0.45, 0.35), (0.50, 0.35, 0.55),
+            (0.90, 0.88, 0.82), (0.25, 0.22, 0.20), (0.80, 0.55, 0.25)]
+POSTER_COLOURS = [(0.90, 0.30, 0.20), (0.95, 0.70, 0.15), (0.15, 0.40, 0.70), (0.10, 0.55, 0.45), (0.10, 0.10, 0.12),
+                  (0.98, 0.96, 0.90), (0.55, 0.20, 0.45), (0.95, 0.50, 0.40), (0.20, 0.20, 0.45)]
+FRAME_COLOURS = [(0.08, 0.08, 0.08), (0.97, 0.97, 0.95), (0.45, 0.30, 0.18)]
+FLOOR_LAYER = 0.004  # thickness of the floor finish laid over the base floor
+PAINT_LAYER = 0.004  # thickness of the paint on each wall face
+DECOR_CHANCES = {'rug': {BEDROOM: 0.7, LIVING_ROOM: 0.8, DINING_ROOM: 0.5}, 'runner': {CORRIDOR: 0.6},
+                 'mat': {BATHROOM: 0.7, KITCHEN: 0.4}}
+POSTERS = (1, 3)  # posters per bedroom
+POSTER_CHANCE = 0.8  # chance of each poster
+
+# Floor tint per room type for --colour-rooms, for checking types by eye.
 ROOM_COLOURS = {
     CUPBOARD: '0.550 0.450 0.350 1',
     CORRIDOR: '0.600 0.600 0.600 1',
@@ -74,6 +106,12 @@ ROOM_COLOURS = {
     'kitchen': '0.950 0.900 0.600 1',
     'dining_room': '0.950 0.750 0.550 1',
 }
+ROOM_COLOURS_RGB = {kind: tuple(float(v) for v in colour.split()[:3]) for kind, colour in ROOM_COLOURS.items()}
+
+
+# How dressed the rooms are. basic is furniture only, as before props and decoration were added; decorated adds
+# paint, floor colours, rugs, mats and posters; full also adds the props.
+DETAIL_LEVELS = ('basic', 'decorated', 'full')
 
 
 @dataclass
@@ -89,6 +127,7 @@ class Settings:
     extra_door_chance: float = 0.2
     min_targets: int = 3
     extra_target_chance: float = 0.1
+    detail: str = 'full'  # one of DETAIL_LEVELS
 
 
 @dataclass
@@ -137,12 +176,31 @@ class Door:
 
 @dataclass
 class Placed:
-    """A piece of furniture: model origin at (x, y) turned by yaw, covering rect (x0, y0, x1, y1)."""
+    """A piece of furniture: model origin at (x, y) turned by yaw, covering rect (x0, y0, x1, y1).
+
+    z is the height of the bottom of its bounding box, and on is the Placed it stands on, if any.
+    """
     model: object
     x: float
     y: float
     yaw: float
     rect: tuple
+    z: float = 0.0
+    on: object = None
+
+    @property
+    def top(self):
+        return self.z + self.model.size[2]
+
+
+@dataclass
+class Decor:
+    """Visual-only boxes that dress a room: paint, floor finish, rugs, mats and posters.
+
+    Each box is ((x, y, z) centre, (x, y, z) size, (r, g, b) colour). Nothing collides with them.
+    """
+    name: str
+    boxes: list
 
 
 @dataclass
@@ -533,6 +591,35 @@ def propose(item, model, inside, placed, rng):
             cy = y1 - d / 2 - WALL_GAP if direction[1] > 0 else y0 + d / 2 + WALL_GAP
             cx = rng.uniform(x0 + w / 2, x1 - w / 2)
         return place_box(model, yaw, cx, cy)
+    if item.placement == 'wall_hung':
+        p = propose_wall_hung(model, inside, rng)
+        if p:
+            p.z = rng.uniform(*item.heights) - model.size[2] / 2
+        return p
+    if item.placement == 'ceiling':
+        yaw = rng.choice((0.0, math.pi / 2))
+        cx, cy = (x0 + x1) / 2 + rng.uniform(-0.3, 0.3), (y0 + y1) / 2 + rng.uniform(-0.3, 0.3)
+        p = place_box(model, yaw, cx, cy)
+        p.z = WALL_HEIGHT - model.size[2]
+        return p
+    if item.placement == 'on':
+        parents = [p for p in placed if p.model == item.parent]
+        if not parents:
+            return None
+        parent = rng.choice(parents)
+        if model.back and parent.model.back:  # face the same way as what it stands on, like a TV on its stand
+            bx, by = SIDE_DIRECTIONS[parent.model.back]
+            yaw = yaw_for_back(model, turn(bx, by, parent.yaw))
+        else:
+            yaw = rng.choice((0.0, math.pi / 2, math.pi, 3 * math.pi / 2))
+        w, d = footprint(model, yaw)
+        px0, py0, px1, py1 = parent.rect
+        m = -ON_OVERHANG
+        if w + 2 * m > px1 - px0 or d + 2 * m > py1 - py0:
+            return None
+        p = place_box(model, yaw, rng.uniform(px0 + m + w / 2, px1 - m - w / 2), rng.uniform(py0 + m + d / 2, py1 - m - d / 2))
+        p.z, p.on = parent.z + parent.model.top, parent
+        return p
     if item.placement == 'centre':
         yaw = rng.choice((0.0, math.pi / 2))
         w, d = footprint(model, yaw)
@@ -562,6 +649,23 @@ def propose(item, model, inside, placed, rng):
     return place_box(model, yaw, cx, cy)
 
 
+def propose_wall_hung(model, inside, rng):
+    """A position flat against a random wall, with the model's back to it; the height is set by the caller."""
+    x0, y0, x1, y1 = inside
+    direction = rng.choice(list(SIDE_DIRECTIONS.values()))
+    yaw = yaw_for_back(model, direction)
+    w, d = footprint(model, yaw)
+    if w > x1 - x0 or d > y1 - y0:
+        return None
+    if direction[0]:
+        cx = x1 - w / 2 if direction[0] > 0 else x0 + w / 2
+        cy = rng.uniform(y0 + d / 2, y1 - d / 2)
+    else:
+        cy = y1 - d / 2 if direction[1] > 0 else y0 + d / 2
+        cx = rng.uniform(x0 + w / 2, x1 - w / 2)
+    return place_box(model, yaw, cx, cy)
+
+
 def overlaps(a, b, gap=0.0):
     return a[0] < b[2] + gap and b[0] < a[2] + gap and a[1] < b[3] + gap and b[1] < a[3] + gap
 
@@ -578,25 +682,39 @@ def door_zones(doors):
     return zones
 
 
+def clashes(p, q):
+    """True if two placed items are closer than ITEM_GAP, where they are at the same height."""
+    return p.on is not q and q.on is not p and p.z < q.top and q.z < p.top and overlaps(p.rect, q.rect, ITEM_GAP)
+
+
 def place_one(item, inside, placed, zones, rng):
-    """Try item's model, then each alternative, PLACEMENT_ATTEMPTS times; return the placement or None."""
+    """Try item's model, then each alternative, PLACEMENT_ATTEMPTS times; return the placement or None.
+
+    Items on something else, or hanging from the ceiling, may be above a doorway area; everything else
+    keeps out of them, including pictures, so nothing hangs beside a door.
+    """
     for model in (item.model,) + item.alternatives:
         for _ in range(PLACEMENT_ATTEMPTS):
             p = propose(item, model, inside, placed, rng)
             if (p and inside[0] - EPS <= p.rect[0] and inside[1] - EPS <= p.rect[1]
                     and p.rect[2] <= inside[2] + EPS and p.rect[3] <= inside[3] + EPS
-                    and not any(overlaps(p.rect, q.rect, ITEM_GAP) for q in placed)
-                    and not any(overlaps(p.rect, z) for z in zones)):
+                    and not any(clashes(p, q) for q in placed)
+                    and (item.placement in ('on', 'ceiling') or not any(overlaps(p.rect, z) for z in zones))):
                 return p
     return None
 
 
-def furnish(room, kind, zones, rng):
-    """Place the catalogue furniture for kind in room; None if a required item does not fit."""
+def furnish(room, kind, zones, rng, props=True):
+    """Place the catalogue furniture for kind in room; None if a required item does not fit.
+
+    Without props, only the original furniture is placed, drawing the same random numbers as before props existed.
+    """
     t = WALL_THICKNESS / 2
     inside = (room.x + t, room.y + t, room.x + room.w - t, room.y + room.h - t)
     placed = []
     for item in CATALOGUE[kind]:
+        if not props and item.model not in FURNITURE:
+            continue
         if not item.required and rng.random() >= item.chance:
             continue
         wanted = rng.randint(item.min_count, item.max_count)
@@ -612,7 +730,7 @@ def furnish(room, kind, zones, rng):
     return placed
 
 
-def furnish_rooms(rooms, types, doors, rng):
+def furnish_rooms(rooms, types, doors, rng, props=True):
     """Furnish every room, in place changing the type of any room whose required furniture won't fit.
 
     A room that fails tries other types that keep the door rules (cupboards and bathrooms need exactly
@@ -631,11 +749,11 @@ def furnish_rooms(rooms, types, doors, rng):
 
     furniture = []
     for i, room in enumerate(rooms):
-        items = furnish(room, types[i], zones, rng)
+        items = furnish(room, types[i], zones, rng, props)
         if items is None:
             for kind in (BEDROOM, LIVING_ROOM, DINING_ROOM, BATHROOM, CUPBOARD):
                 if kind != types[i] and allowed(i, kind):
-                    items = furnish(room, kind, zones, rng)
+                    items = furnish(room, kind, zones, rng, props)
                     if items is not None:
                         notes.append(f'room_{i}: {types[i]} furniture did not fit, now a {kind}')
                         types[i] = kind
@@ -650,7 +768,7 @@ def furnish_rooms(rooms, types, doors, rng):
             continue
         spare = [i for i, k in enumerate(types) if k in GENERAL_TYPES and types.count(k) > 1 and allowed(i, kind)]
         for i in spare:
-            items = furnish(rooms[i], kind, zones, rng)
+            items = furnish(rooms[i], kind, zones, rng, props)
             if items is not None:
                 notes.append(f'room_{i}: {types[i]} changed to {kind} so the map has one')
                 types[i], furniture[i] = kind, items
@@ -683,6 +801,21 @@ def static_model(world, name, boxes, colour):
                 sub(material, 'diffuse', colour)
 
 
+def visual_model(world, name, boxes):
+    """Append a static model of coloured boxes with no collision and no shadows, for decoration."""
+    model = sub(world, 'model', name=name)
+    sub(model, 'static', 'true')
+    link = sub(model, 'link', name='link')
+    for k, (centre, size, colour) in enumerate(boxes):
+        visual = sub(link, 'visual', name=f'v{k}')
+        sub(visual, 'pose', ' '.join(f'{v:.4f}' for v in centre) + ' 0 0 0')
+        sub(visual, 'cast_shadows', 'false')
+        sub(sub(sub(visual, 'geometry'), 'box'), 'size', ' '.join(f'{v:.4f}' for v in size))
+        material = sub(visual, 'material')
+        sub(material, 'ambient', colour_text(colour))
+        sub(material, 'diffuse', colour_text(colour))
+
+
 def wall_boxes(wall, doors):
     """Split a wall into solid boxes, leaving a doorway with a lintel above for each door on it."""
     vertical = abs(wall.x0 - wall.x1) < EPS
@@ -706,6 +839,133 @@ def wall_boxes(wall, doors):
     return boxes
 
 
+def colour_text(rgb):
+    return ' '.join(f'{v:.3f}' for v in rgb) + ' 1'
+
+
+def paint_boxes(room, doors, colour):
+    """Thin coloured panels over each inside face of the room's walls, leaving the doorways open."""
+    sides = [((room.x, room.y), (room.x + room.w, room.y), (0, 1)), ((room.x, room.y + room.h), (room.x + room.w, room.y + room.h), (0, -1)),
+             ((room.x, room.y), (room.x, room.y + room.h), (1, 0)), ((room.x + room.w, room.y), (room.x + room.w, room.y + room.h), (-1, 0))]
+    boxes = []
+    for (x0, y0), (x1, y1), (nx, ny) in sides:
+        offset = WALL_THICKNESS / 2 + PAINT_LAYER / 2
+        for (cx, cy, cz), (w, d, h) in wall_boxes(Wall('', x0, y0, x1, y1, ''), doors):
+            size = (PAINT_LAYER, d, h) if nx else (w, PAINT_LAYER, h)
+            boxes.append(((cx + nx * offset, cy + ny * offset, cz), size, colour))
+    return boxes
+
+
+def floor_rug(room, rng, width, depth, along_long_side=False):
+    """A two-tone rug near the middle of the room, or None if the room is too small for it."""
+    t = WALL_THICKNESS / 2 + 0.3
+    if along_long_side and room.h > room.w:
+        width, depth = depth, width
+    width, depth = min(width, room.w - 2 * t), min(depth, room.h - 2 * t)
+    if width < 0.6 or depth < 0.4:
+        return None
+    cx = room.x + room.w / 2 + rng.uniform(-0.25, 0.25) * (room.w - 2 * t - width)
+    cy = room.y + room.h / 2 + rng.uniform(-0.25, 0.25) * (room.h - 2 * t - depth)
+    return rug_boxes(cx, cy, width, depth, rng)
+
+
+def rug_boxes(cx, cy, width, depth, rng):
+    outer, inner = rng.sample(TEXTILES, 2)
+    z = FLOOR_LAYER
+    border = min(0.1, width / 6, depth / 6)
+    return [((cx, cy, z + 0.003), (width, depth, 0.006), outer),
+            ((cx, cy, z + 0.007), (width - 2 * border, depth - 2 * border, 0.002), inner)]
+
+
+def free_mat(room, items, rng, width, depth):
+    """A mat on floor not covered by furniture, or None if there is no space."""
+    t = WALL_THICKNESS / 2 + 0.1
+    for _ in range(PLACEMENT_ATTEMPTS):
+        w, d = (width, depth) if rng.random() < 0.5 else (depth, width)
+        if w > room.w - 2 * t or d > room.h - 2 * t:
+            continue
+        cx = rng.uniform(room.x + t + w / 2, room.x + room.w - t - w / 2)
+        cy = rng.uniform(room.y + t + d / 2, room.y + room.h - t - d / 2)
+        rect = (cx - w / 2, cy - d / 2, cx + w / 2, cy + d / 2)
+        if not any(p.z < 0.05 and overlaps(rect, p.rect) for p in items):
+            return rug_boxes(cx, cy, w, d, rng)
+    return None
+
+
+def poster_boxes(p, rng):
+    """An abstract poster: a frame, a background and a few coloured blocks, each layer a little further from the wall."""
+    w, _, h = p.model.size
+    bx, by = SIDE_DIRECTIONS['+y']
+    back = turn(bx, by, p.yaw)  # towards the wall
+    nx, ny = -back[0], -back[1]  # out of the wall
+    ax, ay = -ny, nx  # along the wall
+    cx, cy = (p.rect[0] + p.rect[2]) / 2, (p.rect[1] + p.rect[3]) / 2
+    fx, fy = cx + back[0] * p.model.size[1] / 2, cy + back[1] * p.model.size[1] / 2  # the wall face
+    zc = p.z + h / 2
+
+    def layer(u, v, lw, lh, depth, out, colour):
+        x, y = fx + nx * (PAINT_LAYER + out) + ax * u, fy + ny * (PAINT_LAYER + out) + ay * u
+        size = (depth, lw, lh) if nx else (lw, depth, lh)
+        return ((x, y, zc + v), size, colour)
+
+    colours = rng.sample(POSTER_COLOURS, 4)
+    boxes = [layer(0, 0, w, h, 0.006, 0.003, rng.choice(FRAME_COLOURS)),
+             layer(0, 0, w - 0.04, h - 0.04, 0.003, 0.0075, colours[0])]
+    for colour in colours[1:rng.randint(2, 4)]:
+        bw, bh = rng.uniform(0.1, 0.6) * (w - 0.06), rng.uniform(0.1, 0.6) * (h - 0.06)
+        u = rng.uniform(-(w - 0.06 - bw) / 2, (w - 0.06 - bw) / 2)
+        v = rng.uniform(-(h - 0.06 - bh) / 2, (h - 0.06 - bh) / 2)
+        boxes.append(layer(u, v, bw, bh, 0.002, 0.0100, colour))
+    return boxes
+
+
+def decorate(rooms, types, doors, furniture, rng, colour_rooms=False):
+    """Paint, floors, rugs, mats and posters for every room. They are visual only and block nothing.
+
+    Posters keep clear of furniture, other wall items and doorways, as pictures do.
+    """
+    zones = door_zones(doors)
+    decor = []
+    t = WALL_THICKNESS / 2
+    for i, (room, kind, items) in enumerate(zip(rooms, types, furniture)):
+        floor = rng.choice(FLOOR_PALETTES[kind])
+        if colour_rooms:
+            floor = ROOM_COLOURS_RGB[kind]  # after the draw, so tinting changes nothing else
+        decor.append(Decor(f'room_{i}_floor', [((room.x + room.w / 2, room.y + room.h / 2, FLOOR_LAYER / 2),
+                                                (room.w, room.h, FLOOR_LAYER), floor)]))
+        decor.append(Decor(f'room_{i}_paint', paint_boxes(room, doors, rng.choice(WALL_PALETTES[kind]))))
+        boxes = None
+        if rng.random() < DECOR_CHANCES['rug'].get(kind, 0):
+            boxes = floor_rug(room, rng, rng.uniform(1.4, 2.6), rng.uniform(0.9, 1.7))
+        elif rng.random() < DECOR_CHANCES['runner'].get(kind, 0):
+            boxes = floor_rug(room, rng, max(room.w, room.h) * rng.uniform(0.4, 0.7), 0.7, along_long_side=True)
+        elif rng.random() < DECOR_CHANCES['mat'].get(kind, 0):
+            boxes = free_mat(room, items, rng, rng.uniform(0.7, 1.0), rng.uniform(0.45, 0.6))
+        if boxes:
+            decor.append(Decor(f'room_{i}_rug', boxes))
+        if kind == BEDROOM:
+            inside = (room.x + t, room.y + t, room.x + room.w - t, room.y + room.h - t)
+            posters = []
+            for k in range(rng.randint(*POSTERS)):
+                if rng.random() >= POSTER_CHANCE:
+                    continue
+                w, h = rng.uniform(0.35, 0.6), rng.uniform(0.5, 0.85)
+                if rng.random() < 0.3:
+                    w, h = h, w  # landscape
+                model = Model('Poster', 0, (w, 0.02, h), (0.0, 0.0), '+y')
+                for _ in range(PLACEMENT_ATTEMPTS):
+                    p = propose_wall_hung(model, inside, rng)
+                    if p is None:
+                        continue
+                    p.z = rng.uniform(*PICTURE_HEIGHTS) - h / 2
+                    if (not any(clashes(p, q) for q in items + posters)
+                            and not any(overlaps(p.rect, z) for z in zones)):
+                        posters.append(p)
+                        decor.append(Decor(f'room_{i}_poster_{k}', poster_boxes(p, rng)))
+                        break
+    return decor
+
+
 def place_targets(rooms, furniture, doors, start_room, rng, s):
     """Place the search targets on free floor at a random angle, never in the drones' start room.
 
@@ -726,7 +986,7 @@ def place_targets(rooms, furniture, doors, start_room, rng, s):
         for _ in range(PLACEMENT_ATTEMPTS):
             cx, cy = rng.uniform(room.x + m, room.x + room.w - m), rng.uniform(room.y + m, room.y + room.h - m)
             if (all(distance_to_rect(cx, cy, p.rect) >= radius + ITEM_GAP
-                    for p in furniture[i] + [p for r, p in targets if r == i])
+                    for p in furniture[i] + [p for r, p in targets if r == i] if p.z < TARGET.size[2])
                     and all(distance_to_rect(cx, cy, z) >= radius for z in zones)):
                 yaw = rng.uniform(0, 2 * math.pi)
                 ox, oy = TARGET.centre
@@ -795,14 +1055,15 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
     Raises ValueError if no room can take all the drones, so the layout can be rejected.
     """
     zones = door_zones(doors)
-    obstacles = [p.rect for items in furniture for p in items]
+    low = [[p for p in items if p.z < SPAWN_IGNORE_ABOVE] for items in furniture]
+    obstacles = [p.rect for items in low for p in items]
     for wall in walls:
         for (cx, cy, cz), (w, d, _) in wall_boxes(wall, doors):
             if cz < DOOR_HEIGHT:  # solid wall, not the lintel above a door
                 obstacles.append((cx - w / 2, cy - d / 2, cx + w / 2, cy + d / 2))
     headings = [k * math.pi / 4 for k in range(8)]
     for allowed_types in (SPAWN_ROOM_TYPES, (CORRIDOR,)):
-        spots = {i: open_spots(rooms[i], furniture[i], zones) for i, kind in enumerate(types) if kind in allowed_types}
+        spots = {i: open_spots(rooms[i], low[i], zones) for i, kind in enumerate(types) if kind in allowed_types}
         remaining = [i for i in spots if len(spots[i]) >= SPAWN_COUNT]
         while remaining:
             i = rng.choices(remaining, [len(spots[r]) for r in remaining])[0]
@@ -828,18 +1089,33 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
     raise ValueError(f'no room has space to start {SPAWN_COUNT} drones')
 
 
-def target_model(world, name, p):
-    """Append the search target as a static model: the mesh to look at, and a box to bump into."""
+def placed_model(world, name, p):
+    """Append a placed model: an include for a Fuel model, or for a local mesh a static model with a box to bump into.
+
+    The world file points to a local mesh by its full path on the machine that generated it.
+    """
+    m = p.model
+    pose = f'{p.x:.3f} {p.y:.3f} {p.z - m.base:.3f} 0 0 {p.yaw:.4f}'
+    if m.path is None:
+        include = sub(world, 'include')
+        sub(include, 'uri', m.uri)
+        sub(include, 'name', name)
+        sub(include, 'pose', pose)
+        sub(include, 'static', 'true')
+        return
     model = sub(world, 'model', name=name)
     sub(model, 'static', 'true')
-    sub(model, 'pose', f'{p.x:.3f} {p.y:.3f} 0 0 0 {p.yaw:.4f}')
+    sub(model, 'pose', pose)
     link = sub(model, 'link', name='link')
     visual = sub(link, 'visual', name='visual')
-    sub(visual, 'pose', f'0 0 0 {TARGET_MESH_ROLL:.6f} 0 0')
-    sub(sub(sub(visual, 'geometry'), 'mesh'), 'uri', str(TARGET_MESH))
+    sub(visual, 'pose', f'0 0 0 {m.roll:.6f} 0 0')
+    mesh = sub(sub(visual, 'geometry'), 'mesh')
+    sub(mesh, 'uri', str(ROOT / m.path))
+    if m.scale != 1:
+        sub(mesh, 'scale', f'{m.scale} {m.scale} {m.scale}')
     collision = sub(link, 'collision', name='collision')
-    w, d, h = TARGET.size
-    sub(collision, 'pose', f'{TARGET.centre[0]:.3f} {TARGET.centre[1]:.3f} {h / 2:.3f} 0 0 0')
+    w, d, h = m.size
+    sub(collision, 'pose', f'{m.centre[0]:.3f} {m.centre[1]:.3f} {m.base + h / 2:.3f} 0 0 0')
     sub(sub(sub(collision, 'geometry'), 'box'), 'size', f'{w:.3f} {d:.3f} {h:.3f}')
 
 
@@ -868,7 +1144,7 @@ def ceiling_model(world, s):
     sub(material, 'diffuse', CEILING_COLOUR)
 
 
-def build_sdf(rooms, types, walls, doors, furniture, targets, spawns, s, world_name, colour_rooms):
+def build_sdf(rooms, types, walls, doors, furniture, targets, spawns, decor, s, world_name):
     sdf = ET.Element('sdf', version='1.9')
     world = sub(sdf, 'world', name=world_name)
     physics = sub(world, 'physics', name='4ms', type='ignored')
@@ -891,24 +1167,16 @@ def build_sdf(rooms, types, walls, doors, furniture, targets, spawns, s, world_n
     static_model(world, 'floor', [((0.0, 0.0, -FLOOR_THICKNESS / 2),
                                    (s.width + WALL_THICKNESS, s.depth + WALL_THICKNESS, FLOOR_THICKNESS))],
                  FLOOR_COLOUR)
-    if colour_rooms:
-        # Thin tinted tiles just above the floor, so each room type can be checked by eye in Gazebo.
-        for i, (room, kind) in enumerate(zip(rooms, types)):
-            static_model(world, f'room_{i}_{kind}',
-                         [((room.x + room.w / 2, room.y + room.h / 2, 0.003), (room.w, room.h, 0.006))],
-                         ROOM_COLOURS[kind])
+    for item in decor:
+        visual_model(world, item.name, item.boxes)
     for wall in walls:
         static_model(world, wall.name, wall_boxes(wall, doors), wall.colour)
     ceiling_model(world, s)
     for i, items in enumerate(furniture):
         for k, p in enumerate(items):
-            include = sub(world, 'include')
-            sub(include, 'uri', p.model.uri)
-            sub(include, 'name', f'room_{i}_{p.model.name.lower().replace(" ", "_")}_{k}')
-            sub(include, 'pose', f'{p.x:.3f} {p.y:.3f} 0 0 0 {p.yaw:.4f}')
-            sub(include, 'static', 'true')
+            placed_model(world, f'room_{i}_{p.model.name.lower().replace(" ", "_")}_{k}', p)
     for k, (_, p) in enumerate(targets):
-        target_model(world, f'target_{k}', p)
+        placed_model(world, f'target_{k}', p)
     # Named frames add nothing to the simulation; start.py reads them to place the drones.
     for k, spawn in enumerate(spawns):
         frame = sub(world, 'frame', name=f'drone_spawn_{k}')
@@ -917,8 +1185,8 @@ def build_sdf(rooms, types, walls, doors, furniture, targets, spawns, s, world_n
     return ET.ElementTree(sdf)
 
 
-def generate(seed, s):
-    """Return (rooms, types, walls, doors, furniture, targets, spawns, notes) for the seed.
+def generate(seed, s, colour_rooms=False):
+    """Return (rooms, types, walls, doors, furniture, targets, spawns, decor, notes) for the seed.
 
     targets is a list of (room index, Placed).
 
@@ -928,11 +1196,19 @@ def generate(seed, s):
     shared = find_shared_walls(rooms)
     types = assign_room_types(rooms, shared, random.Random(f'{seed}:types'), s)
     doors = plan_doors(rooms, types, shared, random.Random(f'{seed}:doors'), s)
-    furniture, notes = furnish_rooms(rooms, types, doors, random.Random(f'{seed}:furniture'))
+    if s.detail not in DETAIL_LEVELS:
+        raise ValueError(f'detail must be one of {", ".join(DETAIL_LEVELS)}')
+    furniture, notes = furnish_rooms(rooms, types, doors, random.Random(f'{seed}:furniture'), s.detail == 'full')
     # Drones first, so the targets can be kept out of their start room.
     spawns = choose_spawns(rooms, types, walls, doors, furniture, random.Random(f'{seed}:spawns'))
     targets = place_targets(rooms, furniture, doors, spawns[0].room, random.Random(f'{seed}:targets'), s)
-    return rooms, types, walls, doors, furniture, targets, spawns, notes
+    decor = []
+    if s.detail != 'basic':
+        decor = decorate(rooms, types, doors, furniture, random.Random(f'{seed}:decor'), colour_rooms)
+    elif colour_rooms:
+        decor = [Decor(f'room_{i}_floor', [((r.x + r.w / 2, r.y + r.h / 2, FLOOR_LAYER / 2), (r.w, r.h, FLOOR_LAYER),
+                                            ROOM_COLOURS_RGB[kind])]) for i, (r, kind) in enumerate(zip(rooms, types))]
+    return rooms, types, walls, doors, furniture, targets, spawns, decor, notes
 
 
 def main():
@@ -958,18 +1234,19 @@ def main():
                         help='fewest search targets a world has')
     parser.add_argument('--extra-target-chance', type=float, default=defaults.extra_target_chance,
                         help='chance of each further room also holding a target, once the minimum is placed (0 to 1)')
+    parser.add_argument('--detail', choices=DETAIL_LEVELS, default=defaults.detail,
+                        help='basic: furniture only; decorated: also paint, floors, rugs and posters; full: also props')
     parser.add_argument('--no-furniture', action='store_true',
                         help='leave out the furniture (it is downloaded from Gazebo Fuel on first use)')
     parser.add_argument('--output', type=Path, default=ROOT / 'generated_world.sdf')
     args = parser.parse_args()
     s = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
 
-    rooms, types, walls, doors, furniture, targets, spawns, notes = generate(args.seed, s)
+    rooms, types, walls, doors, furniture, targets, spawns, decor, notes = generate(args.seed, s, args.colour_rooms)
     door_count = validate(rooms, types, doors)
     if args.no_furniture:
         furniture = [[] for _ in rooms]
-    tree = build_sdf(rooms, types, walls, doors, furniture, targets, spawns, s, 'generated_world',
-                     args.colour_rooms)
+    tree = build_sdf(rooms, types, walls, doors, furniture, targets, spawns, decor, s, 'generated_world')
     settings_text = ' '.join(f'{k}={v}' for k, v in asdict(s).items())
     with open(args.output, 'w', encoding='utf-8') as f:
         f.write("<?xml version='1.0' encoding='UTF-8'?>\n")

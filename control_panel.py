@@ -35,6 +35,7 @@ SETTING_HELP = {  # shown next to each world setting
     'extra_door_chance': '0 to 1, per wall left out of the tree',
     'min_targets': 'fewest search targets',
     'extra_target_chance': '0 to 1, per room after the minimum',
+    'detail': 'basic, decorated or full',
 }
 
 
@@ -120,8 +121,12 @@ class ControlPanel(tk.Tk):
             self.settings[field.name] = tk.StringVar(value=str(getattr(defaults, field.name)))
             ttk.Label(tab, text=field.name.replace('_', ' ').capitalize()).grid(
                 row=grid_row, column=column, sticky='w', **PAD)
-            ttk.Entry(tab, textvariable=self.settings[field.name], width=10).grid(
-                row=grid_row, column=column + 1, sticky='w', **PAD)
+            if field.name == 'detail':
+                entry = ttk.Combobox(tab, textvariable=self.settings[field.name], values=gw.DETAIL_LEVELS,
+                                     state='readonly', width=9)
+            else:
+                entry = ttk.Entry(tab, textvariable=self.settings[field.name], width=10)
+            entry.grid(row=grid_row, column=column + 1, sticky='w', **PAD)
             ttk.Label(tab, text=SETTING_HELP.get(field.name, ''), foreground='grey').grid(
                 row=grid_row, column=column + 2, sticky='w', **PAD)
 
@@ -211,6 +216,10 @@ class ControlPanel(tk.Tk):
                         variable=self.split).grid(row=7, column=1, columnspan=2, sticky='w', **PAD)
         ttk.Radiobutton(tab, text=f'Test (seeds from {cd.TEST_SEED_START})', value='test',
                         variable=self.split).grid(row=8, column=1, columnspan=2, sticky='w', **PAD)
+        self.capture_detail = tk.StringVar(value=gw.Settings().detail)
+        ttk.Label(tab, text='Room detail').grid(row=9, column=0, sticky='w', **PAD)
+        ttk.Combobox(tab, textvariable=self.capture_detail, values=gw.DETAIL_LEVELS, state='readonly', width=9).grid(
+            row=9, column=1, sticky='w', **PAD)
         self.dataset_folder = tk.StringVar(value='dataset')
         self.used_seeds = tk.StringVar(value='used_seeds.txt')
         self.path_row(tab, 10, 'Dataset folder', self.dataset_folder, '', folder=True)
@@ -268,7 +277,8 @@ class ControlPanel(tk.Tk):
                    '--per-target', c['per_target'], '--split', self.split.get(),
                    '--image-size', c['width'], c['height'], '--fov', c['fov'],
                    '--camera-height', c['height_min'], c['height_max'] or c['height_min'],
-                   '--output', self.dataset_folder.get().strip(), '--used-seeds', self.used_seeds.get().strip()]
+                   '--output', self.dataset_folder.get().strip(), '--used-seeds', self.used_seeds.get().strip(),
+                   '--detail', self.capture_detail.get()]
         if c['pitch_min']:
             command += ['--pitch', c['pitch_min'], c['pitch_max'] or c['pitch_min']]
         chosen = [self.classes.get(i) for i in self.classes.curselection()]

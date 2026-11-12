@@ -35,9 +35,16 @@ Only some models. Names ignore case, and an underscore can replace a space:
 python3 capture_dataset.py objects --assets Sofa "Dining Chair" Toilet --count 200
 ```
 
-Models: `Armchair`, `Bathtub`, `Bed`, `BedsideTable`, `Bookshelf`, `Cabinet`, `CoffeeTable`, `Dining Chair`,
-`Drawer`, `KitchenCountertop`, `KitchenSink`, `NormalBed`, `Oven`, `Refrigerator`, `Sofa`, `SquareShelf`, `TVStand`,
-`Table`, `Target`, `Toilet`.
+Models (props included):
+
+`Armchair`, `Backpack`, `Bathtub`, `Bed`, `BedsideTable`, `Black_and_Decker_TR3500SD_2Slice_Toaster`, `Bookshelf`,
+`Cabinet`, `Chandelier_01`, `CoffeeTable`, `Dining Chair`, `Drawer`, `KitchenCountertop`, `KitchenSink`,
+`LampAndStand`, `Lovable_Huggable_Cuddly_Boutique_Teddy_Bear_Beige`, `NormalBed`, `Oven`, `Refrigerator`, `Sofa`,
+`SquareShelf`, `TVStand`, `Table`, `Target`, `Television_01`, `Threshold_Dinner_Plate_Square_Rim_White_Porcelain`,
+`Toilet`, `TrashBin`, `Ukulele_01`, `alarm_clock_01`, `all_purpose_cleaner`, `cardboard_box_01`, `ceramic_vase_01`,
+`hanging_picture_frame_01`, `hanging_picture_frame_02`, `modern_ceiling_lamp_01`, `ornate_mirror_01`,
+`potted_plant_02`, `potted_plant_04`, `side_table_01`, `vintage_electric_kettle`, `wall_clock`, `wicker_basket_02`,
+`wooden_bowl_01`.
 
 `Target` is the search target. Every world has at least three, so it's quick to collect:
 
@@ -82,6 +89,7 @@ python3 capture_dataset.py objects --count 100 --image-size 640 480 --fov 70 --p
 | `--camera-height` | Metres above the floor, or two values for a random range. Must stay below the 2.5 m walls | 0.5 to 1.8 |
 | `--output` | Dataset folder | `dataset` |
 | `--used-seeds` | Seed tracking file | `used_seeds.txt` |
+| `--detail` | How dressed the rooms are: `basic`, `decorated` or `full`. Props only appear at `full`, so asking for one at a lower level finds none | `full` |
 | `--plan-only` | Summarise the shots without Gazebo, and without recording seeds | Off |
 
 The image size and field of view defaults match the drone's camera. To see how many worlds a run will need without
@@ -126,7 +134,7 @@ targets are in the same room.
 
 | Field | Meaning |
 | --- | --- |
-| `x`, `y`, `z` | Centre of the subject's bounding box. `z` is half its height, since everything stands on the floor |
+| `x`, `y`, `z` | Centre of the subject's bounding box. Items on furniture, on walls or on the ceiling have a higher `z` |
 | `yaw` | How far the box is turned about the vertical axis |
 | `size_x`, `size_y`, `size_z` | Size of the box along its own axes, before turning |
 
