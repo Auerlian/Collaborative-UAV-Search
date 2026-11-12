@@ -148,7 +148,7 @@ Example line (wrapped here):
 - An object image can show other furniture, and only the object's centre is guaranteed to be in frame.
 - Room and furniture images can also show a search target. Use `search_targets_in_room` to find or drop them; it
   counts targets in the room, not whether one is actually in view.
-- Worlds have no ceiling, so shots looking upwards show sky.
+- Worlds from generator version 0.12 have a ceiling. Earlier images show sky where the ceiling would be.
 - Capture always uses the default world settings. Seeds that can't produce a valid world are skipped.
 - Gazebo restarts for each world, and rendering is slow without a GPU.
 

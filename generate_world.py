@@ -10,7 +10,7 @@ from furniture_catalogue import CATALOGUE, Model
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.11'
+GENERATOR_VERSION = '0.12'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -41,6 +41,7 @@ TARGET_MESH_ROLL = math.pi / 2
 OUTER_WALL_COLOUR = '0.700 0.700 0.750 1'
 INNER_WALL_COLOUR = '0.600 0.700 0.800 1'
 FLOOR_COLOUR = '0.800 0.800 0.800 1'
+CEILING_COLOUR = '0.900 0.900 0.900 1'
 GUI_GRID_SIZE = 20.0  # Gazebo always draws a 20 x 20 m, 1 m cell grid centred on the origin
 EPS = 1e-6
 
@@ -842,6 +843,31 @@ def target_model(world, name, p):
     sub(sub(sub(collision, 'geometry'), 'box'), 'size', f'{w:.3f} {d:.3f} {h:.3f}')
 
 
+def ceiling_model(world, s):
+    """Append a ceiling that drones and their sensors meet but that can be seen through from above.
+
+    The visual is a plane facing down. Gazebo draws a plane from its front only, so cameras and
+    lidar inside the building see it while the GUI's view from above looks straight through. It
+    casts no shadow, so the sun still lights the rooms. A thin box gives it collision.
+    """
+    model = sub(world, 'model', name='ceiling')
+    sub(model, 'static', 'true')
+    link = sub(model, 'link', name='link')
+    w, d = s.width + WALL_THICKNESS, s.depth + WALL_THICKNESS
+    collision = sub(link, 'collision', name='c')
+    sub(collision, 'pose', f'0 0 {WALL_HEIGHT + FLOOR_THICKNESS / 2:.3f} 0 0 0')
+    sub(sub(sub(collision, 'geometry'), 'box'), 'size', f'{w:.3f} {d:.3f} {FLOOR_THICKNESS:.3f}')
+    visual = sub(link, 'visual', name='underside')
+    sub(visual, 'pose', f'0 0 {WALL_HEIGHT:.3f} 0 0 0')
+    sub(visual, 'cast_shadows', 'false')
+    plane = sub(sub(visual, 'geometry'), 'plane')
+    sub(plane, 'normal', '0 0 -1')
+    sub(plane, 'size', f'{w:.3f} {d:.3f}')
+    material = sub(visual, 'material')
+    sub(material, 'ambient', CEILING_COLOUR)
+    sub(material, 'diffuse', CEILING_COLOUR)
+
+
 def build_sdf(rooms, types, walls, doors, furniture, targets, spawns, s, world_name, colour_rooms):
     sdf = ET.Element('sdf', version='1.9')
     world = sub(sdf, 'world', name=world_name)
@@ -873,6 +899,7 @@ def build_sdf(rooms, types, walls, doors, furniture, targets, spawns, s, world_n
                          ROOM_COLOURS[kind])
     for wall in walls:
         static_model(world, wall.name, wall_boxes(wall, doors), wall.colour)
+    ceiling_model(world, s)
     for i, items in enumerate(furniture):
         for k, p in enumerate(items):
             include = sub(world, 'include')

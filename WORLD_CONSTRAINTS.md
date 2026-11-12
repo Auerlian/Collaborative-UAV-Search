@@ -1,6 +1,6 @@
 # World constraints
 
-The rules `generate_world.py` follows when it builds a world, written for generator version 0.11.
+The rules `generate_world.py` follows when it builds a world, written for generator version 0.12.
 The numbers are defaults. Those with a flag can be changed from the command line; the rest are constants
 at the top of `generate_world.py`. Furniture rules are in `furniture_catalogue.py`.
 
@@ -9,6 +9,9 @@ at the top of `generate_world.py`. Furniture rules are in `furniture_catalogue.p
 - The building is 20 × 15 m (`--width`, `--depth`) and centred on the origin.
 - Walls are 2.5 m high and 0.1 m thick. Outer walls extend slightly so the corners close.
 - The floor stops at the outside face of the outer walls.
+- A ceiling covers the whole building at the top of the walls (2.5 m). It has collision, and its underside is a
+  plane facing down, so cameras and lidar inside the building see it but the Gazebo window, looking from above, sees
+  straight through. It casts no shadow, so the rooms stay lit.
 
 ## Room layout (BSP)
 
