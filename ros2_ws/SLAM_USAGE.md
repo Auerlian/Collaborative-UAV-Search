@@ -31,31 +31,50 @@ Start your simulator, bag playback, or drone drivers separately, then launch eit
 ```bash
 ros2 launch slam_backend slam_stack.launch.py
 ```
-Optional arguments:
-```bash
-ros2 launch slam_backend slam_stack.launch.py \
-  drone_name:=drone1 \
-  points_topic:=/drone1/points \
-  base_frame:=drone1/base_link \
-  odom_frame:=drone1/odom \
-  map_frame:=map \
-  use_sim_time:=true \
-  rviz:=false
-```
+
+| Launch Argument | Default | Description |
+|---|---|---|
+| `drone_name` | `drone1` | Drone namespace prefix |
+| `points_topic` | `/drone1/points` | Incoming 3D LiDAR PointCloud2 topic |
+| `base_frame` | `drone1/base_link` | Drone body frame |
+| `odom_frame` | `drone1/odom` | Drone local odometry frame |
+| `map_frame` | `map` | Global shared map frame |
+| `max_range` / `min_range` | `40.0` / `0.5` | LiDAR range limits (m) |
+| `deskew` | `false` | Point cloud motion deskewing (`false` for Gazebo sim) |
+| `octomap_resolution` | `0.20` | OctoMap voxel size (m) |
+| `octomap_max_range` | `20.0` | Max raycast range for OctoMap insertion (m) |
+| `use_sim_time` | `true` | Use `/clock` simulation time |
+| `rviz` | `false` | Launch RViz2 |
 
 ### Option B: Multi-Drone Collaborative Mode (3 Drones, 1 Shared Map)
 ```bash
 ros2 launch slam_backend multi_slam_stack.launch.py
 ```
-Optional arguments:
+
+Example with custom starting positions (`x,y,z,yaw` in meters and radians relative to `map`):
 ```bash
 ros2 launch slam_backend multi_slam_stack.launch.py \
   drones:=drone1,drone2,drone3 \
-  map_frame:=map \
-  use_sim_time:=true \
+  drone1_spawn:="0.0,0.0,0.0,0.0" \
+  drone2_spawn:="20.0,0.0,0.0,0.0" \
+  drone3_spawn:="10.0,17.3205,0.0,0.0" \
   octomap_resolution:=0.20 \
-  rviz:=false
+  use_sim_time:=true
 ```
+
+| Launch Argument | Default | Description |
+|---|---|---|
+| `drones` | `drone1,drone2,drone3` | Comma-separated list of drone namespaces |
+| `drone1_spawn` | `0.0,0.0,0.0,0.0` | Initial `x,y,z,yaw` (m, rad) of `drone1` in `map` |
+| `drone2_spawn` | `20.0,0.0,0.0,0.0` | Initial `x,y,z,yaw` (m, rad) of `drone2` in `map` |
+| `drone3_spawn` | `10.0,17.320508,0.0,0.0` | Initial `x,y,z,yaw` (m, rad) of `drone3` in `map` |
+| `map_frame` | `map` | Global shared map frame |
+| `max_range` / `min_range` | `40.0` / `0.5` | LiDAR range limits (m) |
+| `deskew` | `false` | Point cloud motion deskewing |
+| `octomap_resolution` | `0.20` | OctoMap voxel resolution (m) |
+| `octomap_max_range` | `20.0` | Max raycast range for OctoMap insertion (m) |
+| `use_sim_time` | `true` | Use `/clock` simulation time |
+| `rviz` | `false` | Launch RViz2 |
 
 ---
 
@@ -81,7 +100,7 @@ For every drone `droneN` (`drone1`, `drone2`, `drone3`):
 map ──(slam_backend)──> <droneN>/odom ──(kiss_icp, 10 Hz)──> <droneN>/base_link ──(static)──> <droneN>/lidar_link
 ```
 * **Live global pose of `droneN`:** Query TF from `map` $\rightarrow$ `<droneN>/base_link`.
-* **Local smooth odometry:** `/<droneN>/kiss/odometry` (`nav_msgs/msg/Odometry`, or `/kiss/odometry` in single-drone mode).
+* **Local smooth odometry:** `/<droneN>/kiss/odometry` (`nav_msgs/msg/Odometry`).
 * **Optimized trajectory per drone:** `/map/<droneN>/path` (`nav_msgs/msg/Path` in `map` frame).
 
 ### B. Shared Global Map Representations (in `map` frame)
