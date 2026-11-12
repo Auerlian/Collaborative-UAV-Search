@@ -1,0 +1,49 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "bed",
+      "points": [
+        [
+          3.0,
+          52.0
+        ],
+        [
+          313.0,
+          197.0
+        ]
+      ],
+      "group_id": 4,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "bedside_table",
+      "points": [
+        [
+          274.0,
+          43.0
+        ],
+        [
+          320.0,
+          110.0
+        ]
+      ],
+      "group_id": 14,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_4333_800000000_a806ca.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320,
+  "description": "New capture annotated by assistant; user review pending."
+}

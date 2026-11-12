@@ -1,0 +1,106 @@
+{
+  "schema": "ma-supplementary14-v1",
+  "selected_image_count": 41,
+  "selected_images": [
+    "drone_0_image_529_400000000_b5b6fc.png",
+    "drone_0_image_749_600000000_571af5.png",
+    "drone_0_image_634_200000000_d3b1e3.png",
+    "drone_0_image_1646_600000000_c98645.png",
+    "drone_0_image_1669_800000000_086c18.png",
+    "drone_0_image_1701_400000000_30827c.png",
+    "drone_0_image_2222_400000000_efe8d8.png",
+    "drone_0_image_2069_800000000_4c490e.png",
+    "drone_0_image_2104_200000000_9adad8.png",
+    "drone_0_image_2257_400000000_49516e.png",
+    "drone_0_image_2278_400000000_14eb7d.png",
+    "drone_0_image_2303_800000000_270a4a.png",
+    "drone_0_image_2360_600000000_4e3166.png",
+    "drone_0_image_2382_200000000_0efa8c.png",
+    "drone_0_image_2407_800000000_511701.png",
+    "drone_0_image_2906_000000000_3396b3.png",
+    "drone_0_image_2924_000000000_49d7b7.png",
+    "drone_0_image_2948_400000000_0ecebb.png",
+    "drone_0_image_2984_400000000_c5efff.png",
+    "drone_0_image_3002_800000000_777b58.png",
+    "drone_0_image_3030_200000000_9951bc.png",
+    "drone_0_image_3521_200000000_4c0d1a.png",
+    "drone_0_image_3459_800000000_649769.png",
+    "drone_0_image_3483_400000000_2ee4ea.png",
+    "drone_0_image_3553_000000000_610ace.png",
+    "drone_0_image_3568_800000000_4983fa.png",
+    "drone_0_image_3592_600000000_61992e.png",
+    "drone_0_image_3650_600000000_8377fb.png",
+    "drone_0_image_3669_400000000_66d3d6.png",
+    "drone_0_image_3697_000000000_a10f76.png",
+    "drone_0_image_3760_000000000_dbee32.png",
+    "drone_0_image_3779_200000000_b7294d.png",
+    "drone_0_image_3801_600000000_8c52fb.png",
+    "drone_0_image_4333_800000000_a806ca.png",
+    "drone_0_image_4353_200000000_3c2a60.png",
+    "drone_0_image_4386_600000000_6f1849.png",
+    "drone_0_image_4452_600000000_67f35f.png",
+    "drone_0_image_4471_600000000_93cf2f.png",
+    "drone_0_image_4503_800000000_37e81e.png",
+    "drone_0_image_4526_000000000_d8f387.png",
+    "drone_0_image_4556_400000000_205661.png"
+  ],
+  "box_count": 66,
+  "human_reviewed_image_count": 41,
+  "annotated_group_ids": [
+    4,
+    5,
+    6,
+    13,
+    14,
+    15,
+    16,
+    17,
+    20,
+    21,
+    23,
+    24,
+    26,
+    27
+  ],
+  "primary_group_ids": [
+    4,
+    5,
+    6,
+    13,
+    14,
+    15,
+    16,
+    17,
+    20,
+    21,
+    23,
+    24,
+    26,
+    27
+  ],
+  "missing_views": [
+    {
+      "instance": "room_7_bedsidetable_1",
+      "missing_views": [
+        "left_oblique"
+      ],
+      "reason": "Left oblique blocked by wall clearance; two actual views captured. No substitute angle labelled as left."
+    }
+  ],
+  "small_box_warnings": [
+    {
+      "image": "drone_0_image_4386_600000000_6f1849.png",
+      "shape_index": 1,
+      "reason": "Small visible background box; review before training."
+    },
+    {
+      "image": "drone_0_image_4503_800000000_37e81e.png",
+      "shape_index": 1,
+      "reason": "Small visible background box; review before training."
+    }
+  ],
+  "duplicate_instance_warnings": [],
+  "source": "Latest saved guest LabelMe JSON, preserving user edits.",
+  "position_evidence": "Fixed simulator scene registry and recorded capture poses; not a CV or SLAM estimate.",
+  "training_status": "Development data awaiting complete visual review; not a train/val/test split."
+}

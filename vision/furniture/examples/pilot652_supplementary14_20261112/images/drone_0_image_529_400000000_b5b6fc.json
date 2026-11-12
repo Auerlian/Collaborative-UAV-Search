@@ -1,0 +1,49 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "toilet",
+      "points": [
+        [
+          124.0,
+          56.0
+        ],
+        [
+          192.0,
+          170.0
+        ]
+      ],
+      "group_id": 23,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "bathtub",
+      "points": [
+        [
+          0.0,
+          69.0
+        ],
+        [
+          104.0,
+          169.0
+        ]
+      ],
+      "group_id": 26,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_529_400000000_b5b6fc.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320,
+  "description": "New capture annotated by assistant; user review pending."
+}

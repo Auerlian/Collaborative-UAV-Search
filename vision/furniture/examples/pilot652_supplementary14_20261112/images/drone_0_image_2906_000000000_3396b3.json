@@ -1,0 +1,31 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "toilet",
+      "points": [
+        [
+          133.0,
+          56.0
+        ],
+        [
+          201.0,
+          171.0
+        ]
+      ],
+      "group_id": 24,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_2906_000000000_3396b3.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320,
+  "description": "New capture annotated by assistant; user review pending."
+}

@@ -1,0 +1,31 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "bathtub",
+      "points": [
+        [
+          63.0,
+          68.0
+        ],
+        [
+          275.0,
+          178.0
+        ]
+      ],
+      "group_id": 27,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_3030_200000000_9951bc.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320,
+  "description": "New capture annotated by assistant; user review pending."
+}
