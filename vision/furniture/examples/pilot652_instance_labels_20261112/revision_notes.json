@@ -1,0 +1,16 @@
+{
+  "source_snapshot": "snapshot_20261112_013733",
+  "images": 105,
+  "boxes": 121,
+  "remaining_duplicate_groups": 2,
+  "latest_user_edits": [
+    {
+      "image": "drone_0_image_4000_800000000_728b5f.png",
+      "previous_boxes": 3,
+      "current_boxes": 2,
+      "reason": "Preserve latest user-saved annotation; duplicate chair rectangle removed."
+    }
+  ],
+  "manual_inferred_boxes": 54,
+  "automatic_context_boxes": 67
+}

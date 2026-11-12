@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "cabinet",
+      "points": [
+        [
+          127.83369803063457,
+          82.25382932166303
+        ],
+        [
+          193.47921225382933,
+          206.5426695842451
+        ]
+      ],
+      "group_id": 35,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_12952_800000000_09c364.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

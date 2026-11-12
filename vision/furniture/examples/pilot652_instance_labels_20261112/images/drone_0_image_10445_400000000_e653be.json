@@ -1,0 +1,48 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "bed",
+      "points": [
+        [
+          55.62363238512036,
+          60.59080962800877
+        ],
+        [
+          264.8140043763676,
+          209.16849015317288
+        ]
+      ],
+      "group_id": 1,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "drawer",
+      "points": [
+        [
+          260.7002188183808,
+          154.0043763676149
+        ],
+        [
+          320.0,
+          240.0
+        ]
+      ],
+      "group_id": 18,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_10445_400000000_e653be.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

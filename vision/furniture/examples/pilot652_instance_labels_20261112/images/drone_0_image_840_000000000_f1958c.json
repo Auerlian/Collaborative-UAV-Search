@@ -1,0 +1,48 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "bed",
+      "points": [
+        [
+          16.647369384765625,
+          89.86814880371094
+        ],
+        [
+          316.8810729980469,
+          239.2113494873047
+        ]
+      ],
+      "group_id": 2,
+      "description": "YOLO COCO candidate=bed, score=0.775; needs review",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "bed",
+      "points": [
+        [
+          17.549234135667405,
+          89.25601750547047
+        ],
+        [
+          316.8195479873797,
+          239.0
+        ]
+      ],
+      "group_id": 2,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_840_000000000_f1958c.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

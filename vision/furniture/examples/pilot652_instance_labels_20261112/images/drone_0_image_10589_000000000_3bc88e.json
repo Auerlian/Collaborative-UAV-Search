@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "bed",
+      "points": [
+        [
+          36.3676148796499,
+          55.12035010940921
+        ],
+        [
+          232.4288840262582,
+          194.50765864332607
+        ]
+      ],
+      "group_id": 1,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_10589_000000000_3bc88e.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

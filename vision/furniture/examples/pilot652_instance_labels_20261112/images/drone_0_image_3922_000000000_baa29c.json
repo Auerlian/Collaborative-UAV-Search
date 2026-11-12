@@ -1,0 +1,48 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "oven",
+      "points": [
+        [
+          64.59518599562364,
+          66.49890590809629
+        ],
+        [
+          196.76148796498904,
+          215.2954048140044
+        ]
+      ],
+      "group_id": 29,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "kitchen_sink",
+      "points": [
+        [
+          198.7308533916849,
+          63.216630196936556
+        ],
+        [
+          275.75492341356676,
+          190.3501094091904
+        ]
+      ],
+      "group_id": 31,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_3922_000000000_baa29c.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

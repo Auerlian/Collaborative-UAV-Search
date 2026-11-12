@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "bookshelf",
+      "points": [
+        [
+          71.15973741794312,
+          54.46389496717726
+        ],
+        [
+          240.0875273522976,
+          226.2363238512035
+        ]
+      ],
+      "group_id": 40,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_9495_000000000_c409fa.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

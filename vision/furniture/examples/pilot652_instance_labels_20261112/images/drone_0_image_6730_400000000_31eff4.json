@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "sofa",
+      "points": [
+        [
+          37.46170678336981,
+          91.4442013129103
+        ],
+        [
+          242.55772829673964,
+          239.0
+        ]
+      ],
+      "group_id": 36,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_6730_400000000_31eff4.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

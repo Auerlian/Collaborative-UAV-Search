@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "kitchen_countertop",
+      "points": [
+        [
+          10.98468271334793,
+          81.15973741794312
+        ],
+        [
+          290.6345733041576,
+          198.88402625820572
+        ]
+      ],
+      "group_id": 30,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_12425_000000000_cd4944.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

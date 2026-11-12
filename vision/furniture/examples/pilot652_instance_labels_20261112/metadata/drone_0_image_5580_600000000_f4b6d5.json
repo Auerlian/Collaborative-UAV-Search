@@ -1,0 +1,12 @@
+{
+  "image": "drone_0_image_5580_600000000_f4b6d5.png",
+  "source_topic": "/drone_0/image",
+  "source_stamp": {
+    "sec": 5580,
+    "nanosec": 600000000
+  },
+  "source_frame_id": "drone_0/base_link/rgbcam",
+  "width": 320,
+  "height": 240,
+  "raw_pixel_sha256": "fafe9f95d5cb032f4f72e97db9776cbf3f9ab35f682b44253a5ef641873c3f7b"
+}

@@ -1,0 +1,525 @@
+{
+  "instances": [
+    {
+      "group_id": 1,
+      "display_name": "bed1",
+      "label": "bed",
+      "scene_instance": "room_2_bed_0",
+      "room": "room_2",
+      "map_position": [
+        -1.526,
+        -3.255,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 2,
+      "display_name": "bed2",
+      "label": "bed",
+      "scene_instance": "room_4_bed_0",
+      "room": "room_4",
+      "map_position": [
+        -8.745,
+        1.455,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 3,
+      "display_name": "bed3",
+      "label": "bed",
+      "scene_instance": "room_6_bed_0",
+      "room": "room_6",
+      "map_position": [
+        -6.851,
+        6.245,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 4,
+      "display_name": "bed4",
+      "label": "bed",
+      "scene_instance": "room_7_bed_0",
+      "room": "room_7",
+      "map_position": [
+        -3.613,
+        6.245,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 5,
+      "display_name": "bed5",
+      "label": "bed",
+      "scene_instance": "room_11_bed_0",
+      "room": "room_11",
+      "map_position": [
+        4.403,
+        -0.745,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 6,
+      "display_name": "bed6",
+      "label": "bed",
+      "scene_instance": "room_15_normalbed_0",
+      "room": "room_15",
+      "map_position": [
+        7.07,
+        6.214,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 7,
+      "display_name": "bedside_table1",
+      "label": "bedside_table",
+      "scene_instance": "room_2_bedsidetable_1",
+      "room": "room_2",
+      "map_position": [
+        -0.35,
+        -6.88,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 8,
+      "display_name": "bedside_table2",
+      "label": "bedside_table",
+      "scene_instance": "room_2_bedsidetable_2",
+      "room": "room_2",
+      "map_position": [
+        -2.322,
+        -7.15,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 9,
+      "display_name": "bedside_table3",
+      "label": "bedside_table",
+      "scene_instance": "room_4_bedsidetable_1",
+      "room": "room_4",
+      "map_position": [
+        -4.85,
+        1.482,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 10,
+      "display_name": "bedside_table4",
+      "label": "bedside_table",
+      "scene_instance": "room_4_bedsidetable_2",
+      "room": "room_4",
+      "map_position": [
+        -4.935,
+        2.65,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 11,
+      "display_name": "bedside_table5",
+      "label": "bedside_table",
+      "scene_instance": "room_6_bedsidetable_1",
+      "room": "room_6",
+      "map_position": [
+        -9.65,
+        3.68,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 12,
+      "display_name": "bedside_table6",
+      "label": "bedside_table",
+      "scene_instance": "room_6_bedsidetable_2",
+      "room": "room_6",
+      "map_position": [
+        -9.65,
+        5.441,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 13,
+      "display_name": "bedside_table7",
+      "label": "bedside_table",
+      "scene_instance": "room_7_bedsidetable_1",
+      "room": "room_7",
+      "map_position": [
+        -0.361,
+        3.35,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 14,
+      "display_name": "bedside_table8",
+      "label": "bedside_table",
+      "scene_instance": "room_7_bedsidetable_2",
+      "room": "room_7",
+      "map_position": [
+        -1.33,
+        7.15,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 15,
+      "display_name": "bedside_table9",
+      "label": "bedside_table",
+      "scene_instance": "room_11_bedsidetable_1",
+      "room": "room_11",
+      "map_position": [
+        2.35,
+        1.649,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 16,
+      "display_name": "bedside_table10",
+      "label": "bedside_table",
+      "scene_instance": "room_15_bedsidetable_1",
+      "room": "room_15",
+      "map_position": [
+        8.28,
+        7.15,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 17,
+      "display_name": "bedside_table11",
+      "label": "bedside_table",
+      "scene_instance": "room_15_bedsidetable_2",
+      "room": "room_15",
+      "map_position": [
+        9.65,
+        6.227,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 18,
+      "display_name": "drawer1",
+      "label": "drawer",
+      "scene_instance": "room_2_drawer_3",
+      "room": "room_2",
+      "map_position": [
+        -0.31,
+        -4.98,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 19,
+      "display_name": "drawer2",
+      "label": "drawer",
+      "scene_instance": "room_6_drawer_3",
+      "room": "room_6",
+      "map_position": [
+        -9.69,
+        6.49,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 20,
+      "display_name": "drawer3",
+      "label": "drawer",
+      "scene_instance": "room_11_drawer_2",
+      "room": "room_11",
+      "map_position": [
+        5.568,
+        2.19,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 21,
+      "display_name": "drawer4",
+      "label": "drawer",
+      "scene_instance": "room_15_drawer_3",
+      "room": "room_15",
+      "map_position": [
+        6.781,
+        4.81,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 22,
+      "display_name": "toilet1",
+      "label": "toilet",
+      "scene_instance": "room_5_toilet_0",
+      "room": "room_5",
+      "map_position": [
+        -3.498,
+        0.5,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 23,
+      "display_name": "toilet2",
+      "label": "toilet",
+      "scene_instance": "room_12_toilet_0",
+      "room": "room_12",
+      "map_position": [
+        9.5,
+        -1.014,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 24,
+      "display_name": "toilet3",
+      "label": "toilet",
+      "scene_instance": "room_14_toilet_0",
+      "room": "room_14",
+      "map_position": [
+        2.5,
+        5.389,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 25,
+      "display_name": "bathtub1",
+      "label": "bathtub",
+      "scene_instance": "room_5_bathtub_1",
+      "room": "room_5",
+      "map_position": [
+        -2.429,
+        2.465,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 26,
+      "display_name": "bathtub2",
+      "label": "bathtub",
+      "scene_instance": "room_12_bathtub_1",
+      "room": "room_12",
+      "map_position": [
+        9.465,
+        0.39,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 27,
+      "display_name": "bathtub3",
+      "label": "bathtub",
+      "scene_instance": "room_14_bathtub_1",
+      "room": "room_14",
+      "map_position": [
+        5.465,
+        6.396,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 28,
+      "display_name": "refrigerator1",
+      "label": "refrigerator",
+      "scene_instance": "room_0_refrigerator_1",
+      "room": "room_0",
+      "map_position": [
+        -9.565,
+        -5.216,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 29,
+      "display_name": "oven1",
+      "label": "oven",
+      "scene_instance": "room_0_oven_0",
+      "room": "room_0",
+      "map_position": [
+        -7.019,
+        -7.055,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 30,
+      "display_name": "kitchen_countertop1",
+      "label": "kitchen_countertop",
+      "scene_instance": "room_0_kitchencountertop_2",
+      "room": "room_0",
+      "map_position": [
+        -7.301,
+        -2.43,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 31,
+      "display_name": "kitchen_sink1",
+      "label": "kitchen_sink",
+      "scene_instance": "room_0_kitchensink_3",
+      "room": "room_0",
+      "map_position": [
+        -7.991,
+        -7.075,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 32,
+      "display_name": "dining_table1",
+      "label": "dining_table",
+      "scene_instance": "room_1_table_0",
+      "room": "room_1",
+      "map_position": [
+        -4.491,
+        -4.212,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 33,
+      "display_name": "dining_chair1",
+      "label": "dining_chair",
+      "scene_instance": "room_1_dining_chair_1",
+      "room": "room_1",
+      "map_position": [
+        -3.551,
+        -4.562,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 34,
+      "display_name": "dining_chair2",
+      "label": "dining_chair",
+      "scene_instance": "room_1_dining_chair_2",
+      "room": "room_1",
+      "map_position": [
+        -4.669,
+        -5.502,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 35,
+      "display_name": "cabinet1",
+      "label": "cabinet",
+      "scene_instance": "room_1_cabinet_3",
+      "room": "room_1",
+      "map_position": [
+        -3.315,
+        -3.422,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 36,
+      "display_name": "sofa1",
+      "label": "sofa",
+      "scene_instance": "room_9_sofa_0",
+      "room": "room_9",
+      "map_position": [
+        7.484,
+        -4.57,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 37,
+      "display_name": "armchair1",
+      "label": "armchair",
+      "scene_instance": "room_9_armchair_2",
+      "room": "room_9",
+      "map_position": [
+        9.55,
+        -6.06,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 38,
+      "display_name": "coffee_table1",
+      "label": "coffee_table",
+      "scene_instance": "room_9_coffeetable_1",
+      "room": "room_9",
+      "map_position": [
+        7.165,
+        -5.775,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 39,
+      "display_name": "tv_stand1",
+      "label": "tv_stand",
+      "scene_instance": "room_9_tvstand_3",
+      "room": "room_9",
+      "map_position": [
+        5.089,
+        -7.22,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    },
+    {
+      "group_id": 40,
+      "display_name": "bookshelf1",
+      "label": "bookshelf",
+      "scene_instance": "room_9_bookshelf_4",
+      "room": "room_9",
+      "map_position": [
+        7.974,
+        -7.43,
+        0.0
+      ],
+      "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89"
+    }
+  ],
+  "note": "Unique global numeric Group ID; display name is category-local; exact scene instance name is authoritative."
+}

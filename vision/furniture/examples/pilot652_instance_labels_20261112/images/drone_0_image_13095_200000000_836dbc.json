@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "dining_chair",
+      "points": [
+        [
+          98.94967177242889,
+          97.7899343544858
+        ],
+        [
+          228.27133479212253,
+          238.9277899343545
+        ]
+      ],
+      "group_id": 34,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_13095_200000000_836dbc.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

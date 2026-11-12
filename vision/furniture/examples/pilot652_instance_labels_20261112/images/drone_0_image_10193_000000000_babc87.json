@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "drawer",
+      "points": [
+        [
+          120.17505470459518,
+          88.16192560175057
+        ],
+        [
+          208.14004376367615,
+          216.17067833698033
+        ]
+      ],
+      "group_id": 18,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_10193_000000000_babc87.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

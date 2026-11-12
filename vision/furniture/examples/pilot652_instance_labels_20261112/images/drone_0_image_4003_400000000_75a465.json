@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "oven",
+      "points": [
+        [
+          190.1969365426696,
+          54.24507658643328
+        ],
+        [
+          233.08533916849015,
+          120.109409190372
+        ]
+      ],
+      "group_id": 29,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_4003_400000000_75a465.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

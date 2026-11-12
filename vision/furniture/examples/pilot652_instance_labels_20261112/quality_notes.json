@@ -1,0 +1,123 @@
+{
+  "status": "development_annotations_require_cleanup",
+  "duplicate_box_warnings": [
+    {
+      "image": "drone_0_image_835_400000000_29d0d7.png",
+      "shape_indices": [
+        0,
+        1
+      ],
+      "instance": "room_4_bed_0",
+      "action": "Original duplicate bed boxes retained for later cleanup."
+    },
+    {
+      "image": "drone_0_image_840_000000000_f1958c.png",
+      "shape_indices": [
+        0,
+        1
+      ],
+      "instance": "room_4_bed_0",
+      "action": "Original duplicate bed boxes retained for later cleanup."
+    }
+  ],
+  "class_corrections": [
+    {
+      "image": "drone_0_image_4000_800000000_728b5f.png",
+      "shape_index": 1,
+      "original_label": "armchair",
+      "label": "dining_chair"
+    },
+    {
+      "image": "drone_0_image_12334_000000000_05e9ad.png",
+      "shape_index": 1,
+      "original_label": "bathtub",
+      "label": "kitchen_sink"
+    }
+  ],
+  "notes": [
+    "Some recognizable background furniture remains unannotated; human_reviewed flags are curator flags, not proof of completeness.",
+    "5 empty annotation files include corridor/far-away furniture views; review before treating as negatives.",
+    "2 duplicate-box groups are preserved and must be deduplicated before training.",
+    "Manual-image instance association is inferred from the route, capture sequence and room appearance, not per-frame measured camera poses.",
+    "This is one scene only. Do not random-split its correlated views into an independent train/validation/test benchmark.",
+    "No YOLO labels, model training, detection metrics, SLAM integration or flight-control changes are included."
+  ],
+  "capture_quality_reviews": {
+    "0": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Target furniture fully visible in reviewed contact sheet."
+    },
+    "31": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Target furniture fully visible in reviewed contact sheet."
+    },
+    "32": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Manual annotation still required; room4 bedside2 right view unavailable."
+    },
+    "1": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Target furniture visible in three saved views; other recognizable furniture also needs annotation."
+    },
+    "2": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Target furniture visible in three saved views; other recognizable furniture also needs annotation."
+    },
+    "3": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Target furniture visible in three saved views; other recognizable furniture also needs annotation."
+    },
+    "4": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Three views visually inspected; natural adjacent-object occlusion retained."
+    },
+    "6": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Three views visually inspected; natural adjacent-object occlusion retained."
+    },
+    "5": {
+      "visual_review": "usable_with_occlusion_and_closeup_supplements",
+      "note": "Table occludes seat in strict front views. Added front and left closeups at 1.25m; clear right view shows seat and back. Annotate visible regions consistently."
+    },
+    "15": {
+      "visual_review": "usable_with_occlusion_and_closeup_supplements",
+      "note": "Table occludes seat in strict front views. Added front and left closeups at 1.25m; clear right view shows seat and back. Annotate visible regions consistently."
+    },
+    "7": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Three views visually inspected; annotate all recognizable furniture."
+    },
+    "8": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Three views visually inspected; annotate all recognizable furniture."
+    },
+    "9": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Three views visually inspected; annotate all recognizable furniture."
+    },
+    "10": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Three views visually inspected; annotate all recognizable furniture."
+    },
+    "12": {
+      "visual_review": "usable_raw_furniture_views",
+      "note": "Three views visually inspected; annotate all recognizable furniture."
+    },
+    "11": {
+      "visual_review": "partial_framing",
+      "note": "Table legs partly outside bottom border. Keep raw images as partial-object examples; not full-object coverage."
+    },
+    "25": {
+      "visual_review": "partial_framing",
+      "note": "Near foot corners at image border in front/right. Left oblique gives fuller outline; annotate visible area."
+    }
+  },
+  "latest_user_edits": [
+    {
+      "image": "drone_0_image_4000_800000000_728b5f.png",
+      "previous_boxes": 3,
+      "current_boxes": 2,
+      "reason": "Preserve latest user-saved annotation; duplicate chair rectangle removed."
+    }
+  ]
+}

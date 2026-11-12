@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "bathtub",
+      "points": [
+        [
+          31.553610503282286,
+          69.56236323851205
+        ],
+        [
+          260.218818380744,
+          181.59737417943109
+        ]
+      ],
+      "group_id": 25,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_13548_400000000_6844f1.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

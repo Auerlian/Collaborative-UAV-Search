@@ -1,0 +1,25 @@
+{
+  "image": "drone_0_image_13593_200000000_8ac578.png",
+  "source_topic": "/drone_0/image",
+  "source_stamp": {
+    "sec": 13593,
+    "nanosec": 200000000
+  },
+  "source_frame_id": "drone_0/base_link/rgbcam",
+  "width": 320,
+  "height": 240,
+  "raw_pixel_sha256": "2ce655c2b49b7ae63e112fd299c026533c852a4541bfbcedaca7ad85ef23f94a",
+  "capture_context": {
+    "instance": "room_5_bathtub_1",
+    "index": 8,
+    "view": "right_oblique",
+    "viewpoint": [
+      -1.329,
+      0.58,
+      1.05
+    ],
+    "run_id": "7545d4999d4f4b2385b0fc34d48cd620",
+    "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89",
+    "note": "Simulator visit context, not an image annotation or CV output."
+  }
+}

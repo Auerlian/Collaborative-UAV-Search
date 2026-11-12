@@ -1,0 +1,48 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "oven",
+      "points": [
+        [
+          195.0109409190372,
+          46.58643326039389
+        ],
+        [
+          250.15317286652078,
+          134.55142231947485
+        ]
+      ],
+      "group_id": 29,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "dining_chair",
+      "points": [
+        [
+          14.923413566739615,
+          88.16192560175057
+        ],
+        [
+          81.88183807439826,
+          219.89059080962804
+        ]
+      ],
+      "group_id": 34,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_4000_800000000_728b5f.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

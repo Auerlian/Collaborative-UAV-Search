@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "armchair",
+      "points": [
+        [
+          117.98687089715537,
+          67.15536105032824
+        ],
+        [
+          194.13566739606128,
+          147.8993435448578
+        ]
+      ],
+      "group_id": 37,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_14068_600000000_2f5bbf.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

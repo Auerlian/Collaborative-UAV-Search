@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "refrigerator",
+      "points": [
+        [
+          55.84245076586434,
+          3.916849015317306
+        ],
+        [
+          190.63457330415756,
+          172.8446389496718
+        ]
+      ],
+      "group_id": 28,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_3506_400000000_aedd33.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

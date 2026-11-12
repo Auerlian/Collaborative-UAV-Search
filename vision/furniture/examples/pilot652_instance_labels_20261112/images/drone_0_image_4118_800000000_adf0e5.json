@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "kitchen_sink",
+      "points": [
+        [
+          98.51203501094092,
+          106.10503282275712
+        ],
+        [
+          245.55798687089714,
+          237.6148796498906
+        ]
+      ],
+      "group_id": 31,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_4118_800000000_adf0e5.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "tv_stand",
+      "points": [
+        [
+          55.84245076586434,
+          96.69584245076588
+        ],
+        [
+          256.93654266958424,
+          159.49671772428886
+        ]
+      ],
+      "group_id": 39,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_14169_800000000_4b161d.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

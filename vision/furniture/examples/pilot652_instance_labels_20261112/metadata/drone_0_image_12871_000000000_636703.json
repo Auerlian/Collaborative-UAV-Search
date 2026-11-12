@@ -1,0 +1,25 @@
+{
+  "image": "drone_0_image_12871_000000000_636703.png",
+  "source_topic": "/drone_0/image",
+  "source_stamp": {
+    "sec": 12871,
+    "nanosec": 0
+  },
+  "source_frame_id": "drone_0/base_link/rgbcam",
+  "width": 320,
+  "height": 240,
+  "raw_pixel_sha256": "97b373708d00e8c1d560ec1890a29f7b92cdf89b78bb67ba7720767aaad269d8",
+  "capture_context": {
+    "instance": "room_1_dining_chair_2",
+    "index": 15,
+    "view": "front",
+    "viewpoint": [
+      -5.047,
+      -4.083,
+      1.5
+    ],
+    "run_id": "582e3ab53b384597aa69757157c4eded",
+    "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89",
+    "note": "Simulator visit context, not an image annotation or CV output."
+  }
+}

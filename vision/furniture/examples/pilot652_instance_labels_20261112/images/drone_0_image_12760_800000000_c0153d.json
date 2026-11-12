@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "dining_table",
+      "points": [
+        [
+          98.7308533916849,
+          60.37199124726479
+        ],
+        [
+          262.6258205689278,
+          234.77024070021884
+        ]
+      ],
+      "group_id": 32,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_12760_800000000_c0153d.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

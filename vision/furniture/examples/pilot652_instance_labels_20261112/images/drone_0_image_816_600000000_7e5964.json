@@ -1,0 +1,48 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "bedside_table",
+      "points": [
+        [
+          61.094091903719914,
+          109.82494529540483
+        ],
+        [
+          208.7964989059081,
+          238.9277899343545
+        ]
+      ],
+      "group_id": 9,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "bedside_table",
+      "points": [
+        [
+          1.356673960612703,
+          115.0765864332604
+        ],
+        [
+          34.17943107221008,
+          238.9277899343545
+        ]
+      ],
+      "group_id": 10,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_816_600000000_7e5964.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

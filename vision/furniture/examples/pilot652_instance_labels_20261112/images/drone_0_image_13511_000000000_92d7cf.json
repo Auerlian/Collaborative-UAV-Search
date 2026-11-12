@@ -1,0 +1,30 @@
+{
+  "version": "5.5.0",
+  "flags": {
+    "human_reviewed": true
+  },
+  "shapes": [
+    {
+      "label": "toilet",
+      "points": [
+        [
+          119.08096280087527,
+          58.621444201312926
+        ],
+        [
+          197.417943107221,
+          186.19256017505472
+        ]
+      ],
+      "group_id": 22,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    }
+  ],
+  "imagePath": "drone_0_image_13511_000000000_92d7cf.png",
+  "imageData": null,
+  "imageHeight": 240,
+  "imageWidth": 320
+}

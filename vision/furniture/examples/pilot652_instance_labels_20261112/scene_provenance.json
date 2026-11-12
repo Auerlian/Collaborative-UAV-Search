@@ -1,0 +1,26 @@
+{
+  "group_id": "pilot652",
+  "world_sha256": "02d8400df527291c951db3d5d29e526a3fd8e1133891155ade8280a0dfe8db89",
+  "annotation_schema": "ma-furniture-v1",
+  "class_names": [
+    "bed",
+    "bedside_table",
+    "drawer",
+    "toilet",
+    "bathtub",
+    "refrigerator",
+    "oven",
+    "kitchen_countertop",
+    "kitchen_sink",
+    "dining_table",
+    "dining_chair",
+    "cabinet",
+    "sofa",
+    "armchair",
+    "coffee_table",
+    "tv_stand",
+    "bookshelf",
+    "square_shelf"
+  ],
+  "provenance": "gazebo_rgb_capture"
+}
