@@ -1,14 +1,16 @@
-"""Capture training images of rooms or furniture from generated worlds, using Gazebo cameras.
+"""Capture training images from generated worlds, using Gazebo cameras.
 
 Examples, with ROS 2 sourced:
   python3 capture_dataset.py objects --count 200                         every model
   python3 capture_dataset.py objects --assets Sofa "Dining Chair" --count 200
   python3 capture_dataset.py rooms --types bedroom kitchen --count 100 --split test
   python3 capture_dataset.py rooms --count 20 --camera-height 1.0 --pitch 20 --plan-only
+  python3 capture_dataset.py targets --drone-sdf drone.sdf                 YOLO dataset of the search targets
 
-Seeds 0-49999 are for training and 50000 upwards for testing. A seed in used_seeds.txt is never
-captured again, so no world appears twice across runs, modes or the two splits. Images are saved to
-<output>/<split>/<mode>/<class>/, with one line per image in <output>/<split>/metadata.jsonl.
+Seeds 0-39999 are for training, 40000-49999 for validation and 50000 upwards for testing. A seed in
+used_seeds.txt is never captured again, so no world appears twice across runs, modes or splits.
+objects and rooms save images to <output>/<split>/<mode>/<class>/, with one line per image in
+<output>/<split>/metadata.jsonl. targets saves a YOLO dataset to <output>/targets/ (see target_mode).
 """
 import argparse
 from dataclasses import dataclass
@@ -28,11 +30,14 @@ import zlib
 
 from furniture_catalogue import CATALOGUE
 import generate_world as gw
+import target_mode as tm
 
 
 ROOT = Path(__file__).resolve().parent
 USED_SEEDS_FILE = ROOT / 'used_seeds.txt'
-TEST_SEED_START = 50000  # seeds below this are for training, the rest for testing
+VAL_SEED_START = 40000  # seeds below this are for training
+TEST_SEED_START = 50000  # seeds from VAL_SEED_START up to this are for validation, the rest for testing
+SPLITS = ('train', 'val', 'test')
 
 WORLD_NAME = 'generated_world'
 CAMERA_NAME = 'capture_camera'
@@ -121,8 +126,9 @@ def read_used_seeds(path):
 
 def seeds_for_split(split):
     """Every seed the split may use, lowest first. The test range has no upper limit."""
-    seed = 0 if split == 'train' else TEST_SEED_START
-    while split != 'train' or seed < TEST_SEED_START:
+    seed, end = {'train': (0, VAL_SEED_START), 'val': (VAL_SEED_START, TEST_SEED_START),
+                 'test': (TEST_SEED_START, None)}[split]
+    while end is None or seed < end:
         yield seed
         seed += 1
 
@@ -262,8 +268,8 @@ def camera_model(camera):
     gw.sub(image, 'width', str(camera.width))
     gw.sub(image, 'height', str(camera.height))
     clip = gw.sub(settings, 'clip')
-    gw.sub(clip, 'near', '0.05')
-    gw.sub(clip, 'far', '40')
+    gw.sub(clip, 'near', str(getattr(camera, 'near', 0.05)))
+    gw.sub(clip, 'far', str(getattr(camera, 'far', 40)))
     return model
 
 
@@ -312,15 +318,19 @@ class Capture:
         return self.latest
 
     def move_camera(self, shot):
-        qx, qy, qz, qw = quaternion(shot.yaw, shot.pitch)
-        request = (f'name: "{CAMERA_NAME}" position: {{x: {shot.x} y: {shot.y} z: {shot.z}}} '
+        self.move_model(CAMERA_NAME, shot.x, shot.y, shot.z, shot.yaw, shot.pitch)
+
+    def move_model(self, name, x, y, z, yaw, pitch):
+        """Move a model in the running world, turned by yaw and tilted down by pitch."""
+        qx, qy, qz, qw = quaternion(yaw, pitch)
+        request = (f'name: "{name}" position: {{x: {x} y: {y} z: {z}}} '
                    f'orientation: {{x: {qx} y: {qy} z: {qz} w: {qw}}}')
         result = subprocess.run(
             ['gz', 'service', '-s', f'/world/{WORLD_NAME}/set_pose', '--reqtype', 'gz.msgs.Pose',
              '--reptype', 'gz.msgs.Boolean', '--timeout', str(POSE_TIMEOUT_MS), '--req', request],
             env=self.env, capture_output=True, text=True)
         if 'data: true' not in result.stdout:
-            raise RuntimeError(f'Could not move the camera: {result.stdout} {result.stderr}')
+            raise RuntimeError(f'Could not move {name}: {result.stdout} {result.stderr}')
 
     def world(self, world_path):
         engine = ['--render-engine', self.render_engine] if self.render_engine else []
@@ -415,10 +425,20 @@ def value_or_range(values, parser, flag):
 
 
 def parse_arguments():
-    common = argparse.ArgumentParser(add_help=False)
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument('--output', type=Path, default=ROOT / 'dataset')
+    shared.add_argument('--used-seeds', type=Path, default=USED_SEEDS_FILE)
+    shared.add_argument('--detail', choices=gw.DETAIL_LEVELS, default=gw.Settings().detail,
+                        help='how dressed the rooms are; props only appear at full')
+    shared.add_argument('--render-engine', help='Gazebo render engine, such as ogre (default: Gazebo picks, ogre2)')
+    shared.add_argument('--plan-only', action='store_true',
+                        help='work out the shots and print a summary, without Gazebo or recording any seeds')
+
+    common = argparse.ArgumentParser(add_help=False, parents=[shared])
     common.add_argument('--count', type=int, required=True, help='images to take of each object or room type')
-    common.add_argument('--split', choices=('train', 'test'), default='train',
-                        help=f'train uses seeds below {TEST_SEED_START}, test uses the rest')
+    common.add_argument('--split', choices=SPLITS, default='train',
+                        help=f'train uses seeds below {VAL_SEED_START}, val up to {TEST_SEED_START - 1}, '
+                             'test the rest')
     common.add_argument('--scan', type=int, default=SCAN_SEEDS,
                         help='unused seeds to plan before capturing, so the most useful worlds are opened first')
     common.add_argument('--per-target', type=int, default=3,
@@ -430,15 +450,8 @@ def parse_arguments():
                              f'directly, rooms use {DEFAULT_PITCH:.0f}')
     common.add_argument('--camera-height', type=float, nargs='+', default=list(DEFAULT_HEIGHTS), metavar='METRES',
                         help='height above the floor, or two values for a random range')
-    common.add_argument('--output', type=Path, default=ROOT / 'dataset')
-    common.add_argument('--used-seeds', type=Path, default=USED_SEEDS_FILE)
     common.add_argument('--target-difficulty', choices=gw.TARGET_DIFFICULTIES, default=gw.Settings().target_difficulty,
                         help='how hidden the search targets are')
-    common.add_argument('--detail', choices=gw.DETAIL_LEVELS, default=gw.Settings().detail,
-                        help='how dressed the rooms are; props only appear at full')
-    common.add_argument('--render-engine', help='Gazebo render engine, such as ogre (default: Gazebo picks, ogre2)')
-    common.add_argument('--plan-only', action='store_true',
-                        help='work out the shots and print a summary, without Gazebo or recording any seeds')
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     modes = parser.add_subparsers(dest='mode', required=True)
@@ -446,7 +459,14 @@ def parse_arguments():
     objects.add_argument('--assets', nargs='+', metavar='MODEL', help='model names; default is all of them')
     rooms = modes.add_parser('rooms', parents=[common], help='images of rooms')
     rooms.add_argument('--types', nargs='+', metavar='TYPE', help='room types; default is all of them')
+    targets = modes.add_parser('targets', parents=[shared], help='a YOLO dataset of the search targets, '
+                               'from drone camera views', formatter_class=argparse.RawDescriptionHelpFormatter,
+                               description=tm.__doc__)
+    tm.add_arguments(targets)
     args = parser.parse_args()
+    if args.mode == 'targets':
+        tm.check_arguments(args, parser)
+        return args, parser
 
     if args.mode == 'objects':
         known = model_names()
@@ -541,6 +561,9 @@ def main():
     args, parser = parse_arguments()
     if not args.plan_only and (not shutil.which('gz') or not shutil.which('ros2')):
         parser.error('Run in Ubuntu with Gazebo installed and ROS 2 Jazzy sourced, or use --plan-only.')
+    if args.mode == 'targets':
+        tm.run(args)
+        return
 
     settings = gw.Settings(detail=args.detail, target_difficulty=args.target_difficulty)
     needed = {label: args.count for label in args.classes}

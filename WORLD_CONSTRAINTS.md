@@ -163,7 +163,12 @@ rule except where noted.
   target. Every room after that has a 10% chance (`--extra-target-chance`) of getting one too.
 - So a world has at least 3 targets, and bigger maps tend to have more. With default settings, 37% of worlds have 3,
   38% have 4, 18% have 5, and the rest 6 to 9.
-- A room only gets a second target if there are too few rooms otherwise, as in very small maps.
+- A room only gets a second target if there are too few rooms otherwise, as in very small maps, or if it holds a
+  group (below).
+- **Groups** (`--group-chance`, default 0, so off): with this chance, the first room in the visiting order of at least
+  9 m² gets 2 to 4 targets, fewer if they don't fit. They count towards the minimum, and that room gets no more.
+  Groups let a camera see several targets at once; `capture_dataset.py targets` turns them on for some worlds.
+  At 0 the generator makes no extra random draw, so worlds are the same as before.
 - If there is not enough free floor outside the start room for the minimum, the generator stops with an error. Maps
   of only one or two rooms always fail this.
 - The target is a 0.43 m figure, `models/target/meccha_chameleon.glb`. Targets in the same room stay at least 0.1 m

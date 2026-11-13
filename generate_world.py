@@ -11,7 +11,7 @@ from furniture_catalogue import (BATHTUB, BED, BOOKSHELF, CATALOGUE, COFFEE_TABL
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.14'
+GENERATOR_VERSION = '0.15'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -116,6 +116,8 @@ TARGET_DIFFICULTIES = ('easy', 'medium', 'hard')
 MEDIUM_CANDIDATES = 40  # free-floor spots compared when choosing a medium target position
 MEDIUM_FALLOFF = 0.25  # m; a spot this much further from furniture is e (2.7) times less likely
 HIDE_ATTEMPTS = 20
+GROUP_SIZE = (2, 4)  # targets in a group: several in one room, so a camera can see them together
+GROUP_MIN_AREA = 9.0  # m²; smaller rooms don't take a group
 
 
 @dataclass(frozen=True)
@@ -163,6 +165,7 @@ class Settings:
     extra_door_chance: float = 0.2
     min_targets: int = 3
     extra_target_chance: float = 0.1
+    group_chance: float = 0.0  # chance that one room holds a group of GROUP_SIZE targets
     detail: str = 'full'  # one of DETAIL_LEVELS
     target_difficulty: str = 'easy'  # one of TARGET_DIFFICULTIES
 
@@ -1038,6 +1041,8 @@ def place_targets(rooms, furniture, doors, start_room, rng, s):
     out of doorway areas. medium: the same rules, but MEDIUM_CANDIDATES spots are compared and ones close to
     furniture are much more likely. hard: inside or under a piece of furniture with a hiding spot (rooms with
     one are visited first), otherwise as medium.
+    With chance group_chance, the first room in the order that is at least GROUP_MIN_AREA also gets a group of 2 to 4
+    targets (GROUP_SIZE, fewer if they don't fit). They count towards min_targets, and that room gets no more.
     Returns a list of (room index, Placed). Raises ValueError if min_targets cannot be met.
     """
     if s.target_difficulty not in TARGET_DIFFICULTIES:
@@ -1122,6 +1127,12 @@ def place_targets(rooms, furniture, doors, start_room, rng, s):
     rng.shuffle(order)
     if s.target_difficulty == 'hard':
         order.sort(key=lambda i: not hosts(i))  # rooms with somewhere to hide come first, still in random order
+    if s.group_chance > 0 and rng.random() < s.group_chance:  # no draw at 0, so older worlds stay the same
+        big = [i for i in order if rooms[i].w * rooms[i].h >= GROUP_MIN_AREA]
+        if big:
+            for _ in range(rng.randint(*GROUP_SIZE)):
+                place(big[0])
+            order.remove(big[0])
     for i in order:
         if len(targets) < s.min_targets or rng.random() < s.extra_target_chance:
             place(i)
@@ -1359,6 +1370,8 @@ def main():
                         help='fewest search targets a world has')
     parser.add_argument('--extra-target-chance', type=float, default=defaults.extra_target_chance,
                         help='chance of each further room also holding a target, once the minimum is placed (0 to 1)')
+    parser.add_argument('--group-chance', type=float, default=defaults.group_chance,
+                        help='chance that one room holds a group of 2 to 4 targets (0 to 1)')
     parser.add_argument('--target-difficulty', choices=TARGET_DIFFICULTIES, default=defaults.target_difficulty,
                         help='easy: anywhere on the floor; medium: near furniture; hard: hidden in or under furniture')
     parser.add_argument('--detail', choices=DETAIL_LEVELS, default=defaults.detail,
