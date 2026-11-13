@@ -18,8 +18,8 @@ from mission_models import (
     GuardResponse, HealthStatus, Provenance, Stamp, TaskResult, TaskStatus, UAV,
 )
 from model_io import (
-    RecordError, condition_from_dict, condition_to_dict, dump_records, load_records, read_legacy_trace, read_race_summary, read_records,
-    records_to_dict, save_records,
+    RecordError, condition_from_dict, dump_records, load_records, read_legacy_trace,
+    read_race_summary, read_records, record_to_dict, records_to_dict, save_records,
 )
 
 # Three lines copied unchanged from the lab's recovery-demo.jsonl.
@@ -250,7 +250,7 @@ class RejectionTests(unittest.TestCase):
                     load_records(json.dumps(data))
 
     def test_string_threshold_rejected_on_load(self):
-        saved = condition_to_dict(Condition("fresh", CheckKind.POSE_FRESH, "uav-1", 2.0))
+        saved = record_to_dict(Condition("fresh", CheckKind.POSE_FRESH, "uav-1", 2.0))
         self.assertEqual(condition_from_dict(saved).threshold, 2.0)
         saved["threshold"] = "2.0"
         with self.assertRaisesRegex(ValueError, "Condition.threshold"):

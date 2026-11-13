@@ -1,9 +1,8 @@
 """Explicit JSON conversion for the shared mission records.
 
-Only the records listed here are supported. Each record has a pair of functions:
-``<record>_to_dict`` writes a plain dictionary and ``<record>_from_dict`` reads it
-back and checks that exactly the expected keys are present. Enums are written as
-their string value, ``None`` as JSON null, tuples and frozensets as lists.
+Writing uses the dataclass fields. Each reader checks its expected keys and
+constructs the corresponding record, which runs its normal input checks.
+Enums use their values, None becomes null and tuples and frozensets become lists.
 
 A saved bundle looks like ``{"format": "uav-mission-records", "version": 1,
 "uavs": [...], "tasks": [...], "assignments": [...], "observations": [...]}``.
@@ -14,6 +13,8 @@ as plain dictionaries. They never rewrite those files.
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
+from enum import Enum
 from pathlib import Path
 
 from mission_models import (
@@ -71,10 +72,6 @@ def _enum_set(enum_type, value: object, field: str) -> frozenset:
     return frozenset(_enum(enum_type, item, field) for item in _list(value, field))
 
 
-def _enum_values(items) -> list[str]:
-    return sorted(item.value for item in items)
-
-
 def _bool(value: object, field: str) -> bool:
     if type(value) is not bool:
         raise RecordError(f"{field} must be true or false")
@@ -90,22 +87,9 @@ def _reject_constant(token: str):
 
 
 # Supporting value records.
-def stamp_to_dict(stamp: Stamp) -> dict:
-    return {"seconds": stamp.seconds, "clock_id": stamp.clock_id}
-
-
 def stamp_from_dict(data: object) -> Stamp:
     data = _check_keys(data, ("seconds", "clock_id"), "Stamp")
     return Stamp(data["seconds"], data["clock_id"])
-
-
-def provenance_to_dict(provenance: Provenance) -> dict:
-    return {
-        "producer": provenance.producer,
-        "observed_at": stamp_to_dict(provenance.observed_at),
-        "revision": provenance.revision,
-        "origin": provenance.origin.value,
-    }
 
 
 def provenance_from_dict(data: object) -> Provenance:
@@ -118,23 +102,9 @@ def provenance_from_dict(data: object) -> Provenance:
     )
 
 
-def point3_to_dict(point: Point3) -> dict:
-    return {"x": point.x, "y": point.y, "z": point.z}
-
-
 def point3_from_dict(data: object) -> Point3:
     data = _check_keys(data, ("x", "y", "z"), "Point3")
     return Point3(data["x"], data["y"], data["z"])
-
-
-def pose_to_dict(pose: PoseEstimate) -> dict:
-    return {
-        "position": point3_to_dict(pose.position),
-        "quaternion_xyzw": list(pose.quaternion_xyzw),
-        "frame_id": pose.frame_id,
-        "provenance": provenance_to_dict(pose.provenance),
-        "covariance": _optional(list, pose.covariance),
-    }
 
 
 def pose_from_dict(data: object) -> PoseEstimate:
@@ -152,15 +122,6 @@ def pose_from_dict(data: object) -> PoseEstimate:
     )
 
 
-def label_to_dict(label: LabelHypothesis) -> dict:
-    return {
-        "label": label.label,
-        "score": label.score,
-        "model_id": label.model_id,
-        "calibrated_probability": label.calibrated_probability,
-    }
-
-
 def label_from_dict(data: object) -> LabelHypothesis:
     keys = ("label", "score", "model_id", "calibrated_probability")
     data = _check_keys(data, keys, "LabelHypothesis")
@@ -168,15 +129,6 @@ def label_from_dict(data: object) -> LabelHypothesis:
         data["label"], data["score"], data["model_id"],
         _bool(data["calibrated_probability"], "LabelHypothesis.calibrated_probability"),
     )
-
-
-def goal_to_dict(goal: Goal) -> dict:
-    return {
-        "region_id": goal.region_id,
-        "target_id": goal.target_id,
-        "waypoint": _optional(pose_to_dict, goal.waypoint),
-        "viewpoint_ids": list(goal.viewpoint_ids),
-    }
 
 
 def goal_from_dict(data: object) -> Goal:
@@ -187,17 +139,6 @@ def goal_from_dict(data: object) -> Goal:
         _optional(pose_from_dict, data["waypoint"]),
         _strings(data["viewpoint_ids"], "Goal.viewpoint_ids"),
     )
-
-
-def condition_to_dict(condition: Condition) -> dict:
-    return {
-        "id": condition.id,
-        "kind": condition.kind.value,
-        "subject_id": condition.subject_id,
-        "threshold": condition.threshold,
-        "capability": _optional(lambda capability: capability.value, condition.capability),
-        "required_ids": list(condition.required_ids),
-    }
 
 
 def condition_from_dict(data: object) -> Condition:
@@ -216,14 +157,6 @@ def condition_from_dict(data: object) -> Condition:
     )
 
 
-def guard_to_dict(guard: Guard) -> dict:
-    return {
-        "condition": condition_to_dict(guard.condition),
-        "on_unsatisfied": guard.on_unsatisfied.value,
-        "on_unknown": guard.on_unknown.value,
-    }
-
-
 def guard_from_dict(data: object) -> Guard:
     data = _check_keys(data, ("condition", "on_unsatisfied", "on_unknown"), "Guard")
     return Guard(
@@ -231,16 +164,6 @@ def guard_from_dict(data: object) -> Guard:
         _enum(GuardResponse, data["on_unsatisfied"], "Guard.on_unsatisfied"),
         _enum(GuardResponse, data["on_unknown"], "Guard.on_unknown"),
     )
-
-
-def task_result_to_dict(result: TaskResult) -> dict:
-    return {
-        "summary": result.summary,
-        "provenance": provenance_to_dict(result.provenance),
-        "evidence_ids": list(result.evidence_ids),
-        "completed_viewpoint_ids": list(result.completed_viewpoint_ids),
-        "unresolved_region_ids": list(result.unresolved_region_ids),
-    }
 
 
 def task_result_from_dict(data: object) -> TaskResult:
@@ -260,21 +183,6 @@ def task_result_from_dict(data: object) -> TaskResult:
 UAV_KEYS = ("id", "capabilities", "health", "execution_state", "last_status",
             "last_heartbeat_received", "pose_estimate", "active_assignment_id",
             "applied_policy_version", "battery_fraction")
-
-
-def uav_to_dict(uav: UAV) -> dict:
-    return {
-        "id": uav.id,
-        "capabilities": _enum_values(uav.capabilities),
-        "health": uav.health.value,
-        "execution_state": uav.execution_state.value,
-        "last_status": provenance_to_dict(uav.last_status),
-        "last_heartbeat_received": _optional(stamp_to_dict, uav.last_heartbeat_received),
-        "pose_estimate": _optional(pose_to_dict, uav.pose_estimate),
-        "active_assignment_id": uav.active_assignment_id,
-        "applied_policy_version": uav.applied_policy_version,
-        "battery_fraction": uav.battery_fraction,
-    }
 
 
 def uav_from_dict(data: object) -> UAV:
@@ -297,27 +205,6 @@ TASK_KEYS = ("id", "kind", "goal", "priority", "required_capabilities", "precond
              "ongoing_guards", "completion_criteria", "created", "status",
              "dependency_task_ids", "failure_conditions", "progress_timeout_s",
              "max_attempts", "progress_fraction", "result")
-
-
-def task_to_dict(task: Task) -> dict:
-    return {
-        "id": task.id,
-        "kind": task.kind.value,
-        "goal": goal_to_dict(task.goal),
-        "priority": task.priority,
-        "required_capabilities": _enum_values(task.required_capabilities),
-        "preconditions": [condition_to_dict(item) for item in task.preconditions],
-        "ongoing_guards": [guard_to_dict(item) for item in task.ongoing_guards],
-        "completion_criteria": [condition_to_dict(item) for item in task.completion_criteria],
-        "created": provenance_to_dict(task.created),
-        "status": task.status.value,
-        "dependency_task_ids": list(task.dependency_task_ids),
-        "failure_conditions": [condition_to_dict(item) for item in task.failure_conditions],
-        "progress_timeout_s": task.progress_timeout_s,
-        "max_attempts": task.max_attempts,
-        "progress_fraction": task.progress_fraction,
-        "result": _optional(task_result_to_dict, task.result),
-    }
 
 
 def _conditions(value: object, field: str) -> tuple[Condition, ...]:
@@ -355,25 +242,6 @@ ASSIGNMENT_KEYS = ("id", "task_id", "uav_id", "role_profile_id", "behaviour_prof
                    "applied_policy_version", "failure_reason")
 
 
-def assignment_to_dict(assignment: Assignment) -> dict:
-    return {
-        "id": assignment.id,
-        "task_id": assignment.task_id,
-        "uav_id": assignment.uav_id,
-        "role_profile_id": assignment.role_profile_id,
-        "behaviour_profile_id": assignment.behaviour_profile_id,
-        "attempt": assignment.attempt,
-        "version": assignment.version,
-        "issued_at": stamp_to_dict(assignment.issued_at),
-        "status": assignment.status.value,
-        "accepted_at": _optional(stamp_to_dict, assignment.accepted_at),
-        "last_progress_received": _optional(stamp_to_dict, assignment.last_progress_received),
-        "requested_policy_version": assignment.requested_policy_version,
-        "applied_policy_version": assignment.applied_policy_version,
-        "failure_reason": assignment.failure_reason,
-    }
-
-
 def assignment_from_dict(data: object) -> Assignment:
     data = _check_keys(data, ASSIGNMENT_KEYS, "Assignment")
     return Assignment(
@@ -398,20 +266,6 @@ OBSERVATION_KEYS = ("id", "kind", "source_uav_id", "provenance", "sensor_frame_i
                     "payload_schema", "payload_ref", "label_hypotheses", "world_pose")
 
 
-def observation_to_dict(observation: Observation) -> dict:
-    return {
-        "id": observation.id,
-        "kind": observation.kind,
-        "source_uav_id": observation.source_uav_id,
-        "provenance": provenance_to_dict(observation.provenance),
-        "sensor_frame_id": observation.sensor_frame_id,
-        "payload_schema": observation.payload_schema,
-        "payload_ref": observation.payload_ref,
-        "label_hypotheses": [label_to_dict(item) for item in observation.label_hypotheses],
-        "world_pose": _optional(pose_to_dict, observation.world_pose),
-    }
-
-
 def observation_from_dict(data: object) -> Observation:
     data = _check_keys(data, OBSERVATION_KEYS, "Observation")
     labels = tuple(label_from_dict(item)
@@ -430,10 +284,27 @@ def observation_from_dict(data: object) -> Observation:
 
 
 # Versioned bundle of records.
-WRITERS = {"uavs": uav_to_dict, "tasks": task_to_dict,
-           "assignments": assignment_to_dict, "observations": observation_to_dict}
+RECORD_TYPES = {"uavs": UAV, "tasks": Task, "assignments": Assignment,
+                "observations": Observation}
 READERS = {"uavs": uav_from_dict, "tasks": task_from_dict,
            "assignments": assignment_from_dict, "observations": observation_from_dict}
+
+
+def _json_values(value):
+    """Convert values from asdict to ordinary JSON values."""
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, dict):
+        return {key: _json_values(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_json_values(item) for item in value]
+    if isinstance(value, frozenset):
+        return sorted(_json_values(item) for item in value)
+    return value
+
+
+def record_to_dict(record) -> dict:
+    return _json_values(asdict(record))
 
 
 def records_to_dict(records: dict) -> dict:
@@ -441,7 +312,11 @@ def records_to_dict(records: dict) -> dict:
     _check_keys(records, RECORD_LISTS, "records")
     data = {"format": SUPPORTED_FORMAT, "version": SUPPORTED_VERSION}
     for name in RECORD_LISTS:
-        data[name] = [WRITERS[name](record) for record in records[name]]
+        data[name] = []
+        for record in records[name]:
+            if type(record) is not RECORD_TYPES[name]:
+                raise RecordError(f"{name} needs {RECORD_TYPES[name].__name__} records")
+            data[name].append(record_to_dict(record))
     return data
 
 
