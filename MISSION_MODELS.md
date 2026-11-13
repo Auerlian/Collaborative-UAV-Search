@@ -42,5 +42,5 @@ Operational poses, task waypoints and map origins reject data labelled `evaluati
 `model_io.py` writes version 1 bundles containing UAVs, tasks, assignments and observations. The explicit readers rebuild those records and run their input checks. Enum values and missing fields such as a `None` pose survive a round trip. The file also has read-only helpers for the lab’s saved traces and races.
 
 ```sh
-python3 -m unittest test_mission_models test_model_io
+python3 -m unittest test_mission_records
 ```
