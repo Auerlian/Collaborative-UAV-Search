@@ -1,7 +1,7 @@
 """Review draft: ROS-independent domain records, not an operational UAV controller.
 
 Python 3.9+ (uses postponed annotations). Units: metres, seconds, radians. Records use immutable tuples;
-updates create replacements. See README.md for authority and execution semantics.
+updates create replacements. See MISSION_MODELS.md for field and state meanings.
 """
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 
 Only trusted in-process mocks are supported. Geometry, producer algorithms,
 authentication, persistent recovery and runtime safety belong to future adapters.
-See REVIEW.md for the larger proposed contract and explicit implementation limits.
+See MISSION_MODELS.md for record meanings and how Phase relates to Assignment status.
 """
 from __future__ import annotations
 
@@ -11,7 +11,10 @@ from enum import Enum
 from math import isfinite
 from typing import Union
 
-from mission_models import AltitudeBand, Capability, EvidenceOrigin, GuardResponse, RoleKind, Stamp, TaskKind
+from mission_models import (
+    AltitudeBand, AssignmentStatus, Capability, EvidenceOrigin, GuardResponse, RoleKind, Stamp,
+    TaskKind,
+)
 from mission_models import TruthValue as Truth
 
 
@@ -380,6 +383,19 @@ class Phase(str, Enum):
     REJECTED = "rejected"
     RECONCILE = "reconcile"
 
+
+# One attempt's kernel phase shown as the domain Assignment status. See MISSION_MODELS.md.
+ASSIGNMENT_STATUS_FOR_PHASE = {
+    Phase.PROPOSED: AssignmentStatus.PROPOSED,
+    Phase.ACCEPTED: AssignmentStatus.ACCEPTED,
+    Phase.APPLIED: AssignmentStatus.RUNNING,
+    Phase.CANCEL_REQUESTED: AssignmentStatus.CANCEL_REQUESTED,
+    Phase.CANCELLED: AssignmentStatus.CANCELLED,
+    Phase.SUCCEEDED: AssignmentStatus.SUCCEEDED,
+    Phase.FAILED: AssignmentStatus.FAILED,
+    Phase.REJECTED: AssignmentStatus.REJECTED,
+    Phase.RECONCILE: AssignmentStatus.RECONCILIATION_REQUIRED,
+}
 
 TERMINAL = frozenset({Phase.CANCELLED, Phase.SUCCEEDED, Phase.FAILED, Phase.REJECTED})
 
