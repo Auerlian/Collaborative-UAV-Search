@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 import random
 import tempfile
+import time
 from types import SimpleNamespace
 
 import generate_world as gw
@@ -43,6 +44,26 @@ NOISE_PIXELS = 3  # fewer changed pixels than this count as none
 MIN_PIXELS = 12  # a labelled target shows at least this many pixels
 HIDE_Z = -20.0  # m; a target is moved this far below the floor to render a view without it
 MAX_IDLE_WORLDS = 200  # give up if this many worlds in a row offer nothing still needed
+SHORT_REPORT_EVERY = 10  # worlds between lists of the bins still short
+
+
+def log(message=''):
+    """Print a line with the time, straight away (the control panel shows output as it comes)."""
+    print(f'[{time.strftime("%H:%M:%S")}] {message}' if message else '', flush=True)
+
+
+def duration(seconds):
+    seconds = int(seconds)
+    if seconds < 60:
+        return f'{seconds}s'
+    if seconds < 3600:
+        return f'{seconds // 60}m{seconds % 60:02d}s'
+    return f'{seconds // 3600}h{seconds % 3600 // 60:02d}m'
+
+
+def short_tags(tags):
+    """Tags without their category names, for log lines: 'front, far, wall'."""
+    return ', '.join(t.split(':', 1)[1] for t in tags) or 'no tags'
 
 
 def add_arguments(parser):
@@ -136,15 +157,22 @@ def plan_world(seed, args):
     """(Scene, candidate views) for a seed, or None if it can't make a valid world."""
     difficulty = random.Random(f'{seed}:difficulty').choices(gw.TARGET_DIFFICULTIES, args.difficulty_mix)[0]
     settings = gw.Settings(detail=args.detail, target_difficulty=difficulty, group_chance=args.group_chance)
+    start = time.monotonic()
     try:
         world = gw.generate(seed, settings)
         gw.validate(*(world[i] for i in (0, 1, 3)))
-    except ValueError:
+    except ValueError as e:
+        log(f'  Planned seed {seed}: no valid world ({e}), skipped.')
         return None
     rooms_used = [room for room, _ in world[5]]
     scene = tv.Scene.build(seed, world, difficulty, any(rooms_used.count(r) > 1 for r in rooms_used))
     scene.world, scene.settings = world, settings
-    return scene, tv.candidate_views(scene, args.camera, args.settings)
+    views = tv.candidate_views(scene, args.camera, args.settings)
+    positives = sum(v.kind == 'positive' for v in views)
+    log(f'  Planned seed {seed} ({difficulty}{", grouped" if scene.grouped else ""}): {len(scene.rooms)} rooms, '
+        f'{len(scene.targets)} targets, {len(views)} possible views ({positives} with a target) '
+        f'in {time.monotonic() - start:.1f}s')
+    return scene, views
 
 
 def changed_box(full, without, step, outline, cam):
@@ -238,12 +266,20 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
         tree.getroot().find('world').append(cd.camera_model(cam))
         tree.write(world_path, encoding='unicode')
         capture.drain()
+        first = not getattr(capture, 'has_loaded', False)
+        log(f'  Starting Gazebo for seed {scene.seed}'
+            + (' (the first world may download furniture from Fuel, which can take a few minutes)...' if first else '...'))
+        start = time.monotonic()
         gazebo = capture.world(world_path)
         try:
             capture.next_frame(timeout=cd.LOAD_TIMEOUT)
+            capture.has_loaded = True
+            log(f'  Gazebo is rendering after {time.monotonic() - start:.1f}s. Taking {len(views)} views.')
             with open(args.used_seeds, 'a', encoding='utf-8') as f:
                 f.write(f'{scene.seed}\n')  # before any image is saved, so a seed is never reused even after a crash
             for n, view in enumerate(views):
+                view_start = time.monotonic()
+                where = f'  [{n + 1}/{len(views)}]'
                 capture.move_camera(SimpleNamespace(x=view.camera[0], y=view.camera[1], z=view.camera[2],
                                                     yaw=view.yaw, pitch=view.pitch))
                 image = capture.next_frame(skip=cd.SETTLE_FRAMES)
@@ -251,6 +287,7 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
                     raise RuntimeError(f'Expected rgb8 images but got {image.encoding}')
                 full = bytes(image.data)
                 unclear = False
+                notes = []
                 for t in view.targets:
                     if t.outline is None:
                         continue
@@ -261,10 +298,17 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
                     t.box, t.pixels = changed_box(full, without, image.step, t.outline, cam)
                     t.labelled = (t.box is not None and t.pixels >= MIN_PIXELS
                                   and max(t.box[2] - t.box[0], t.box[3] - t.box[1]) >= args.min_box)
-                    if t.pixels >= NOISE_PIXELS and not t.labelled:
+                    if t.labelled:
+                        notes.append(f'target_{t.index} {t.pixels} px, box {t.box[2] - t.box[0]}x{t.box[3] - t.box[1]}')
+                    elif t.pixels >= NOISE_PIXELS:
                         unclear = True
+                        notes.append(f'target_{t.index} only {t.pixels} px'
+                                     + (f', box {t.box[2] - t.box[0]}x{t.box[3] - t.box[1]}' if t.box else ''))
+                    else:
+                        notes.append(f'target_{t.index} hidden')
                 if unclear:
                     dropped += 1
+                    log(f'{where} dropped, too little of a target to label clearly: {"; ".join(notes)}')
                     continue
                 finish_view(scene, view, args)
                 name = f'seed{scene.seed:06d}_{n:02d}'
@@ -279,17 +323,26 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
                     f.write(json.dumps(record) + '\n')
                 quotas.add(view.kind, view.tags)
                 saved += 1
+                what = '; '.join(notes) if view.kind == 'positive' else ('a lookalike, no target' if view.lookalike
+                                                                         else 'no target')
+                log(f'{where} saved {name}.png ({what}) [{short_tags(view.tags)}] '
+                    f'in {time.monotonic() - view_start:.1f}s')
         finally:
+            log('  Stopping Gazebo...')
             cd.stop(gazebo)
     if dropped:
-        print(f'  {dropped} image(s) dropped: a target showed too little to label clearly.', flush=True)
+        log(f'  {dropped} of {len(views)} views dropped: a target showed too little to label clearly.')
     return saved
 
 
 def run_split(cd, capture, args, split, quotas, used, output):
     seeds = (seed for seed in cd.seeds_for_split(split) if seed not in used)
     pool, idle, worlds = {}, 0, 0
+    start, at_start = time.monotonic(), quotas.positives + quotas.negatives
+    wanted = quotas.positive_total + quotas.negative_total
     while not quotas.done:
+        if not pool:
+            log(f'Planning {args.pool} worlds to choose from...')
         while len(pool) < args.pool:
             seed = next(seeds, None)
             if seed is None:
@@ -305,21 +358,34 @@ def run_split(cd, capture, args, split, quotas, used, output):
         chosen = options[seed][0]
         if not chosen:
             idle += 1
+            log(f'  Seed {seed}: no view it offers is still needed, skipped ({idle} in a row).')
             if idle > MAX_IDLE_WORLDS:
                 raise RuntimeError(f'{idle} worlds in a row had no view still needed. Check the camera settings.')
             continue
         idle = 0
         used.add(seed)
         worlds += 1
+        with_targets = sum(v.kind == 'positive' for v in chosen)
+        log(f'World {worlds}: seed {seed} ({scene.difficulty}{", grouped" if scene.grouped else ""}), the most useful '
+            f'of {len(options)}. {len(chosen)} views: {with_targets} with targets, {len(chosen) - with_targets} without.')
         if args.plan_only:
             for view in chosen:
                 quotas.add(view.kind, view.tags)
             saved = len(chosen)
         else:
             saved = capture_world(cd, capture, scene, chosen, args, split, output, quotas)
-        print(f'{split} seed {seed} ({scene.difficulty}{", grouped" if scene.grouped else ""}): {saved} images. '
-              f'{quotas.positives}/{quotas.positive_total} with targets, '
-              f'{quotas.negatives}/{quotas.negative_total} without.', flush=True)
+        have = quotas.positives + quotas.negatives
+        elapsed = time.monotonic() - start
+        rate = (have - at_start) / elapsed if elapsed > 0 else 0
+        left = f', about {duration((wanted - have) / rate)} left' if rate > 0 and have < wanted else ''
+        log(f'{split}: {have}/{wanted} images ({quotas.positives}/{quotas.positive_total} with targets, '
+            f'{quotas.negatives}/{quotas.negative_total} without) after {worlds} world{"s" if worlds > 1 else ""} and '
+            f'{duration(elapsed)}{left}. {"Would take" if args.plan_only else "Saved"} {saved} from seed {seed}.')
+        if worlds % SHORT_REPORT_EVERY == 0:
+            short = [(f'{c}:{b}', have_, need) for c, b, have_, need in quotas.report() if have_ < need]
+            short.sort(key=lambda r: r[1] / r[2])
+            if short:
+                log('  Furthest behind: ' + ', '.join(f'{tag} {h}/{n}' for tag, h, n in short[:6]))
     return worlds
 
 
@@ -359,6 +425,15 @@ def run(args):
         env = os.environ.copy()
         env['GZ_PARTITION'] = f'capture_dataset_{os.getpid()}'
         capture = cd.Capture(env, args.render_engine)
+    cam = args.camera
+    log(f'Target dataset: {args.total} images in all, {"planning only" if args.plan_only else f"saving to {output}"}'
+        f'{f", render engine {args.render_engine}" if args.render_engine else ""}.')
+    log(f'  Camera: {cam.width}x{cam.height}, {math.degrees(cam.fov):.1f} deg wide, clip {cam.near}-{cam.far} m, '
+        f'mount {tuple(round(v, 3) for v in cam.mount)}. Gimbal {math.degrees(cam.pitch[0]):.0f}-'
+        f'{math.degrees(cam.pitch[1]):.0f} deg down, drone at {cam.altitude[0]}-{cam.altitude[1]} m.')
+    log(f'  Worlds: easy/medium/hard {"/".join(f"{v:g}" for v in args.difficulty_mix)}, group chance '
+        f'{args.group_chance:g}, detail {args.detail}, up to {args.per_world} images each, {args.pool} planned ahead. '
+        f'{len(used)} seeds already used.')
     all_quotas, worlds = {}, {}
     try:
         for split, share in zip(SPLITS, args.split_ratio):
@@ -373,8 +448,12 @@ def run(args):
             if split not in args.splits or share == 0:
                 continue
             if quotas.done:
-                print(f'{split}: already complete.')
+                log(f'{split}: already complete.')
                 continue
+            have = quotas.positives + quotas.negatives
+            log()
+            log(f'{split}: {quotas.positive_total + quotas.negative_total} images wanted ({quotas.positive_total} '
+                f'with targets, {quotas.negative_total} without)' + (f', {have} already saved.' if have else '.'))
             worlds[split] = run_split(cd, capture, args, split, quotas, used, output)
             if not args.plan_only:
                 write_summary(output, args, all_quotas, worlds)
