@@ -120,7 +120,27 @@ dataset/
 
 The folder name is the label. `metadata.jsonl` has one line per image, with its path, label, seed, generator version,
 room, subject (the room or model's name in the world), camera pose, and `search_targets_in_room`: how many search
-targets are in the same room. `dataset/` is ignored by git.
+targets are in the same room.
+
+`subject_box` gives where the subject is, in world coordinates (metres and radians, like `camera`):
+
+| Field | Meaning |
+| --- | --- |
+| `x`, `y`, `z` | Centre of the subject's bounding box. `z` is half its height, since everything stands on the floor |
+| `yaw` | How far the box is turned about the vertical axis |
+| `size_x`, `size_y`, `size_z` | Size of the box along its own axes, before turning |
+
+For an object, the box is the model's measured bounding box. For a room, it is the room's floor area and the wall
+height, with `yaw` 0.
+
+Example line (wrapped here):
+
+```json
+{"image": "objects/Bed/seed000005_room7_001.png", "label": "Bed", "seed": 5, "generator_version": "0.11",
+ "room": 7, "room_type": "bedroom", "search_targets_in_room": 0, "subject": "room_7_bed_0",
+ "subject_box": {"x": -3.695, "y": 5.684, "z": 0.385, "yaw": 1.5708, "size_x": 2.26, "size_y": 2.47, "size_z": 0.77},
+ "camera": {"x": -1.399, "y": 3.994, "z": 0.839, "yaw": 2.507, "pitch": 0.1579, "fov": 1.2, "width": 320, "height": 240}}
+``` `dataset/` is ignored by git.
 
 ## Limitations
 
@@ -128,7 +148,7 @@ targets are in the same room. `dataset/` is ignored by git.
 - An object image can show other furniture, and only the object's centre is guaranteed to be in frame.
 - Room and furniture images can also show a search target. Use `search_targets_in_room` to find or drop them; it
   counts targets in the room, not whether one is actually in view.
-- Worlds have no ceiling, so shots looking upwards show sky.
+- Worlds from generator version 0.12 have a ceiling. Earlier images show sky where the ceiling would be.
 - Capture always uses the default world settings. Seeds that can't produce a valid world are skipped.
 - Gazebo restarts for each world, and rendering is slow without a GPU.
 
