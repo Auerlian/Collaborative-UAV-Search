@@ -157,6 +157,15 @@ def _require_positive_int(value: object, name: str) -> None:
         raise ValueError(f"{name} must be an integer of at least 1")
 
 
+def _require_pose_origin_matches(pose: PoseEstimate | None, owner: Provenance, name: str) -> None:
+    """An operational record cannot carry an evaluation-only (labelled) pose."""
+    if pose is None:
+        return
+    if (owner.origin == EvidenceOrigin.OPERATIONAL
+            and pose.provenance.origin != EvidenceOrigin.OPERATIONAL):
+        raise ValueError(f"{name} is evaluation-only and cannot be used as operational evidence")
+
+
 # Supporting value records. Their producers own their interpretation.
 @dataclass(frozen=True)
 class Stamp:
@@ -164,7 +173,8 @@ class Stamp:
     clock_id: str  # e.g. simulation:run-7 or coordinator-monotonic:boot-2
 
     def __post_init__(self) -> None:
-        if not self.clock_id or not isfinite(self.seconds) or self.seconds < 0:
+        _require_finite(self.seconds, "Stamp.seconds")
+        if not self.clock_id or not isinstance(self.clock_id, str) or self.seconds < 0:
             raise ValueError("A stamp needs a clock/epoch and finite nonnegative time")
 
 
@@ -310,6 +320,7 @@ class UAV:
         if not isinstance(self.last_status, Provenance):
             raise ValueError("UAV.last_status must be a Provenance")
         _require_fraction_or_none(self.battery_fraction, "UAV.battery_fraction")
+        _require_pose_origin_matches(self.pose_estimate, self.last_status, "UAV.pose_estimate")
 
 
 # 2. RoleProfile: James; agree behaviour boundaries with the relevant owners.
@@ -582,6 +593,7 @@ class Observation:
         _require_text(self.sensor_frame_id, "Observation.sensor_frame_id")
         _require_text(self.payload_schema, "Observation.payload_schema")
         _require_text(self.payload_ref, "Observation.payload_ref")
+        _require_pose_origin_matches(self.world_pose, self.provenance, "Observation.world_pose")
 
 
 # 13. TrackedObject: Ruixin tracking; world positioning agreed with Ahmad.
@@ -663,7 +675,15 @@ class WorldState:
         records_with_provenance = list(self.observations) + list(self.objects) + list(self.risks)
         if self.map_snapshot:
             records_with_provenance.append(self.map_snapshot)
-        if any(record.provenance.origin != EvidenceOrigin.OPERATIONAL
-               for record in records_with_provenance):
+        sources = [record.provenance for record in records_with_provenance]
+        # Nested poses carry their own origin, so check them too.
+        for uav in self.uavs:
+            sources.append(uav.last_status)
+            if uav.pose_estimate is not None:
+                sources.append(uav.pose_estimate.provenance)
+        for record in list(self.observations) + list(self.objects):
+            if record.world_pose is not None:
+                sources.append(record.world_pose.provenance)
+        if any(source.origin != EvidenceOrigin.OPERATIONAL for source in sources):
             raise ValueError("Evaluation-only evidence cannot populate operational state")
 

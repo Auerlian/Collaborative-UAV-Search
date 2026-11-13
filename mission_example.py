@@ -4,15 +4,20 @@ No ROS, Gazebo, flight or perception runs here. Every value below is a
 hand-written fixture that shows what each record field means.
 
 Run from the repository root:
-    python3 mission_example.py
+    python3 mission_example.py [--output mission-records.json]
 """
 from __future__ import annotations
 
+import argparse
+import tempfile
+from pathlib import Path
+
 from mission_models import (
-    Assignment, AssignmentStatus, Capability, CheckKind, Condition, ExecutionState, Goal,
-    HealthStatus, LabelHypothesis, Observation, Point3, PoseEstimate, Provenance, Stamp, Task,
-    TaskKind, TaskStatus, UAV,
+    Assignment, AssignmentStatus, Capability, CheckKind, Condition, EvidenceOrigin,
+    ExecutionState, Goal, HealthStatus, LabelHypothesis, Observation, Point3, PoseEstimate,
+    Provenance, Stamp, Task, TaskKind, TaskStatus, UAV,
 )
+from model_io import read_records, save_records
 
 # Simulation time of one mock run. Stamps on another clock are not comparable.
 MOCK_CLOCK = "simulation:mock-run-1"
@@ -93,12 +98,39 @@ def build_operational_observation() -> Observation:
     )
 
 
+def build_evaluation_observation() -> Observation:
+    """An offline dataset label. It is marked evaluation-only and must stay that way.
+
+    The position comes from the first line of dataset/train/metadata.jsonl
+    (the labelled subject box), in the Gazebo world frame.
+    """
+    dataset_source = Provenance("dataset-capture", Stamp(0.0, "dataset:train-seed-9"), 1,
+                                EvidenceOrigin.EVALUATION_ONLY)
+    labelled_pose = PoseEstimate(
+        position=Point3(-9.41, -4.949, 0.47),
+        quaternion_xyzw=(0.0, 0.0, 0.0, 1.0),
+        frame_id="world",
+        provenance=dataset_source,
+    )
+    return Observation(
+        id="eval-obs-1",
+        kind="dataset_label",
+        source_uav_id="dataset-camera",
+        provenance=dataset_source,
+        sensor_frame_id="dataset_camera",
+        payload_schema="capture-dataset-metadata",
+        payload_ref="dataset/train/metadata.jsonl#line-1",
+        label_hypotheses=(LabelHypothesis("Sofa", 1.0, "dataset-label"),),
+        world_pose=labelled_pose,
+    )
+
+
 def build_example_records() -> dict:
     return {
         "uavs": (build_uav(),),
         "tasks": (build_task(),),
         "assignments": (build_assignment(),),
-        "observations": (build_operational_observation(),),
+        "observations": (build_operational_observation(), build_evaluation_observation()),
     }
 
 
@@ -114,14 +146,38 @@ def describe(records: dict) -> list[str]:
                      f"{assignment.task_id} on {assignment.uav_id}): "
                      f"status={assignment.status.value}")
     for observation in records["observations"]:
+        if observation.world_pose is None:
+            where = "world pose unknown"
+        else:
+            where = f"labelled pose in {observation.world_pose.frame_id}"
         lines.append(f"Observation {observation.id}: origin={observation.provenance.origin.value}, "
-                     f"world_pose={observation.world_pose}")
+                     f"{where}")
     return lines
 
 
-def main() -> None:
+def save_and_read_back(records: dict, path: Path) -> dict:
+    save_records(path, records)
+    loaded = read_records(path)
+    if loaded != records:
+        raise AssertionError("Records changed during the save/read round trip")
+    return loaded
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Save and read back mock shared records.")
+    parser.add_argument("--output", type=Path,
+                        help="where to write the JSON (default: a temporary file)")
+    args = parser.parse_args(argv)
     print("Shared record example (mock data, no ROS or flight).")
-    for line in describe(build_example_records()):
+    records = build_example_records()
+    if args.output is not None:
+        loaded = save_and_read_back(records, args.output)
+        print(f"Saved and read back {args.output}")
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            loaded = save_and_read_back(records, Path(folder) / "mission-records.json")
+        print("Saved and read back a temporary file (use --output PATH to keep it)")
+    for line in describe(loaded):
         print(line)
 
 

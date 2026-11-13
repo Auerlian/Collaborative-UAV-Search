@@ -98,9 +98,36 @@ run or clock is never treated as fresh. `Provenance.observed_at` is when the pro
 measured the value. `UAV.last_heartbeat_received` and kernel `StoredFact.received_at` are
 receipt times on the coordinator's own clock.
 
+## Live evidence and evaluation-only data
+
+`Provenance.origin` is `operational` for evidence mission control may act on, and
+`evaluation_only` for offline labels such as `dataset/train/metadata.jsonl` or the
+`/evaluation/.../ground_truth` topic. An operational `UAV` or `Observation` cannot hold a
+pose whose provenance is `evaluation_only`, so copying a labelled pose into it raises
+`ValueError`. `WorldState` rejects any evaluation-only observation, object, risk, map or
+nested pose.
+
+## Saving and loading (JSON)
+
+`model_io.py` converts `UAV`, `Task`, `Assignment` and `Observation` records (and the small
+records inside them) to and from plain dictionaries, one pair of functions per record.
+`save_records(path, records)` and `read_records(path)` write and read a bundle with
+`"format": "uav-mission-records"` and `"version": 1`.
+
+- Enums are saved as their string value and read back as enum members.
+- `None` is saved as `null` and read back as `None`.
+- Tuples and frozensets are saved as lists (frozensets sorted).
+- A missing or extra field, an unknown enum value, a different format or a version other
+  than 1 raises `RecordError` (a `ValueError`) naming the record and field.
+- NaN and infinity are refused when writing and when reading.
+
+`read_legacy_trace(path)` reads the lab's old `.jsonl` mission traces and
+`read_race_summary(path)` reads `uav-clearance-race-v1` files. Both return plain
+dictionaries and never rewrite the file.
+
 ## Run the example
 
 ```bash
 python3 mission_example.py
-python3 -m unittest test_coordination_kernel test_mission_models
+python3 -m unittest test_coordination_kernel test_mission_models test_model_io
 ```

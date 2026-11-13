@@ -7,8 +7,8 @@ from dataclasses import replace
 from coordination_kernel import ASSIGNMENT_STATUS_FOR_PHASE, Phase, age
 from mission_example import build_example_records
 from mission_models import (
-    AssignmentStatus, LabelHypothesis, Mission, MissionStatus, Point3, PoseEstimate, Provenance,
-    Stamp, TaskStatus,
+    AssignmentStatus, EvidenceOrigin, LabelHypothesis, Mission, MissionStatus, Point3,
+    PoseEstimate, Provenance, Stamp, TaskStatus, WorldState,
 )
 
 
@@ -108,6 +108,31 @@ class InputValidationTests(unittest.TestCase):
         observation = build_example_records()["observations"][0]
         now_other_run = Stamp(13.0, "simulation:mock-run-2")
         self.assertIsNone(age(now_other_run, observation.provenance.observed_at))
+
+    def test_labelled_pose_cannot_become_operational(self):
+        records = build_example_records()
+        uav = records["uavs"][0]
+        live, labelled = records["observations"]
+        self.assertEqual(labelled.provenance.origin, EvidenceOrigin.EVALUATION_ONLY)
+        with self.assertRaises(ValueError):
+            replace(uav, pose_estimate=labelled.world_pose)
+        with self.assertRaises(ValueError):
+            replace(live, world_pose=labelled.world_pose)
+
+    def test_world_state_rejects_nested_evaluation_pose(self):
+        records = build_example_records()
+        start = Stamp(0.0, "simulation:mock-run-1")
+        mission = Mission("mission-1", "Find the target", MissionStatus.RUNNING, start, ())
+        live, labelled = records["observations"]
+        state = WorldState(1, start, mission, uavs=records["uavs"], observations=(live,))
+        self.assertEqual(state.observations, (live,))
+        with self.assertRaises(ValueError):
+            WorldState(1, start, mission, observations=(labelled,))
+        # Bypass the UAV check to prove WorldState checks nested poses itself.
+        sneaky = replace(records["uavs"][0], pose_estimate=None)
+        object.__setattr__(sneaky, "pose_estimate", labelled.world_pose)
+        with self.assertRaises(ValueError):
+            WorldState(1, start, mission, uavs=(sneaky,))
 
     def test_mission_status_must_be_enum(self):
         start = Stamp(0.0, "simulation:mock-run-1")
