@@ -1,13 +1,22 @@
 """Checks for explicit record conversion and the legacy lab file readers."""
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 
+import mission_example
 from mission_example import build_example_records
-from mission_models import EvidenceOrigin, TaskStatus
+from mission_models import (
+    AssignmentStatus, Capability, CheckKind, Condition, EvidenceOrigin, ExecutionState, Guard,
+    GuardResponse, HealthStatus, Provenance, Stamp, TaskResult, TaskStatus, UAV,
+)
 from model_io import (
     RecordError, dump_records, load_records, read_legacy_trace, read_race_summary, read_records,
     records_to_dict, save_records,
@@ -63,6 +72,111 @@ class RoundTripTests(unittest.TestCase):
         self.assertIsNone(loaded["uavs"][0].battery_fraction)
         self.assertIsNone(loaded["uavs"][0].pose_estimate.covariance)
         self.assertIsNone(loaded["observations"][0].world_pose)
+
+
+def every_state_records() -> dict:
+    """Mock records using every task/attempt state, unknown health and optional fields."""
+    base = build_example_records()
+    task, assignment, uav = base["tasks"][0], base["assignments"][0], base["uavs"][0]
+    when = Stamp(13.0, "simulation:mock-run-1")
+    source = Provenance("mock-coordinator", when, 2)
+    fresh_pose = Condition("pose-fresh", CheckKind.POSE_FRESH, "uav-1", threshold=2.0)
+    capable = Condition("can-inspect", CheckKind.HAS_CAPABILITY, "uav-1",
+                        capability=Capability.RGB_INSPECTION)
+    full_task = replace(
+        task, id="task-full", goal=replace(task.goal, waypoint=uav.pose_estimate),
+        preconditions=(capable,),
+        ongoing_guards=(Guard(fresh_pose, GuardResponse.REQUEST_REPLAN),),
+        dependency_task_ids=("task-1",),
+        failure_conditions=(Condition("blocked", CheckKind.ROOM_ACCESSIBLE, "room-a"),),
+        progress_timeout_s=30.0, max_attempts=3, progress_fraction=0.5,
+        result=TaskResult("mock summary", source, ("obs-1",), ("view-a",), ("region-b",)),
+    )
+    tasks = tuple(replace(task, id=f"task-{status.value}", status=status)
+                  for status in TaskStatus) + (full_task,)
+    assignments = tuple(replace(assignment, id=f"assignment-{status.value}", status=status)
+                        for status in AssignmentStatus)
+    assignments += (replace(assignment, id="assignment-full", version=2, accepted_at=when,
+                            last_progress_received=when, requested_policy_version=4,
+                            applied_policy_version=3, failure_reason="mock reason"),)
+    unknown_uav = UAV("uav-2", frozenset(), HealthStatus.UNKNOWN, ExecutionState.UNKNOWN,
+                      Provenance("mock-uav-2-status", when, 1))
+    covariance_pose = replace(uav.pose_estimate, covariance=tuple(0.01 * i for i in range(36)))
+    return {
+        "uavs": (uav, unknown_uav, replace(uav, id="uav-3", pose_estimate=covariance_pose,
+                                           battery_fraction=0.8, active_assignment_id="a-9",
+                                           applied_policy_version=2)),
+        "tasks": tasks,
+        "assignments": assignments,
+        "observations": base["observations"],
+    }
+
+
+class FullRoundTripTests(unittest.TestCase):
+    def test_every_state_and_optional_field_round_trips(self):
+        records = every_state_records()
+        loaded = load_records(dump_records(records))
+        self.assertEqual(loaded, records)
+        self.assertEqual({task.status for task in loaded["tasks"]}, set(TaskStatus))
+        self.assertEqual({item.status for item in loaded["assignments"]}, set(AssignmentStatus))
+        self.assertIs(loaded["uavs"][1].health, HealthStatus.UNKNOWN)
+        self.assertIs(loaded["uavs"][1].execution_state, ExecutionState.UNKNOWN)
+        self.assertIsNone(loaded["uavs"][1].pose_estimate)
+        self.assertIsNone(loaded["uavs"][1].last_heartbeat_received)
+
+    def test_json_is_deterministic_and_finite(self):
+        records = every_state_records()
+        text = dump_records(records)
+        self.assertEqual(text, dump_records(load_records(text)))
+        self.assertNotIn("NaN", text)
+        self.assertNotIn("Infinity", text)
+
+    def test_writer_refuses_non_finite_value(self):
+        records = build_example_records()
+        uav = records["uavs"][0]
+        object.__setattr__(uav, "battery_fraction", float("nan"))  # Bypass the record check.
+        with self.assertRaises(ValueError):
+            dump_records(records)
+
+    def test_records_to_dict_writes_format_and_version(self):
+        data = records_to_dict(build_example_records())
+        self.assertEqual((data["format"], data["version"]), ("uav-mission-records", 1))
+
+
+class ExampleScriptTests(unittest.TestCase):
+    def test_example_main_writes_readable_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "out.json"
+            with redirect_stdout(io.StringIO()) as output:
+                mission_example.main(["--output", str(path)])
+            self.assertEqual(read_records(path), build_example_records())
+        self.assertIn("origin=evaluation_only", output.getvalue())
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+LAB_DIR = os.environ.get("MISSION_LAB_DIR")
+
+
+@unittest.skipUnless(LAB_DIR, "set MISSION_LAB_DIR to the lab folder to read its saved files")
+class LabArtifactTests(unittest.TestCase):
+    def test_recovery_trace_is_read_without_changes(self):
+        path = Path(LAB_DIR) / "recovery-demo.jsonl"
+        before = sha256(path)
+        events = read_legacy_trace(path)
+        self.assertEqual(len(events), 62)
+        self.assertEqual(events[0]["event"], "mission_started")
+        self.assertEqual(sha256(path), before)
+
+    def test_race_summary_is_read_without_changes(self):
+        path = Path(LAB_DIR) / "clearance-race-demo.json"
+        before = sha256(path)
+        race = read_race_summary(path)
+        self.assertEqual(race["format"], "uav-clearance-race-v1")
+        self.assertIn("name", race["winner"])
+        self.assertEqual(sha256(path), before)
 
 
 class RejectionTests(unittest.TestCase):

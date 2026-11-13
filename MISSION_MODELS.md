@@ -125,9 +125,57 @@ records inside them) to and from plain dictionaries, one pair of functions per r
 `read_race_summary(path)` reads `uav-clearance-race-v1` files. Both return plain
 dictionaries and never rewrite the file.
 
+Shortened output of `python3 mission_example.py --output /tmp/mission-records.json`
+(the full file is about 200 lines; `uavs`, `tasks` and `observations` are left out here):
+
+```json
+{
+  "format": "uav-mission-records",
+  "version": 1,
+  "assignments": [
+    {
+      "id": "assignment-1", "task_id": "task-1", "uav_id": "uav-1",
+      "role_profile_id": "finder-default", "behaviour_profile_id": "inspect-slow",
+      "attempt": 1, "version": 1, "status": "proposed",
+      "issued_at": {"clock_id": "simulation:mock-run-1", "seconds": 12.5},
+      "accepted_at": null, "last_progress_received": null,
+      "requested_policy_version": null, "applied_policy_version": null,
+      "failure_reason": null
+    }
+  ]
+}
+```
+
 ## Run the example
 
 ```bash
 python3 mission_example.py
+python3 mission_example.py --output /tmp/mission-records.json
 python3 -m unittest test_coordination_kernel test_mission_models test_model_io
 ```
+
+The example builds uav-1 with an estimated pose in `map`, one pending task, its proposed
+first attempt, a live camera observation whose world pose is unknown, and one
+evaluation-only dataset label. It saves them, reads them back and checks they are equal.
+Expected output:
+
+```text
+Shared record example (mock data, no ROS or flight).
+Saved and read back a temporary file (use --output PATH to keep it)
+UAV uav-1: health=operational, pose frame=map, battery=None
+Task task-1: status=pending
+Assignment assignment-1 (attempt 1 of task-1 on uav-1): status=proposed
+Observation obs-1: origin=operational, world pose unknown
+Observation eval-obs-1: origin=evaluation_only, labelled pose in world
+```
+
+To also read the lab's saved trace and race files, set `MISSION_LAB_DIR` to the lab's
+`mission_control_draft` folder before running the tests. Without it those two tests are
+skipped.
+
+## Limits
+
+- All example values are mock fixtures. There is no ROS adapter; nothing here reads topics.
+- Only `UAV`, `Task`, `Assignment` and `Observation` (with their small records) can be saved.
+- `Observation` has no separate receipt-time field yet.
+- The lab's own `models.py` is still a separate copy used by the lab simulator.
