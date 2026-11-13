@@ -226,6 +226,12 @@ class RejectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "evaluation-only"):
             load_records(json.dumps(data))
 
+    def test_label_pose_as_task_waypoint_rejected_on_load(self):
+        data = example_json()
+        data["tasks"][0]["goal"]["waypoint"] = data["observations"][1]["world_pose"]
+        with self.assertRaisesRegex(ValueError, "Task.goal.waypoint"):
+            load_records(json.dumps(data))
+
 
 class LegacyReaderTests(unittest.TestCase):
     def test_trace_excerpt_is_read_as_plain_events(self):

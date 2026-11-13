@@ -134,6 +134,20 @@ class InputValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             WorldState(1, start, mission, uavs=(sneaky,))
 
+    def test_labelled_pose_cannot_become_task_waypoint(self):
+        records = build_example_records()
+        task = records["tasks"][0]
+        labelled = records["observations"][1].world_pose
+        with self.assertRaisesRegex(ValueError, "Task.goal.waypoint"):
+            replace(task, goal=replace(task.goal, waypoint=labelled))
+        start = Stamp(0.0, "simulation:mock-run-1")
+        mission = Mission("mission-1", "Find the target", MissionStatus.RUNNING, start, ())
+        # Bypass the Task check to prove WorldState checks task waypoints itself.
+        sneaky = replace(task)
+        object.__setattr__(sneaky, "goal", replace(task.goal, waypoint=labelled))
+        with self.assertRaises(ValueError):
+            WorldState(1, start, mission, tasks=(sneaky,))
+
     def test_mission_status_must_be_enum(self):
         start = Stamp(0.0, "simulation:mock-run-1")
         with self.assertRaises(ValueError):

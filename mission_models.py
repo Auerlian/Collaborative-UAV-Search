@@ -416,6 +416,7 @@ class Task:
         if self.max_attempts < 1:
             raise ValueError("A task must allow at least one attempt")
         _require_fraction_or_none(self.progress_fraction, "Task.progress_fraction")
+        _require_pose_origin_matches(self.goal.waypoint, self.created, "Task.goal.waypoint")
 
 
 # 5. Assignment: James; reviewed with Abdal and Jiahe.
@@ -684,6 +685,9 @@ class WorldState:
         for record in list(self.observations) + list(self.objects):
             if record.world_pose is not None:
                 sources.append(record.world_pose.provenance)
+        for task in self.tasks:
+            if task.goal.waypoint is not None:
+                sources.append(task.goal.waypoint.provenance)
         if any(source.origin != EvidenceOrigin.OPERATIONAL for source in sources):
             raise ValueError("Evaluation-only evidence cannot populate operational state")
 
