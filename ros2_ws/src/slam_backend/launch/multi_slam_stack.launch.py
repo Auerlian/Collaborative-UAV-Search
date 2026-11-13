@@ -1,8 +1,7 @@
 """Environment-independent launch file for the 3-drone Collaborative LiDAR SLAM stack.
 
-Checks that required Python libraries (open3d, gtsam, scipy, numpy) and ROS 2
-packages (kiss_icp, octomap_server, drone_measurements, drone_frontend,
-slam_backend) are installed before starting:
+Automatically checks for required Python libraries (open3d, gtsam, scipy, numpy)
+and installs any missing ones via pip before starting:
   - 3x KISS-ICP LiDAR odometry nodes (namespaced under /drone1, /drone2, /drone3)
   - 3x Keyframe + Scan Context processor nodes (drone_frontend / keyframe_processor)
   - 1x Central GTSAM Pose-Graph + Loop-Closure backend (slam_backend / slam_backend_node)
@@ -14,6 +13,9 @@ Launch the 3-drone simulation or drivers separately, e.g.:
 """
 
 import importlib.util
+import os
+import subprocess
+import sys
 
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
@@ -22,22 +24,22 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
+# Map import module name -> pip package name
 REQUIRED_PYTHON_LIBS = {
-    'numpy': 'pip install numpy',
-    'scipy': 'pip install scipy',
-    'open3d': 'pip install open3d',
-    'gtsam': 'pip install gtsam',
+    'numpy': 'numpy',
+    'scipy': 'scipy',
+    'open3d': 'open3d',
+    'gtsam': 'gtsam',
 }
 
-REQUIRED_ROS_PACKAGES = {
-    'kiss_icp': 'sudo apt install ros-$ROS_DISTRO-kiss-icp  (or build kiss-icp from source)',
-    'octomap_server': (
-        'sudo apt install ros-$ROS_DISTRO-octomap-server '
-        'ros-$ROS_DISTRO-octomap-msgs ros-$ROS_DISTRO-octomap-rviz-plugins'
-    ),
-    'drone_measurements': 'colcon build --packages-select drone_measurements && source install/setup.bash',
-    'drone_frontend': 'colcon build --packages-select drone_frontend && source install/setup.bash',
-    'slam_backend': 'colcon build --packages-select slam_backend && source install/setup.bash',
+# Map ROS 2 package name -> apt package templates
+REQUIRED_APT_ROS_PACKAGES = {
+    'kiss_icp': ['ros-{distro}-kiss-icp'],
+    'octomap_server': [
+        'ros-{distro}-octomap-server',
+        'ros-{distro}-octomap-msgs',
+        'ros-{distro}-octomap-rviz-plugins',
+    ],
 }
 
 
@@ -55,30 +57,60 @@ def _parse_xyzyaw(context, name: str) -> list[float]:
     return vals
 
 
-def _check_dependencies(frontend_pkg: str, backend_pkg: str) -> None:
-    missing_py = []
-    for mod_name, install_hint in REQUIRED_PYTHON_LIBS.items():
-        if importlib.util.find_spec(mod_name) is None:
-            missing_py.append(f'  - Python module "{mod_name}" is missing -> {install_hint}')
-
-    missing_ros = []
-    ros_pkgs = dict(REQUIRED_ROS_PACKAGES)
-    ros_pkgs[frontend_pkg] = f'colcon build --packages-select {frontend_pkg} && source install/setup.bash'
-    ros_pkgs[backend_pkg] = f'colcon build --packages-select {backend_pkg} && source install/setup.bash'
-    for pkg_name, install_hint in ros_pkgs.items():
+def _ensure_dependencies(frontend_pkg: str, backend_pkg: str, auto_install: bool = True) -> None:
+    """Check required Python libraries and ROS 2 packages; auto-install if missing."""
+    # 1. Check & auto-install Python libraries via pip
+    missing_py = [
+        pip_pkg
+        for mod_name, pip_pkg in REQUIRED_PYTHON_LIBS.items()
+        if importlib.util.find_spec(mod_name) is None
+    ]
+    if missing_py:
+        if not auto_install:
+            raise RuntimeError(
+                f'[multi_slam_stack.launch.py] Missing Python libraries: {missing_py}. '
+                f'Run: pip install {" ".join(missing_py)}'
+            )
+        print(f'[multi_slam_stack.launch.py] Installing missing Python libraries: {missing_py} ...')
+        cmd = [sys.executable, '-m', 'pip', 'install', '--break-system-packages', *missing_py]
         try:
-            get_package_share_directory(pkg_name)
+            subprocess.check_call(cmd)
+        except subprocess.CalledProcessError:
+            subprocess.check_call([sys.executable, '-m', 'pip', 'install', *missing_py])
+        importlib.invalidate_caches()
+        print('[multi_slam_stack.launch.py] Python libraries installed successfully.')
+
+    # 2. Check & optionally auto-install apt ROS 2 packages
+    distro = os.environ.get('ROS_DISTRO', 'jazzy')
+    missing_apt = []
+    for ros_pkg, apt_templates in REQUIRED_APT_ROS_PACKAGES.items():
+        try:
+            get_package_share_directory(ros_pkg)
         except PackageNotFoundError:
-            missing_ros.append(f'  - ROS 2 package "{pkg_name}" not found -> {install_hint}')
+            missing_apt.extend(t.format(distro=distro) for t in apt_templates)
 
-    if missing_py or missing_ros:
-        details = '\n'.join(missing_py + missing_ros)
-        raise RuntimeError(
-            f'\n[multi_slam_stack.launch.py] Missing dependencies detected!\n{details}\n'
-            'Install/build the missing items above and re-run the launch command.'
-        )
+    if missing_apt:
+        if not auto_install:
+            raise RuntimeError(
+                f'[multi_slam_stack.launch.py] Missing ROS 2 apt packages: {missing_apt}. '
+                f'Run: sudo apt install -y {" ".join(missing_apt)}'
+            )
+        print(f'[multi_slam_stack.launch.py] Installing missing ROS 2 apt packages: {missing_apt} ...')
+        subprocess.check_call(['sudo', 'apt-get', 'update'])
+        subprocess.check_call(['sudo', 'apt-get', 'install', '-y', *missing_apt])
 
-    print('[multi_slam_stack.launch.py] All required Python libraries and ROS 2 packages are installed.')
+    # 3. Verify workspace packages are built
+    for ws_pkg in ('drone_measurements', frontend_pkg, backend_pkg):
+        try:
+            get_package_share_directory(ws_pkg)
+        except PackageNotFoundError as exc:
+            raise RuntimeError(
+                f'\n[multi_slam_stack.launch.py] Workspace package "{ws_pkg}" is not built or sourced!\n'
+                f'Run: colcon build --packages-select {ws_pkg} && source install/setup.bash'
+            ) from exc
+
+    print('[multi_slam_stack.launch.py] All required Python libraries (open3d, gtsam, scipy, numpy) '
+          'and ROS 2 packages are ready.')
 
 
 def _launch_setup(context):
@@ -86,8 +118,9 @@ def _launch_setup(context):
     frontend_exec = LaunchConfiguration('frontend_executable').perform(context)
     backend_pkg = LaunchConfiguration('backend_pkg').perform(context)
     backend_exec = LaunchConfiguration('backend_executable').perform(context)
+    auto_install = _as_bool(context, 'auto_install_deps')
 
-    _check_dependencies(frontend_pkg, backend_pkg)
+    _ensure_dependencies(frontend_pkg, backend_pkg, auto_install=auto_install)
 
     drone_names = [
         d.strip()
@@ -211,6 +244,11 @@ def _launch_setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'auto_install_deps',
+            default_value='true',
+            description='Automatically pip/apt install missing dependencies before launching',
+        ),
         DeclareLaunchArgument('frontend_pkg', default_value='drone_frontend'),
         DeclareLaunchArgument('frontend_executable', default_value='keyframe_processor'),
         DeclareLaunchArgument('backend_pkg', default_value='slam_backend'),
