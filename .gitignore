@@ -8,3 +8,5 @@ log/
 generated_world.sdf
 world.sdf
 .control_panel.json
+dataset/
+used_seeds.txt
