@@ -451,7 +451,8 @@ def records_from_dict(data: object) -> dict:
     if data.get("format") != SUPPORTED_FORMAT:
         raise RecordError(f"Unsupported format {data.get('format')!r}; "
                           f"expected {SUPPORTED_FORMAT!r}")
-    if data.get("version") != SUPPORTED_VERSION:
+    version = data.get("version")
+    if type(version) is not int or version != SUPPORTED_VERSION:
         raise RecordError(f"Unsupported version {data.get('version')!r}; "
                           f"this code reads version {SUPPORTED_VERSION}")
     data = _check_keys(data, ("format", "version") + RECORD_LISTS, "records")

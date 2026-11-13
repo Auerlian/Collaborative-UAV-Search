@@ -185,6 +185,11 @@ class RejectionTests(unittest.TestCase):
         data["version"] = 2
         with self.assertRaisesRegex(RecordError, "version 2"):
             load_records(json.dumps(data))
+        for odd in (True, 1.0, "1"):
+            with self.subTest(version=odd):
+                data["version"] = odd
+                with self.assertRaisesRegex(RecordError, "Unsupported version"):
+                    load_records(json.dumps(data))
 
     def test_wrong_format(self):
         data = example_json()
