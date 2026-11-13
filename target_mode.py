@@ -61,6 +61,18 @@ def duration(seconds):
     return f'{seconds // 3600}h{seconds % 3600 // 60:02d}m'
 
 
+def percent_done(all_quotas, splits):
+    """How far through the splits being made this run, as '37%'. Images past a split's total don't count."""
+    have = wanted = 0
+    for split in splits:
+        q = all_quotas.get(split)
+        if q:
+            total = q.positive_total + q.negative_total
+            have += min(q.positives, q.positive_total) + min(q.negatives, q.negative_total)
+            wanted += total
+    return f'{100 * have / wanted:.0f}%' if wanted else '100%'
+
+
 def short_tags(tags):
     """Tags without their category names, for log lines: 'front, far, wall'."""
     return ', '.join(t.split(':', 1)[1] for t in tags) or 'no tags'
@@ -308,7 +320,7 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
                         notes.append(f'target_{t.index} hidden')
                 if unclear:
                     dropped += 1
-                    log(f'{where} dropped, too little of a target to label clearly: {"; ".join(notes)}')
+                    log(f'{where} {args.progress()} dropped, too little of a target to label clearly: {"; ".join(notes)}')
                     continue
                 finish_view(scene, view, args)
                 name = f'seed{scene.seed:06d}_{n:02d}'
@@ -325,7 +337,7 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
                 saved += 1
                 what = '; '.join(notes) if view.kind == 'positive' else ('a lookalike, no target' if view.lookalike
                                                                          else 'no target')
-                log(f'{where} saved {name}.png ({what}) [{short_tags(view.tags)}] '
+                log(f'{where} {args.progress()} saved {name}.png ({what}) [{short_tags(view.tags)}] '
                     f'in {time.monotonic() - view_start:.1f}s')
         finally:
             log('  Stopping Gazebo...')
@@ -378,7 +390,7 @@ def run_split(cd, capture, args, split, quotas, used, output):
         elapsed = time.monotonic() - start
         rate = (have - at_start) / elapsed if elapsed > 0 else 0
         left = f', about {duration((wanted - have) / rate)} left' if rate > 0 and have < wanted else ''
-        log(f'{split}: {have}/{wanted} images ({quotas.positives}/{quotas.positive_total} with targets, '
+        log(f'{args.progress()} done. {split}: {have}/{wanted} images ({quotas.positives}/{quotas.positive_total} with targets, '
             f'{quotas.negatives}/{quotas.negative_total} without) after {worlds} world{"s" if worlds > 1 else ""} and '
             f'{duration(elapsed)}{left}. {"Would take" if args.plan_only else "Saved"} {saved} from seed {seed}.')
         if worlds % SHORT_REPORT_EVERY == 0:
@@ -435,17 +447,22 @@ def run(args):
         f'{args.group_chance:g}, detail {args.detail}, up to {args.per_world} images each, {args.pool} planned ahead. '
         f'{len(used)} seeds already used.')
     all_quotas, worlds = {}, {}
+    for split, share in zip(SPLITS, args.split_ratio):  # all first, so the percentage covers every split from the start
+        quotas = tv.Quotas(args.total, args.quotas, share)
+        records = output / 'metadata' / f'{split}.jsonl'
+        if not args.plan_only and records.exists():
+            for line in records.read_text(encoding='utf-8').splitlines():
+                if line.strip():
+                    record = json.loads(line)
+                    quotas.add(record['kind'], record['tags'])
+        all_quotas[split] = quotas
+    making = [split for split, share in zip(SPLITS, args.split_ratio) if split in args.splits and share > 0]
+    args.progress = lambda: percent_done(all_quotas, making)
+    log(f'  Splits this run: {", ".join(making)}. {args.progress()} done already.')
     try:
         for split, share in zip(SPLITS, args.split_ratio):
-            quotas = tv.Quotas(args.total, args.quotas, share)
-            records = output / 'metadata' / f'{split}.jsonl'
-            if not args.plan_only and records.exists():
-                for line in records.read_text(encoding='utf-8').splitlines():
-                    if line.strip():
-                        record = json.loads(line)
-                        quotas.add(record['kind'], record['tags'])
-            all_quotas[split] = quotas
-            if split not in args.splits or share == 0:
+            quotas = all_quotas[split]
+            if split not in making:
                 continue
             if quotas.done:
                 log(f'{split}: already complete.')
