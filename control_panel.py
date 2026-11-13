@@ -5,6 +5,7 @@ Start the panel from a terminal with ROS 2 sourced, so the scripts it runs can f
 Needs Tkinter: sudo apt install python3-tk
 """
 from dataclasses import fields
+import json
 import os
 from pathlib import Path
 import queue
@@ -22,6 +23,9 @@ import generate_world as gw
 
 
 ROOT = Path(__file__).resolve().parent
+PREFERENCES = ROOT / '.control_panel.json'  # remembers choices between sessions; not committed
+DEFAULT_ENGINE = 'default'
+RENDER_ENGINES = (DEFAULT_ENGINE, 'ogre', 'ogre2')  # Gazebo's own default is ogre2
 PAD = {'padx': 6, 'pady': 3}
 SETTING_HELP = {  # shown next to each world setting
     'width': 'm, along x',
@@ -36,7 +40,9 @@ SETTING_HELP = {  # shown next to each world setting
     'min_targets': 'fewest search targets',
     'extra_target_chance': '0 to 1, per room after the minimum',
     'detail': 'basic, decorated or full',
+    'target_difficulty': 'how hidden the targets are',
 }
+CHOICES = {'detail': gw.DETAIL_LEVELS, 'target_difficulty': gw.TARGET_DIFFICULTIES}  # settings picked from a list
 
 
 def flag(name):
@@ -81,7 +87,13 @@ class ControlPanel(tk.Tk):
         self.lines = queue.Queue()
 
         tools = 'found' if shutil.which('gz') and shutil.which('ros2') else 'NOT found: source ROS 2 before starting'
-        ttk.Label(self, text=f'Gazebo and ROS 2: {tools}').pack(anchor='w', **PAD)
+        top = ttk.Frame(self)
+        top.pack(fill='x', **PAD)
+        ttk.Label(top, text=f'Gazebo and ROS 2: {tools}').pack(side='left')
+        self.render_engine = tk.StringVar(value=self.preferences().get('render_engine', DEFAULT_ENGINE))
+        self.render_engine.trace_add('write', lambda *_: self.save_preferences())
+        ttk.Combobox(top, textvariable=self.render_engine, values=RENDER_ENGINES, width=9).pack(side='right')
+        ttk.Label(top, text='Gazebo render engine').pack(side='right', padx=6)
         tabs = ttk.Notebook(self)
         tabs.pack(fill='x', **PAD)
         tabs.add(self.world_tab(tabs), text='Generate world')
@@ -101,7 +113,7 @@ class ControlPanel(tk.Tk):
         self.log.pack(fill='both', expand=True)
 
         self.protocol('WM_DELETE_WINDOW', self.close)
-        self.after(100, self.show_output)
+        self.poll = self.after(100, self.show_output)
 
     # ---- tabs -----------------------------------------------------------------------------------------------
 
@@ -116,13 +128,13 @@ class ControlPanel(tk.Tk):
 
         self.settings = {}
         for row, field in enumerate(fields(gw.Settings), start=1):
-            column = 0 if row <= 6 else 3
-            grid_row = row if row <= 6 else row - 6
+            column = 0 if row <= 7 else 3
+            grid_row = row if row <= 7 else row - 7
             self.settings[field.name] = tk.StringVar(value=str(getattr(defaults, field.name)))
             ttk.Label(tab, text=field.name.replace('_', ' ').capitalize()).grid(
                 row=grid_row, column=column, sticky='w', **PAD)
-            if field.name == 'detail':
-                entry = ttk.Combobox(tab, textvariable=self.settings[field.name], values=gw.DETAIL_LEVELS,
+            if field.name in CHOICES:
+                entry = ttk.Combobox(tab, textvariable=self.settings[field.name], values=CHOICES[field.name],
                                      state='readonly', width=9)
             else:
                 entry = ttk.Entry(tab, textvariable=self.settings[field.name], width=10)
@@ -195,7 +207,7 @@ class ControlPanel(tk.Tk):
         self.capture = {}
         entries = [
             ('count', 'Images per class', '100', ''),
-            ('per_target', 'Per object or room', '3', 'before moving on'),
+            ('per_target', 'Per object or room', '3', 'before moving on; rare classes get up to 8'),
             ('width', 'Image width', str(cd.DEFAULT_IMAGE_SIZE[0]), 'px'),
             ('height', 'Image height', str(cd.DEFAULT_IMAGE_SIZE[1]), 'px'),
             ('fov', 'Field of view', f'{cd.DEFAULT_FOV:.2f}', 'degrees, horizontal'),
@@ -203,6 +215,7 @@ class ControlPanel(tk.Tk):
             ('pitch_max', 'Pitch to', '', 'blank = same as from'),
             ('height_min', 'Camera height from', str(cd.DEFAULT_HEIGHTS[0]), 'm'),
             ('height_max', 'Camera height to', str(cd.DEFAULT_HEIGHTS[1]), 'm; same as from = fixed'),
+            ('scan', 'Seeds to plan', str(cd.SCAN_SEEDS), 'best worlds are opened first'),
         ]
         for row, (key, label, value, hint) in enumerate(entries, start=1):
             self.capture[key] = tk.StringVar(value=value)
@@ -220,15 +233,19 @@ class ControlPanel(tk.Tk):
         ttk.Label(tab, text='Room detail').grid(row=9, column=0, sticky='w', **PAD)
         ttk.Combobox(tab, textvariable=self.capture_detail, values=gw.DETAIL_LEVELS, state='readonly', width=9).grid(
             row=9, column=1, sticky='w', **PAD)
+        self.capture_difficulty = tk.StringVar(value=gw.Settings().target_difficulty)
+        ttk.Label(tab, text='Target difficulty').grid(row=10, column=0, sticky='w', **PAD)
+        ttk.Combobox(tab, textvariable=self.capture_difficulty, values=gw.TARGET_DIFFICULTIES, state='readonly',
+                     width=9).grid(row=10, column=1, sticky='w', **PAD)
         self.dataset_folder = tk.StringVar(value='dataset')
         self.used_seeds = tk.StringVar(value='used_seeds.txt')
-        self.path_row(tab, 10, 'Dataset folder', self.dataset_folder, '', folder=True)
-        self.path_row(tab, 11, 'Used seeds file', self.used_seeds, 'seeds here are never used again', folder=False)
+        self.path_row(tab, 11, 'Dataset folder', self.dataset_folder, '', folder=True)
+        self.path_row(tab, 12, 'Used seeds file', self.used_seeds, 'seeds here are never used again', folder=False)
         self.plan_only = tk.BooleanVar()
         ttk.Checkbutton(tab, text='Plan only (no Gazebo, no seeds recorded)', variable=self.plan_only).grid(
-            row=12, column=0, columnspan=3, sticky='w', **PAD)
+            row=13, column=0, columnspan=3, sticky='w', **PAD)
         buttons = ttk.Frame(tab)
-        buttons.grid(row=13, column=0, columnspan=6, sticky='w', **PAD)
+        buttons.grid(row=14, column=0, columnspan=6, sticky='w', **PAD)
         ttk.Button(buttons, text='Capture', command=self.run_capture).pack(side='left')
         ttk.Button(buttons, text='Stop', command=lambda: self.stop('capture')).pack(side='left', padx=6)
         return tab
@@ -247,6 +264,23 @@ class ControlPanel(tk.Tk):
 
         ttk.Button(tab, text='Browse', command=browse).grid(row=row, column=4, sticky='w', **PAD)
         ttk.Label(tab, text=hint, foreground='grey').grid(row=row, column=5, sticky='w', **PAD)
+
+    def preferences(self):
+        try:
+            return json.loads(PREFERENCES.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def save_preferences(self):
+        try:
+            PREFERENCES.write_text(json.dumps({'render_engine': self.render_engine.get().strip()}))
+        except OSError:
+            pass
+
+    def engine_option(self):
+        """The --render-engine option for anything that starts Gazebo, or nothing to let Gazebo choose."""
+        engine = self.render_engine.get().strip()
+        return [] if engine in ('', DEFAULT_ENGINE) else ['--render-engine', engine]
 
     def fill_classes(self):
         self.classes.delete(0, 'end')
@@ -274,11 +308,11 @@ class ControlPanel(tk.Tk):
     def capture_command(self):
         c = {key: variable.get().strip() for key, variable in self.capture.items()}
         command = [sys.executable, 'capture_dataset.py', self.mode.get(), '--count', c['count'],
-                   '--per-target', c['per_target'], '--split', self.split.get(),
+                   '--per-target', c['per_target'], '--scan', c['scan'], '--split', self.split.get(),
                    '--image-size', c['width'], c['height'], '--fov', c['fov'],
                    '--camera-height', c['height_min'], c['height_max'] or c['height_min'],
                    '--output', self.dataset_folder.get().strip(), '--used-seeds', self.used_seeds.get().strip(),
-                   '--detail', self.capture_detail.get()]
+                   '--detail', self.capture_detail.get(), '--target-difficulty', self.capture_difficulty.get()]
         if c['pitch_min']:
             command += ['--pitch', c['pitch_min'], c['pitch_max'] or c['pitch_min']]
         chosen = [self.classes.get(i) for i in self.classes.curselection()]
@@ -286,20 +320,20 @@ class ControlPanel(tk.Tk):
             command += ['--assets' if self.mode.get() == 'objects' else '--types'] + chosen
         if self.plan_only.get():
             command.append('--plan-only')
-        return command
+        return command + self.engine_option()
 
     def generate(self):
         self.run('generate', self.generate_command())
 
     def start_simulation(self):
-        command = [sys.executable, 'start.py', '--drones', str(self.drones.get())]
+        command = [sys.executable, 'start.py', '--drones', str(self.drones.get())] + self.engine_option()
         self.run('simulation', command + (['--no-gui'] if self.no_gui.get() else []))
 
     def run_test_drone(self):
         self.run('test drone', [sys.executable, 'test_drone.py', '--drone', str(self.test_drone.get())])
 
     def view_world(self):
-        self.run('gazebo', ['gz', 'sim', self.view_file.get().strip()])
+        self.run('gazebo', ['gz', 'sim'] + self.engine_option() + [self.view_file.get().strip()])
 
     def run_capture(self):
         self.run('capture', self.capture_command())
@@ -337,9 +371,10 @@ class ControlPanel(tk.Tk):
                 self.write(self.lines.get_nowait())
         except queue.Empty:
             pass
-        self.after(100, self.show_output)
+        self.poll = self.after(100, self.show_output)
 
     def close(self):
+        self.after_cancel(self.poll)
         running = [job for job in self.jobs.values() if job.running()]
         for job in running:
             job.stop()

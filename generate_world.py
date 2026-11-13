@@ -6,11 +6,13 @@ from pathlib import Path
 import random
 import xml.etree.ElementTree as ET
 
-from furniture_catalogue import CATALOGUE, FURNITURE, Model, PICTURE_HEIGHTS
+from fetch_fuel_models import VERSION_FILE, local_folder
+from furniture_catalogue import (BATHTUB, BOOKSHELF, CATALOGUE, COFFEE_TABLE, FURNITURE, Model, PICTURE_HEIGHTS,
+                                 SINGLE_BED, TABLE)
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.13'
+GENERATOR_VERSION = '0.16'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -109,6 +111,40 @@ ROOM_COLOURS = {
 ROOM_COLOURS_RGB = {kind: tuple(float(v) for v in colour.split()[:3]) for kind, colour in ROOM_COLOURS.items()}
 
 
+# How hidden the search targets are. easy: anywhere on free floor. medium: on free floor, mostly close to
+# furniture. hard: inside or under furniture where it can, as in HIDING_SPOTS, otherwise as medium.
+TARGET_DIFFICULTIES = ('easy', 'medium', 'hard')
+MEDIUM_CANDIDATES = 40  # free-floor spots compared when choosing a medium target position
+MEDIUM_FALLOFF = 0.25  # m; a spot this much further from furniture is e (2.7) times less likely
+HIDE_ATTEMPTS = 20
+
+
+@dataclass(frozen=True)
+class HidingSpot:
+    """Where a target can hide in a piece of furniture, in that furniture's own frame.
+
+    pose is 'stand' (upright, bottom at z), 'poke' (upright inside it, with only the top showing above a surface at
+    height z) or 'lie' (on its side, lengthways along the furniture's x axis, bottom at z; one of several z values).
+    x and y are the ranges the target's centre may take. view says where a camera has to be to see it: above
+    height h, below height h, or in front (on the furniture's -y side, for shelves).
+    """
+    pose: str
+    x: tuple
+    y: tuple
+    z: tuple
+    view: tuple
+
+
+# Measured from the meshes: mattress tops, the bath's inner floor, table undersides and the bookshelf's boards.
+HIDING_SPOTS = {
+    SINGLE_BED: [HidingSpot('poke', (-0.5, 0.8), (-0.3, 0.3), (0.50,), ('above', 0.58))],
+    BATHTUB: [HidingSpot('stand', (-0.55, 0.55), (-0.18, 0.22), (0.12,), ('above', 0.75))],
+    TABLE: [HidingSpot('stand', (-0.5, 0.5), (-0.22, 0.22), (0.0,), ('below', 0.95))],
+    COFFEE_TABLE: [HidingSpot('lie', (-0.1, 0.1), (-0.15, 0.15), (0.0,), ('below', 0.34))],
+    BOOKSHELF: [HidingSpot('lie', (-0.2, 0.2), (-0.30, -0.12), (0.06, 0.44, 0.81), ('front',))],
+}
+POKE_OUT = (0.06, 0.14)  # m of a poking target that shows above the surface
+
 # How dressed the rooms are. basic is furniture only, as before props and decoration were added; decorated adds
 # paint, floor colours, rugs, mats and posters; full also adds the props.
 DETAIL_LEVELS = ('basic', 'decorated', 'full')
@@ -128,6 +164,7 @@ class Settings:
     min_targets: int = 3
     extra_target_chance: float = 0.1
     detail: str = 'full'  # one of DETAIL_LEVELS
+    target_difficulty: str = 'easy'  # one of TARGET_DIFFICULTIES
 
 
 @dataclass
@@ -178,7 +215,9 @@ class Door:
 class Placed:
     """A piece of furniture: model origin at (x, y) turned by yaw, covering rect (x0, y0, x1, y1).
 
-    z is the height of the bottom of its bounding box, and on is the Placed it stands on, if any.
+    z is the height of the bottom of its bounding box, and on is the Placed it stands on (or hides in), if any.
+    A target lying down has a pitch, its own height, and the height of its origin; everything else is upright.
+    view, for a hidden target, says where a camera can see it from (see HidingSpot).
     """
     model: object
     x: float
@@ -187,10 +226,14 @@ class Placed:
     rect: tuple
     z: float = 0.0
     on: object = None
+    pitch: float = 0.0
+    height: float = None
+    origin_z: float = None
+    view: tuple = None
 
     @property
     def top(self):
-        return self.z + self.model.size[2]
+        return self.z + (self.height if self.height is not None else self.model.size[2])
 
 
 @dataclass
@@ -966,38 +1009,119 @@ def decorate(rooms, types, doors, furniture, rng, colour_rooms=False):
     return decor
 
 
-def place_targets(rooms, furniture, doors, start_room, rng, s):
-    """Place the search targets on free floor at a random angle, never in the drones' start room.
+def posed_target(cx, cy, bottom, yaw, pitch):
+    """The target turned by pitch (about y) then yaw, with its bounding box centred on (cx, cy) and resting at bottom."""
+    w, d, h = TARGET.size
+    ox, oy = TARGET.centre
+    cp, sp, cyaw, syaw = math.cos(pitch), math.sin(pitch), math.cos(yaw), math.sin(yaw)
+    corners = []
+    for x in (ox - w / 2, ox + w / 2):
+        for y in (oy - d / 2, oy + d / 2):
+            for z in (TARGET.base, TARGET.base + h):
+                x1, z1 = cp * x + sp * z, -sp * x + cp * z  # pitch about y
+                corners.append((cyaw * x1 - syaw * y, syaw * x1 + cyaw * y, z1))  # then yaw about z
+    lo = [min(c[k] for c in corners) for k in range(3)]
+    hi = [max(c[k] for c in corners) for k in range(3)]
+    x, y = cx - (lo[0] + hi[0]) / 2, cy - (lo[1] + hi[1]) / 2
+    rect = (cx - (hi[0] - lo[0]) / 2, cy - (hi[1] - lo[1]) / 2, cx + (hi[0] - lo[0]) / 2, cy + (hi[1] - lo[1]) / 2)
+    return Placed(TARGET, x, y, yaw, rect, bottom, pitch=pitch, height=hi[2] - lo[2], origin_z=bottom - lo[2])
 
-    Rooms are visited in a random order. The first min_targets rooms that have free floor each get a
-    target, and every room after that has extra_target_chance of getting one too, so bigger maps tend
-    to have more. Only if there are too few rooms for the minimum does a room get a second target.
-    A target is kept out of furniture and other targets (with ITEM_GAP) and out of doorway areas.
+
+def place_targets(rooms, furniture, doors, start_room, rng, s):
+    """Place the search targets, never in the drones' start room, as hidden as s.target_difficulty says.
+
+    Rooms are visited in a random order. The first min_targets rooms that can take one each get a target, and
+    every room after that has extra_target_chance of getting one too, so bigger maps tend to have more. Only if
+    there are too few rooms for the minimum does a room get a second target.
+
+    easy: anywhere on free floor at a random angle, kept out of furniture and other targets (with ITEM_GAP) and
+    out of doorway areas. medium: the same rules, but MEDIUM_CANDIDATES spots are compared and ones close to
+    furniture are much more likely. hard: inside or under a piece of furniture with a hiding spot (rooms with
+    one are visited first), otherwise as medium.
     Returns a list of (room index, Placed). Raises ValueError if min_targets cannot be met.
     """
+    if s.target_difficulty not in TARGET_DIFFICULTIES:
+        raise ValueError(f'target_difficulty must be one of {", ".join(TARGET_DIFFICULTIES)}')
     zones = door_zones(doors)
     w, d = TARGET.size[:2]
     radius = math.hypot(w / 2, d / 2)  # covers the figure at any angle
     m = WALL_THICKNESS / 2 + radius + WALL_GAP
     targets = []
 
-    def place(i):
+    def nearby(i):
+        return [p for p in furniture[i] + [p for r, p in targets if r == i] if p.z < TARGET.size[2]]
+
+    def free_spot(i):
         room = rooms[i]
+        cx, cy = rng.uniform(room.x + m, room.x + room.w - m), rng.uniform(room.y + m, room.y + room.h - m)
+        if (all(distance_to_rect(cx, cy, p.rect) >= radius + ITEM_GAP for p in nearby(i))
+                and all(distance_to_rect(cx, cy, z) >= radius for z in zones)):
+            return cx, cy
+        return None
+
+    def upright(i, cx, cy):
+        yaw = rng.uniform(0, 2 * math.pi)
+        ox, oy = TARGET.centre
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        x, y = cx - (c * ox - s_ * oy), cy - (s_ * ox + c * oy)
+        targets.append((i, Placed(TARGET, x, y, yaw, (cx - radius, cy - radius, cx + radius, cy + radius))))
+        return True
+
+    def place_easy(i):
         for _ in range(PLACEMENT_ATTEMPTS):
-            cx, cy = rng.uniform(room.x + m, room.x + room.w - m), rng.uniform(room.y + m, room.y + room.h - m)
-            if (all(distance_to_rect(cx, cy, p.rect) >= radius + ITEM_GAP
-                    for p in furniture[i] + [p for r, p in targets if r == i] if p.z < TARGET.size[2])
-                    and all(distance_to_rect(cx, cy, z) >= radius for z in zones)):
-                yaw = rng.uniform(0, 2 * math.pi)
-                ox, oy = TARGET.centre
-                c, s_ = math.cos(yaw), math.sin(yaw)
-                x, y = cx - (c * ox - s_ * oy), cy - (s_ * ox + c * oy)
-                targets.append((i, Placed(TARGET, x, y, yaw, (cx - radius, cy - radius, cx + radius, cy + radius))))
-                return True
+            spot = free_spot(i)
+            if spot:
+                return upright(i, *spot)
         return False
 
+    def place_medium(i):
+        spots = [spot for spot in (free_spot(i) for _ in range(MEDIUM_CANDIDATES)) if spot]
+        if not spots:
+            return False
+        floor_items = [p for p in furniture[i] if p.z < TARGET.size[2]]
+        if not floor_items:
+            return upright(i, *rng.choice(spots))
+        gaps = [min(distance_to_rect(x, y, p.rect) for p in floor_items) - radius for x, y in spots]
+        weights = [math.exp(-(gap - min(gaps)) / MEDIUM_FALLOFF) for gap in gaps]
+        return upright(i, *rng.choices(spots, weights)[0])
+
+    def hosts(i):
+        return [p for p in furniture[i] if p.model in HIDING_SPOTS]
+
+    def place_hidden(i):
+        options = hosts(i)
+        for _ in range(HIDE_ATTEMPTS if options else 0):
+            host = rng.choice(options)
+            spot = rng.choice(HIDING_SPOTS[host.model])
+            lx, ly = rng.uniform(*spot.x), rng.uniform(*spot.y)
+            c, s_ = math.cos(host.yaw), math.sin(host.yaw)
+            cx, cy = host.x + c * lx - s_ * ly, host.y + s_ * lx + c * ly
+            if spot.pose == 'lie':
+                yaw = host.yaw + rng.choice((0.0, math.pi))
+                p = posed_target(cx, cy, host.z + rng.choice(spot.z), yaw, rng.choice((math.pi / 2, -math.pi / 2)))
+            else:
+                bottom = host.z + spot.z[0]
+                if spot.pose == 'poke':
+                    bottom += rng.uniform(*POKE_OUT) - TARGET.size[2]
+                p = posed_target(cx, cy, bottom, rng.uniform(0, 2 * math.pi), 0.0)
+            if any(distance_to_rect(cx, cy, q.rect) < radius + ITEM_GAP for r, q in targets if r == i):
+                continue
+            if spot.view[0] == 'front':
+                bx, by = SIDE_DIRECTIONS[host.model.back]
+                fx, fy = turn(-bx, -by, host.yaw)
+                p.view = ('front', host.x, host.y, fx, fy)
+            else:
+                p.view = spot.view
+            p.on = host
+            targets.append((i, p))
+            return True
+        return place_medium(i)
+
+    place = {'easy': place_easy, 'medium': place_medium, 'hard': place_hidden}[s.target_difficulty]
     order = [i for i in range(len(rooms)) if i != start_room]
     rng.shuffle(order)
+    if s.target_difficulty == 'hard':
+        order.sort(key=lambda i: not hosts(i))  # rooms with somewhere to hide come first, still in random order
     for i in order:
         if len(targets) < s.min_targets or rng.random() < s.extra_target_chance:
             place(i)
@@ -1092,13 +1216,35 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
 def placed_model(world, name, p):
     """Append a placed model: an include for a Fuel model, or for a local mesh a static model with a box to bump into.
 
-    The world file points to a local mesh by its full path on the machine that generated it.
+    A Fuel model is included from its copy in models/fuel/ (see fetch_fuel_models.py) when that copy is at the
+    pinned version, and from Fuel otherwise. The world file points to local files by their full path on the machine
+    that generated it.
     """
     m = p.model
-    pose = f'{p.x:.3f} {p.y:.3f} {p.z - m.base:.3f} 0 0 {p.yaw:.4f}'
+    origin_z = p.origin_z if p.origin_z is not None else p.z - m.base
+    pose = f'{p.x:.3f} {p.y:.3f} {origin_z:.3f} 0 {p.pitch:.4f} {p.yaw:.4f}'
+    if m.boxes:
+        model = sub(world, 'model', name=name)
+        sub(model, 'static', 'true')
+        sub(model, 'pose', pose)
+        link = sub(model, 'link', name='link')
+        for k, (centre, size, colour) in enumerate(m.boxes):
+            visual = sub(link, 'visual', name=f'v{k}')
+            sub(visual, 'pose', ' '.join(f'{v:.4f}' for v in centre) + ' 0 0 0')
+            sub(sub(sub(visual, 'geometry'), 'box'), 'size', ' '.join(f'{v:.4f}' for v in size))
+            material = sub(visual, 'material')
+            sub(material, 'ambient', colour_text(colour))
+            sub(material, 'diffuse', colour_text(colour))
+        collision = sub(link, 'collision', name='collision')
+        sub(collision, 'pose', f'{m.centre[0]:.4f} {m.centre[1]:.4f} {m.base + m.size[2] / 2:.4f} 0 0 0')
+        sub(sub(sub(collision, 'geometry'), 'box'), 'size', ' '.join(f'{v:.4f}' for v in m.size))
+        return
     if m.path is None:
         include = sub(world, 'include')
-        sub(include, 'uri', m.uri)
+        folder = local_folder(m)
+        version = folder / VERSION_FILE
+        local = version.exists() and version.read_text().strip() == str(m.version)
+        sub(include, 'uri', str(folder) if local else m.uri)
         sub(include, 'name', name)
         sub(include, 'pose', pose)
         sub(include, 'static', 'true')
@@ -1234,6 +1380,8 @@ def main():
                         help='fewest search targets a world has')
     parser.add_argument('--extra-target-chance', type=float, default=defaults.extra_target_chance,
                         help='chance of each further room also holding a target, once the minimum is placed (0 to 1)')
+    parser.add_argument('--target-difficulty', choices=TARGET_DIFFICULTIES, default=defaults.target_difficulty,
+                        help='easy: anywhere on the floor; medium: near furniture; hard: hidden in or under furniture')
     parser.add_argument('--detail', choices=DETAIL_LEVELS, default=defaults.detail,
                         help='basic: furniture only; decorated: also paint, floors, rugs and posters; full: also props')
     parser.add_argument('--no-furniture', action='store_true',
@@ -1258,7 +1406,8 @@ def main():
         print(f'  room_{i}: {kind:<12} x={room.x:.1f} y={room.y:.1f} size={room.w:.1f} x {room.h:.1f} m, '
               f'{door_count[i]} door(s), {len(furniture[i])} furniture')
     for k, (i, p) in enumerate(targets):
-        print(f'  target_{k}: in room_{i} ({types[i]}) at x={p.x:.2f} y={p.y:.2f}')
+        where = f', hidden in the {p.on.model.name}' if p.on else ''
+        print(f'  target_{k}: in room_{i} ({types[i]}) at x={p.x:.2f} y={p.y:.2f}{where}')
     if not targets:
         print('  No target in this world.')
     for k, spawn in enumerate(spawns):

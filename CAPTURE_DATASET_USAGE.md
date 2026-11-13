@@ -3,6 +3,12 @@
 `capture_dataset.py` generates worlds, opens each one in Gazebo without a window, moves a camera around and saves
 images. It uses as many worlds as it needs to reach the number of images you ask for.
 
+Opening a world in Gazebo is the slow part, so the script first plans up to 3000 unused seeds (`--scan`, about a minute)
+and then opens the world that covers the most of what is still needed, again and again. Rare classes, found at most
+once per world (such as a chandelier, a toaster, the kitchen or the dining room), get up to 8 images of each object
+instead of `--per-target`, so their last few images don't each need another world. In plan-only tests this cut all
+44 object classes at 50 images each from 41 worlds to 10, and all 7 room types at 100 each from 41 worlds to 15.
+
 The first argument is what to photograph: `objects` or `rooms`. `--count` is required.
 
 Use Ubuntu 24.04 with ROS 2 Jazzy and `ros-jazzy-ros-gz`, as described in the [README](README.md), and run it from this
@@ -37,14 +43,12 @@ python3 capture_dataset.py objects --assets Sofa "Dining Chair" Toilet --count 2
 
 Models (props included):
 
-`Armchair`, `Backpack`, `Bathtub`, `Bed`, `BedsideTable`, `Black_and_Decker_TR3500SD_2Slice_Toaster`, `Bookshelf`,
-`Cabinet`, `Chandelier_01`, `CoffeeTable`, `Dining Chair`, `Drawer`, `KitchenCountertop`, `KitchenSink`,
-`LampAndStand`, `Lovable_Huggable_Cuddly_Boutique_Teddy_Bear_Beige`, `NormalBed`, `Oven`, `Refrigerator`, `Sofa`,
-`SquareShelf`, `TVStand`, `Table`, `Target`, `Television_01`, `Threshold_Dinner_Plate_Square_Rim_White_Porcelain`,
-`Toilet`, `TrashBin`, `Ukulele_01`, `alarm_clock_01`, `all_purpose_cleaner`, `cardboard_box_01`, `ceramic_vase_01`,
-`hanging_picture_frame_01`, `hanging_picture_frame_02`, `modern_ceiling_lamp_01`, `ornate_mirror_01`,
-`potted_plant_02`, `potted_plant_04`, `side_table_01`, `vintage_electric_kettle`, `wall_clock`, `wicker_basket_02`,
-`wooden_bowl_01`.
+`Armchair`, `Backpack`, `Bathtub`, `BedsideTable`, `Bookshelf`, `Cabinet`, `CardboardBox`, `CeilingLight`,
+`CoffeeTable`, `Dining Chair`, `Drawer`, `KitchenCountertop`, `KitchenSink`, `LampAndStand`, `Mirror`, `NormalBed`,
+`Oven`, `Refrigerator`, `Sofa`, `SquareShelf`, `TVStand`, `Table`, `Target`, `Television_01`,
+`Threshold_Dinner_Plate_Square_Rim_White_Porcelain`, `Toilet`, `TrashBin`, `Ukulele_01`, `alarm_clock_01`,
+`all_purpose_cleaner`, `ceramic_vase_01`, `hanging_picture_frame_01`, `hanging_picture_frame_02`, `potted_plant_04`,
+`side_table_01`, `vintage_electric_kettle`, `wall_clock`, `wooden_bowl_01`.
 
 `Target` is the search target. Every world has at least three, so it's quick to collect:
 
@@ -82,14 +86,17 @@ python3 capture_dataset.py objects --count 100 --image-size 640 480 --fov 70 --p
 | `--types` | Room types to photograph (`rooms` only) | All |
 | `--count` | Images of each model or room type | Required |
 | `--split` | `train` or `test` | `train` |
-| `--per-target` | Images of each individual object or room before moving on | 3 |
+| `--per-target` | Images of each individual object or room before moving on. Rare classes get up to 8 | 3 |
+| `--scan` | Unused seeds to plan before capturing; the most useful are opened first. More seeds means fewer worlds but a longer wait at the start | 3000 |
 | `--image-size W H` | Image size in pixels | 320 240 |
 | `--fov` | Horizontal field of view in degrees | About 69 |
 | `--pitch` | Degrees below flat, or two values for a random range | Objects: aimed at the object. Rooms: about 20 |
 | `--camera-height` | Metres above the floor, or two values for a random range. Must stay below the 2.5 m walls | 0.5 to 1.8 |
 | `--output` | Dataset folder | `dataset` |
 | `--used-seeds` | Seed tracking file | `used_seeds.txt` |
+| `--target-difficulty` | How hidden the search targets are: `easy`, `medium` or `hard` (see `WORLD_CONSTRAINTS.md`). For a hidden target the camera only goes where the hiding place can be seen from, such as above the bed or in front of the shelf | `easy` |
 | `--detail` | How dressed the rooms are: `basic`, `decorated` or `full`. Props only appear at `full`, so asking for one at a lower level finds none | `full` |
+| `--render-engine` | Gazebo render engine, such as `ogre` when the VM uses the Mac's graphics. The control panel's setting is passed here | Gazebo's own, `ogre2` |
 | `--plan-only` | Summarise the shots without Gazebo, and without recording seeds | Off |
 
 The image size and field of view defaults match the drone's camera. To see how many worlds a run will need without
@@ -109,7 +116,8 @@ python3 capture_dataset.py objects --count 50 --plan-only
 - A seed listed in `used_seeds.txt` is never captured again, across runs, modes and splits.
 - Commit `used_seeds.txt` so the team shares it.
 - Two people capturing at the same time will pick the same seeds. Take turns, then share the updated file.
-- Seeds are chosen lowest first. A seed is recorded once its world has loaded, just before its first image.
+- Seeds are chosen by how much they cover, not in order, so the used seeds won't be consecutive. A seed is recorded
+  once its world has loaded, just before its first image. Seeds that were planned but not opened stay unused.
 - Each run adds `--count` new images. It doesn't count images already in the folder.
 
 ## Output
@@ -130,25 +138,25 @@ The folder name is the label. `metadata.jsonl` has one line per image, with its 
 room, subject (the room or model's name in the world), camera pose, and `search_targets_in_room`: how many search
 targets are in the same room.
 
-`subject_box` gives where the subject is, in world coordinates (metres and radians, like `camera`):
+`position` gives where the subject is, in metres, rounded to match what `generate_world.py` prints for the same seed:
 
-| Field | Meaning |
-| --- | --- |
-| `x`, `y`, `z` | Centre of the subject's bounding box. Items on furniture, on walls or on the ceiling have a higher `z` |
-| `yaw` | How far the box is turned about the vertical axis |
-| `size_x`, `size_y`, `size_z` | Size of the box along its own axes, before turning |
-
-For an object, the box is the model's measured bounding box. For a room, it is the room's floor area and the wall
-height, with `yaw` 0.
+| Subject | Fields | Matches the generator's line |
+| --- | --- | --- |
+| Object or target | `x`, `y`: the model's origin | `target_0: in room_5 (bathroom) at x=0.79 y=-3.30` |
+| Room | `x`, `y`: the room's corner with the lowest x and y; `width`, `depth`: its size | `room_5: bathroom x=0.5 y=-4.0 size=3.0 x 3.5 m` |
 
 Example line (wrapped here):
 
 ```json
-{"image": "objects/Bed/seed000005_room7_001.png", "label": "Bed", "seed": 5, "generator_version": "0.11",
- "room": 7, "room_type": "bedroom", "search_targets_in_room": 0, "subject": "room_7_bed_0",
- "subject_box": {"x": -3.695, "y": 5.684, "z": 0.385, "yaw": 1.5708, "size_x": 2.26, "size_y": 2.47, "size_z": 0.77},
- "camera": {"x": -1.399, "y": 3.994, "z": 0.839, "yaw": 2.507, "pitch": 0.1579, "fov": 1.2, "width": 320, "height": 240}}
-``` `dataset/` is ignored by git.
+{"image": "objects/Target/seed000007_room1_000.png", "label": "Target", "seed": 7, "generator_version": "0.14",
+ "room": 1, "room_type": "living_room", "search_targets_in_room": 1, "subject": "target_0",
+ "position": {"x": -6.52, "y": -2.69},
+ "camera": {"x": -6.51, "y": -1.566, "z": 1.75, "yaw": -1.7678, "pitch": 0.8238, "fov": 1.2, "width": 320, "height": 240}}
+```
+
+Images captured before this change have a `subject_box` field instead, with the bounding box centre, yaw and size.
+
+`dataset/` is ignored by git.
 
 ## Limitations
 
@@ -157,7 +165,8 @@ Example line (wrapped here):
 - Room and furniture images can also show a search target. Use `search_targets_in_room` to find or drop them; it
   counts targets in the room, not whether one is actually in view.
 - Worlds from generator version 0.12 have a ceiling. Earlier images show sky where the ceiling would be.
-- Capture always uses the default world settings. Seeds that can't produce a valid world are skipped.
+- Capture uses the default world settings, apart from `--detail` and `--target-difficulty`. Seeds that can't
+  produce a valid world are skipped.
 - Gazebo restarts for each world, and rendering is slow without a GPU.
 
 ## Common problems
@@ -168,5 +177,5 @@ Example line (wrapped here):
 | `libEGL warning` | No GPU, so Gazebo is rendering in software | Ignore it, but expect slow rendering |
 | `No image from the camera` | Gazebo isn't producing camera images | Check the Gazebo output above it, and that rendering works |
 | `Could not move the camera` | Gazebo rejected or didn't answer the move | Check the Gazebo output above it |
-| `worlds in a row had no valid shot` | The camera settings make the shots impossible, such as a steep fixed `--pitch` | Change `--pitch` or `--camera-height` |
-| `Ran out of training seeds` | Every seed from 0 to 49999 is used | Decide with the team how to extend the range |
+| `No planned world has a valid shot for` | No planned seed has a shot of what's still needed: the camera settings make the shots impossible (such as a steep fixed `--pitch`), or the class doesn't appear at this `--detail` | Change the camera settings, or use `--detail full` for props |
+| `Ran out of train seeds` | Every seed from 0 to 49999 is used | Decide with the team how to extend the range |

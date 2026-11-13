@@ -1,6 +1,6 @@
 # World constraints
 
-The rules `generate_world.py` follows when it builds a world, written for generator version 0.13.
+The rules `generate_world.py` follows when it builds a world, written for generator version 0.16.
 The numbers are defaults. Those with a flag can be changed from the command line; the rest are constants
 at the top of `generate_world.py`. Furniture rules are in `furniture_catalogue.py`.
 
@@ -85,17 +85,17 @@ at every level.
 
 | Level | What the rooms get | Items per world |
 | --- | --- | --- |
-| `basic` | Furniture only, exactly as generator 0.12 made it | about 35 |
+| `basic` | Furniture only | about 35 |
 | `decorated` | Furniture, plus paint, floor colours, rugs, mats and posters | about 35 |
-| `full` (default) | All of that, plus props | about 80 |
+| `full` (default) | All of that, plus props | about 77 |
 
 The Fuel furniture is the 19 models listed first in `furniture_catalogue.py` (`FURNITURE`); everything else in the
 catalogue is a prop.
 
 ## Furniture and props
 
-Props are only placed at the `full` detail level. Furniture and some props come from Gazebo Fuel and are pinned to
-specific versions. Other props are Poly Haven models stored in `models/props/`. Sources and licences are in `models/props/CREDITS.md`. `--no-furniture` leaves
+Props are only placed at the `full` detail level. Furniture and some props come from Gazebo Fuel, pinned to specific
+versions and stored in `models/fuel/` (re-run `fetch_fuel_models.py` after changing one). Other props are Poly Haven models stored in `models/props/`. Sources and licences are in `models/props/CREDITS.md`. `--no-furniture` leaves
 all of them out.
 
 ### Placement
@@ -118,10 +118,10 @@ all of them out.
 
 | Room | Required | Optional (chance) |
 | --- | --- | --- |
-| Bedroom | Double bed, or single if it won't fit | Bedside tables 1–2 (90%), drawer (60%), alarm clock on a bedside table (50%), small plant on a bedside table (30%), teddy on the drawer (30%), floor lamp (30%), guitar (30%), backpack (40%), basket (30%), large plant (30%), mirror (40%), ceiling light (90%) |
-| Bathroom | Toilet | Bathtub (80%), cleaning bottle (40%), basket (30%), mirror (70%), ceiling light (80%) |
-| Kitchen | Oven, fridge | Countertop (90%), sink (90%), kettle (70%), toaster (50%) and fruit bowl (50%) on the countertop, bin (70%), wall clock (40%), ceiling light (90%) |
-| Dining room | Table in the centre | Chairs 2–6 facing the table (always tried), cabinet (50%), 2–4 plates (70%) and a vase (50%) on the table, small plant on the cabinet (40%), large plant (40%), wide picture (60%), chandelier or ceiling light (90%) |
+| Bedroom | Single bed | Bedside tables 1–2 (90%), drawer (60%), alarm clock on a bedside table (50%), small plant on a bedside table (30%), floor lamp (30%), guitar (30%), backpack (40%), large plant (30%), mirror (40%), ceiling light (90%) |
+| Bathroom | Toilet | Bathtub (80%), cleaning bottle (40%), mirror (70%), ceiling light (80%) |
+| Kitchen | Oven, fridge | Countertop (90%), sink (90%), kettle (70%) and fruit bowl (50%) on the countertop, bin (70%), wall clock (40%), ceiling light (90%) |
+| Dining room | Table in the centre | Chairs 2–6 facing the table (always tried), cabinet (50%), 2–4 plates (70%) and a vase (50%) on the table, small plant on the cabinet (40%), large plant (40%), wide picture (60%), ceiling light (90%) |
 | Living room | Sofa | Coffee table in front of the sofa (80%), armchairs 1–2 (70%), TV stand (60%), bookshelf (50%), TV on the stand (90%), vase on the coffee table (40%), small plant on the bookshelf (40%), large plant (60%), floor lamp (50%), side table (40%), picture (50%), wide picture (50%), wall clock (30%), ceiling light (90%) |
 | Cupboard | 1–3 shelves (at least 1 must fit) | Bookshelf (50%), 1–2 cardboard boxes (70%), cleaning bottle (50%) |
 | Corridor | None | Picture (50%), wide picture (40%), mirror (30%), wall clock (30%), ceiling light (90%). The floor stays clear for flying |
@@ -129,7 +129,12 @@ all of them out.
 Chairs are not required, so a dining room can end up with fewer than two if they do not fit. This is rare: 3 of
 764 dining rooms across 1,000 seeds had a single chair, and none had zero.
 
-With default settings a world has about 80 furniture items and props.
+With default settings a world has about 77 furniture items and props.
+
+To keep worlds quick to load, heavy downloaded models were replaced in generator 0.16: the double bed by the single
+bed, the large plant by the small plant scaled up 2.5 times, and the mirror, ceiling light and cardboard box by
+simple box-built versions. The chandelier, toaster and basket were dropped. A typical world went from about 600,000
+triangles to about 180,000.
 
 ### When required furniture won't fit
 
@@ -166,9 +171,30 @@ rule except where noted.
 - A room only gets a second target if there are too few rooms otherwise, as in very small maps.
 - If there is not enough free floor outside the start room for the minimum, the generator stops with an error. Maps
   of only one or two rooms always fail this.
-- The target is a 0.43 m figure, `models/target/meccha_chameleon.glb`, standing on the floor at a random angle.
-- It goes on free floor: inside the room, at least 0.1 m from furniture and other targets, and out of the doorway
-  areas.
+- The target is a 0.43 m figure, `models/target/meccha_chameleon.glb`. Targets in the same room stay at least 0.1 m
+  apart.
+
+### Target difficulty
+
+`--target-difficulty` sets how hidden the targets are. Everything else in the world is the same at every level.
+
+| Level | Where targets go | Default seeds 0–399 |
+| --- | --- | --- |
+| `easy` (default) | Anywhere on free floor, upright at a random angle: inside the room, at least 0.1 m from furniture, and out of the doorway areas. Exactly as before difficulty levels existed | median 0.58 m from the nearest furniture; 26% within 0.3 m |
+| `medium` | Free floor with the same rules, but 40 possible spots are compared and ones close to furniture are much more likely (a spot 0.25 m further away is 2.7 times less likely) | median 0.25 m; 60% within 0.3 m |
+| `hard` | Hidden in or under furniture where the room has somewhere to hide, otherwise as `medium`. Rooms with a hiding place are visited first | 89% hidden |
+
+Hiding places for `hard`, measured from each model's mesh:
+
+| Furniture | How the target hides | Seen from |
+| --- | --- | --- |
+| Single bed | Upright inside the bed, with only its top 6–14 cm poking out of the mattress | Above the bed |
+| Bathtub | Standing in the bath, its head just below the rim | Above the rim |
+| Dining table | Standing under the table, among the chair legs | Under the table top |
+| Coffee table | Lying on its side under the table | Under the table top |
+| Bookshelf | Lying on its side on one of the three shelves | In front of the shelf |
+
+A hidden target is placed inside its furniture, so it ignores the usual spacing from that one piece.
 - Its collision is a box around the figure. The world file points to the mesh by its full path on the machine that
   generated it.
 
