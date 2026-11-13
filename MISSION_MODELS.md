@@ -86,7 +86,11 @@ Records check their own fields when they are created and raise `ValueError` nami
 - `Point3`, quaternion and covariance values must be finite numbers (no NaN or infinity).
 - A quaternion has exactly 4 values and is not all zeros. A covariance is `None` or 36 values.
 - Label scores are within [0, 1]. Battery and progress fractions are `None` or within [0, 1].
-- `Provenance.revision`, `Assignment.attempt` and `Assignment.version` are integers of at least 1.
+- `Provenance.revision`, `Assignment.attempt`, `Assignment.version` and
+  `Task.max_attempts` are integers of at least 1. `Task.priority` is an integer.
+- Policy versions on `UAV` and `Assignment` are `None` or integers of at least 1.
+  `Task.progress_timeout_s` is `None` or a positive finite number.
+  `Assignment.failure_reason` is `None` or a string. `Condition.threshold` is `None` or finite.
 - A missing covariance, world pose, score or battery stays `None`. It is not filled with 0.
 
 ## Time and clocks
@@ -102,10 +106,14 @@ receipt times on the coordinator's own clock.
 
 `Provenance.origin` is `operational` for evidence mission control may act on, and
 `evaluation_only` for offline labels such as `dataset/train/metadata.jsonl` or the
-`/evaluation/.../ground_truth` topic. An operational `UAV` or `Observation` cannot hold a
-pose whose provenance is `evaluation_only`, so copying a labelled pose into it raises
-`ValueError`. `WorldState` rejects any evaluation-only observation, object, risk, map or
-nested pose.
+`/evaluation/.../ground_truth` topic. An operational `UAV`, `Observation`, `TrackedObject`
+or `Task` (its `goal.waypoint`) cannot hold a pose whose provenance is `evaluation_only`,
+so copying a labelled pose into it raises `ValueError`. `WorldState` rejects an
+evaluation-only observation, object, risk or map, and also checks the nested UAV poses,
+observation and object world poses, and task goal waypoints.
+
+Origin is trusted as written. Code that deliberately sets `origin` to `operational` on a
+labelled pose, or a saved file edited by hand, passes these checks.
 
 ## Saving and loading (JSON)
 
@@ -118,32 +126,43 @@ records inside them) to and from plain dictionaries, one pair of functions per r
 - `None` is saved as `null` and read back as `None`.
 - Tuples and frozensets are saved as lists (frozensets sorted).
 - A missing or extra field, an unknown enum value, a different format or a version other
-  than 1 raises `RecordError` (a `ValueError`) naming the record and field.
+  than the integer 1 (`true` and `1.0` are refused) raises `RecordError` (a `ValueError`)
+  naming the record and field.
 - NaN and infinity are refused when writing and when reading.
 
 `read_legacy_trace(path)` reads the lab's old `.jsonl` mission traces and
 `read_race_summary(path)` reads `uav-clearance-race-v1` files. Both return plain
 dictionaries and never rewrite the file.
 
-Shortened output of `python3 mission_example.py --output /tmp/mission-records.json`
-(the full file is about 200 lines; `uavs`, `tasks` and `observations` are left out here):
+First 24 lines of `python3 mission_example.py --output /tmp/mission-records.json`, copied
+unchanged. Keys are sorted, so `format` comes after `assignments`. The full file is 201
+lines; `observations`, `tasks`, `uavs` and `version` follow.
 
 ```json
 {
-  "format": "uav-mission-records",
-  "version": 1,
   "assignments": [
     {
-      "id": "assignment-1", "task_id": "task-1", "uav_id": "uav-1",
-      "role_profile_id": "finder-default", "behaviour_profile_id": "inspect-slow",
-      "attempt": 1, "version": 1, "status": "proposed",
-      "issued_at": {"clock_id": "simulation:mock-run-1", "seconds": 12.5},
-      "accepted_at": null, "last_progress_received": null,
-      "requested_policy_version": null, "applied_policy_version": null,
-      "failure_reason": null
+      "accepted_at": null,
+      "applied_policy_version": null,
+      "attempt": 1,
+      "behaviour_profile_id": "inspect-slow",
+      "failure_reason": null,
+      "id": "assignment-1",
+      "issued_at": {
+        "clock_id": "simulation:mock-run-1",
+        "seconds": 12.5
+      },
+      "last_progress_received": null,
+      "requested_policy_version": null,
+      "role_profile_id": "finder-default",
+      "status": "proposed",
+      "task_id": "task-1",
+      "uav_id": "uav-1",
+      "version": 1
     }
-  ]
-}
+  ],
+  "format": "uav-mission-records",
+  "observations": [
 ```
 
 ## Run the example
