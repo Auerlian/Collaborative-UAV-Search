@@ -18,7 +18,7 @@ from mission_models import (
     GuardResponse, HealthStatus, Provenance, Stamp, TaskResult, TaskStatus, UAV,
 )
 from model_io import (
-    RecordError, dump_records, load_records, read_legacy_trace, read_race_summary, read_records,
+    RecordError, condition_from_dict, condition_to_dict, dump_records, load_records, read_legacy_trace, read_race_summary, read_records,
     records_to_dict, save_records,
 )
 
@@ -225,6 +225,31 @@ class RejectionTests(unittest.TestCase):
         data["observations"][0]["world_pose"] = data["observations"][1]["world_pose"]
         with self.assertRaisesRegex(ValueError, "evaluation-only"):
             load_records(json.dumps(data))
+
+    def test_wrong_typed_fields_rejected_on_load(self):
+        cases = (
+            ("tasks", "priority", "high", "Task.priority"),
+            ("tasks", "priority", True, "Task.priority"),
+            ("tasks", "max_attempts", "x", "Task.max_attempts"),
+            ("tasks", "progress_timeout_s", "soon", "Task.progress_timeout_s"),
+            ("uavs", "applied_policy_version", "v", "UAV.applied_policy_version"),
+            ("assignments", "requested_policy_version", 0,
+             "Assignment.requested_policy_version"),
+            ("assignments", "failure_reason", 5, "Assignment.failure_reason"),
+        )
+        for collection, field, value, message in cases:
+            with self.subTest(field=field, value=value):
+                data = example_json()
+                data[collection][0][field] = value
+                with self.assertRaisesRegex(ValueError, message):
+                    load_records(json.dumps(data))
+
+    def test_string_threshold_rejected_on_load(self):
+        saved = condition_to_dict(Condition("fresh", CheckKind.POSE_FRESH, "uav-1", 2.0))
+        self.assertEqual(condition_from_dict(saved).threshold, 2.0)
+        saved["threshold"] = "2.0"
+        with self.assertRaisesRegex(ValueError, "Condition.threshold"):
+            condition_from_dict(saved)
 
     def test_label_pose_as_task_waypoint_rejected_on_load(self):
         data = example_json()

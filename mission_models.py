@@ -157,6 +157,29 @@ def _require_positive_int(value: object, name: str) -> None:
         raise ValueError(f"{name} must be an integer of at least 1")
 
 
+def _require_int(value: object, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+
+
+def _require_positive_int_or_none(value: object, name: str) -> None:
+    if value is not None:
+        _require_positive_int(value, name)
+
+
+def _require_positive_or_none(value: object, name: str) -> None:
+    if value is None:
+        return
+    _require_finite(value, name)
+    if value <= 0:
+        raise ValueError(f"{name} must be positive or None")
+
+
+def _require_str_or_none(value: object, name: str) -> None:
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{name} must be a string or None")
+
+
 def _require_pose_origin_matches(pose: PoseEstimate | None, owner: Provenance, name: str) -> None:
     """An operational record cannot carry an evaluation-only (labelled) pose."""
     if pose is None:
@@ -320,6 +343,7 @@ class UAV:
         if not isinstance(self.last_status, Provenance):
             raise ValueError("UAV.last_status must be a Provenance")
         _require_fraction_or_none(self.battery_fraction, "UAV.battery_fraction")
+        _require_positive_int_or_none(self.applied_policy_version, "UAV.applied_policy_version")
         _require_pose_origin_matches(self.pose_estimate, self.last_status, "UAV.pose_estimate")
 
 
@@ -350,8 +374,10 @@ class Condition:
             CheckKind.POSE_FRESH, CheckKind.HEARTBEAT_FRESH,
             CheckKind.POSITION_UNCERTAINTY_BELOW,
         }
+        if self.threshold is not None:
+            _require_finite(self.threshold, "Condition.threshold")
         if self.kind in threshold_checks:
-            if self.threshold is None or not isfinite(self.threshold) or self.threshold <= 0:
+            if self.threshold is None or self.threshold <= 0:
                 raise ValueError("Freshness/uncertainty checks need a positive threshold")
         elif self.threshold is not None:
             raise ValueError("This check does not take a threshold")
@@ -413,8 +439,9 @@ class Task:
         _require_text(self.id, "Task.id")
         if not self.completion_criteria:
             raise ValueError("Every task needs explicit completion criteria")
-        if self.max_attempts < 1:
-            raise ValueError("A task must allow at least one attempt")
+        _require_int(self.priority, "Task.priority")
+        _require_positive_int(self.max_attempts, "Task.max_attempts")
+        _require_positive_or_none(self.progress_timeout_s, "Task.progress_timeout_s")
         _require_fraction_or_none(self.progress_fraction, "Task.progress_fraction")
         _require_pose_origin_matches(self.goal.waypoint, self.created, "Task.goal.waypoint")
 
@@ -445,6 +472,11 @@ class Assignment:
         _require_text(self.behaviour_profile_id, "Assignment.behaviour_profile_id")
         _require_positive_int(self.attempt, "Assignment.attempt")
         _require_positive_int(self.version, "Assignment.version")
+        _require_positive_int_or_none(self.requested_policy_version,
+                                      "Assignment.requested_policy_version")
+        _require_positive_int_or_none(self.applied_policy_version,
+                                      "Assignment.applied_policy_version")
+        _require_str_or_none(self.failure_reason, "Assignment.failure_reason")
 
 
 # 6. BehaviourProfile: shared settings; Abdal/Jiahe/Ruixin implement execution.
