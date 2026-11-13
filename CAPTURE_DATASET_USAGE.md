@@ -43,12 +43,14 @@ python3 capture_dataset.py objects --assets Sofa "Dining Chair" Toilet --count 2
 
 Models (props included):
 
-`Armchair`, `Backpack`, `Bathtub`, `BedsideTable`, `Bookshelf`, `Cabinet`, `CardboardBox`, `CeilingLight`,
-`CoffeeTable`, `Dining Chair`, `Drawer`, `KitchenCountertop`, `KitchenSink`, `LampAndStand`, `Mirror`, `NormalBed`,
-`Oven`, `Refrigerator`, `Sofa`, `SquareShelf`, `TVStand`, `Table`, `Target`, `Television_01`,
-`Threshold_Dinner_Plate_Square_Rim_White_Porcelain`, `Toilet`, `TrashBin`, `Ukulele_01`, `alarm_clock_01`,
-`all_purpose_cleaner`, `ceramic_vase_01`, `hanging_picture_frame_01`, `hanging_picture_frame_02`, `potted_plant_04`,
-`side_table_01`, `vintage_electric_kettle`, `wall_clock`, `wooden_bowl_01`.
+`Armchair`, `Backpack`, `Bathtub`, `Bed`, `BedsideTable`, `Black_and_Decker_TR3500SD_2Slice_Toaster`, `Bookshelf`,
+`Cabinet`, `Chandelier_01`, `CoffeeTable`, `Dining Chair`, `Drawer`, `KitchenCountertop`, `KitchenSink`,
+`LampAndStand`, `Lovable_Huggable_Cuddly_Boutique_Teddy_Bear_Beige`, `NormalBed`, `Oven`, `Refrigerator`, `Sofa`,
+`SquareShelf`, `TVStand`, `Table`, `Target`, `Television_01`, `Threshold_Dinner_Plate_Square_Rim_White_Porcelain`,
+`Toilet`, `TrashBin`, `Ukulele_01`, `alarm_clock_01`, `all_purpose_cleaner`, `cardboard_box_01`, `ceramic_vase_01`,
+`hanging_picture_frame_01`, `hanging_picture_frame_02`, `modern_ceiling_lamp_01`, `ornate_mirror_01`,
+`potted_plant_02`, `potted_plant_04`, `side_table_01`, `vintage_electric_kettle`, `wall_clock`, `wicker_basket_02`,
+`wooden_bowl_01`.
 
 `Target` is the search target. Every world has at least three, so it's quick to collect:
 

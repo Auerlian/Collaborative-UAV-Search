@@ -6,13 +6,12 @@ from pathlib import Path
 import random
 import xml.etree.ElementTree as ET
 
-from fetch_fuel_models import VERSION_FILE, local_folder
-from furniture_catalogue import (BATHTUB, BOOKSHELF, CATALOGUE, COFFEE_TABLE, FURNITURE, Model, PICTURE_HEIGHTS,
+from furniture_catalogue import (BATHTUB, BED, BOOKSHELF, CATALOGUE, COFFEE_TABLE, FURNITURE, Model, PICTURE_HEIGHTS,
                                  SINGLE_BED, TABLE)
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.16'
+GENERATOR_VERSION = '0.14'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -137,6 +136,7 @@ class HidingSpot:
 
 # Measured from the meshes: mattress tops, the bath's inner floor, table undersides and the bookshelf's boards.
 HIDING_SPOTS = {
+    BED: [HidingSpot('poke', (-0.44, 0.76), (-0.9, 0.3), (0.52,), ('above', 0.6))],
     SINGLE_BED: [HidingSpot('poke', (-0.5, 0.8), (-0.3, 0.3), (0.50,), ('above', 0.58))],
     BATHTUB: [HidingSpot('stand', (-0.55, 0.55), (-0.18, 0.22), (0.12,), ('above', 0.75))],
     TABLE: [HidingSpot('stand', (-0.5, 0.5), (-0.22, 0.22), (0.0,), ('below', 0.95))],
@@ -1216,35 +1216,14 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
 def placed_model(world, name, p):
     """Append a placed model: an include for a Fuel model, or for a local mesh a static model with a box to bump into.
 
-    A Fuel model is included from its copy in models/fuel/ (see fetch_fuel_models.py) when that copy is at the
-    pinned version, and from Fuel otherwise. The world file points to local files by their full path on the machine
-    that generated it.
+    The world file points to a local mesh by its full path on the machine that generated it.
     """
     m = p.model
     origin_z = p.origin_z if p.origin_z is not None else p.z - m.base
     pose = f'{p.x:.3f} {p.y:.3f} {origin_z:.3f} 0 {p.pitch:.4f} {p.yaw:.4f}'
-    if m.boxes:
-        model = sub(world, 'model', name=name)
-        sub(model, 'static', 'true')
-        sub(model, 'pose', pose)
-        link = sub(model, 'link', name='link')
-        for k, (centre, size, colour) in enumerate(m.boxes):
-            visual = sub(link, 'visual', name=f'v{k}')
-            sub(visual, 'pose', ' '.join(f'{v:.4f}' for v in centre) + ' 0 0 0')
-            sub(sub(sub(visual, 'geometry'), 'box'), 'size', ' '.join(f'{v:.4f}' for v in size))
-            material = sub(visual, 'material')
-            sub(material, 'ambient', colour_text(colour))
-            sub(material, 'diffuse', colour_text(colour))
-        collision = sub(link, 'collision', name='collision')
-        sub(collision, 'pose', f'{m.centre[0]:.4f} {m.centre[1]:.4f} {m.base + m.size[2] / 2:.4f} 0 0 0')
-        sub(sub(sub(collision, 'geometry'), 'box'), 'size', ' '.join(f'{v:.4f}' for v in m.size))
-        return
     if m.path is None:
         include = sub(world, 'include')
-        folder = local_folder(m)
-        version = folder / VERSION_FILE
-        local = version.exists() and version.read_text().strip() == str(m.version)
-        sub(include, 'uri', str(folder) if local else m.uri)
+        sub(include, 'uri', m.uri)
         sub(include, 'name', name)
         sub(include, 'pose', pose)
         sub(include, 'static', 'true')
