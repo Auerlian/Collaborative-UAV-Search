@@ -36,10 +36,10 @@ Use `--no-gui` for server-only Gazebo; sensor rendering still needs a working re
 Keep the same ROS_DOMAIN_ID in both terminals; use different IDs for simultaneous team tests.
 
 ## Shared mission records
-`mission_models.py` and `coordination_kernel.py` define the plain-Python mission records
-(no ROS needed). `model_io.py` saves and reads them as JSON. See
-[MISSION_MODELS.md](MISSION_MODELS.md) for field meanings and run
-`python3 mission_example.py` for a small mock example.
+
+Run `python3 mission_example.py` to save and reload a small mock mission.
+[Shared mission records](MISSION_MODELS.md) explains the fields and checks.
+
 ## The six files
 
 | File | Purpose |
