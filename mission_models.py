@@ -125,6 +125,38 @@ class EvidenceOrigin(str, Enum):
     EVALUATION_ONLY = "evaluation_only"
 
 
+class MissionStatus(str, Enum):
+    RUNNING = "running"
+    COMPLETED = "completed"
+    ABORTED = "aborted"
+    TIMED_OUT = "timed_out"
+    EXHAUSTED = "exhausted"  # Nothing left to try, target not verified.
+
+
+# Small input checks used by the records below. Each raises ValueError naming the field.
+def _require_text(value: object, name: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a nonempty string")
+
+
+def _require_finite(value: object, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        raise ValueError(f"{name} must be a finite number")
+
+
+def _require_fraction_or_none(value: object, name: str) -> None:
+    if value is None:
+        return
+    _require_finite(value, name)
+    if not 0 <= value <= 1:
+        raise ValueError(f"{name} must be within [0, 1] or None")
+
+
+def _require_positive_int(value: object, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be an integer of at least 1")
+
+
 # Supporting value records. Their producers own their interpretation.
 @dataclass(frozen=True)
 class Stamp:
@@ -143,12 +175,25 @@ class Provenance:
     revision: int
     origin: EvidenceOrigin = EvidenceOrigin.OPERATIONAL
 
+    def __post_init__(self) -> None:
+        _require_text(self.producer, "Provenance.producer")
+        if not isinstance(self.observed_at, Stamp):
+            raise ValueError("Provenance.observed_at must be a Stamp")
+        _require_positive_int(self.revision, "Provenance.revision")
+        if not isinstance(self.origin, EvidenceOrigin):
+            raise ValueError("Provenance.origin must be an EvidenceOrigin")
+
 
 @dataclass(frozen=True)
 class Point3:
     x: float
     y: float
     z: float
+
+    def __post_init__(self) -> None:
+        _require_finite(self.x, "Point3.x")
+        _require_finite(self.y, "Point3.y")
+        _require_finite(self.z, "Point3.z")
 
 
 @dataclass(frozen=True)
@@ -162,10 +207,22 @@ class PoseEstimate:
     covariance: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
-        if not self.frame_id:
-            raise ValueError("Pose frame is required")
-        if self.covariance is not None and len(self.covariance) != 36:
-            raise ValueError("Pose covariance must contain 36 entries")
+        if not isinstance(self.position, Point3):
+            raise ValueError("Pose position must be a Point3")
+        _require_text(self.frame_id, "Pose frame_id")
+        if not isinstance(self.provenance, Provenance):
+            raise ValueError("Pose provenance must be a Provenance")
+        if not isinstance(self.quaternion_xyzw, tuple) or len(self.quaternion_xyzw) != 4:
+            raise ValueError("Pose quaternion must be a tuple of 4 values (x, y, z, w)")
+        for value in self.quaternion_xyzw:
+            _require_finite(value, "Pose quaternion value")
+        if all(value == 0 for value in self.quaternion_xyzw):
+            raise ValueError("Pose quaternion cannot be all zeros")
+        if self.covariance is not None:
+            if not isinstance(self.covariance, tuple) or len(self.covariance) != 36:
+                raise ValueError("Pose covariance must be a tuple of 36 entries")
+            for value in self.covariance:
+                _require_finite(value, "Pose covariance value")
 
 
 @dataclass(frozen=True)
@@ -186,6 +243,9 @@ class LabelHypothesis:
     calibrated_probability: bool = False
 
     def __post_init__(self) -> None:
+        _require_text(self.label, "LabelHypothesis.label")
+        _require_text(self.model_id, "LabelHypothesis.model_id")
+        _require_finite(self.score, "LabelHypothesis.score")
         if not 0 <= self.score <= 1:
             raise ValueError("Normalised label score must be within [0, 1]")
 
@@ -209,6 +269,14 @@ class Goal:
     target_id: str | None = None
     waypoint: PoseEstimate | None = None
     viewpoint_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.region_id is not None:
+            _require_text(self.region_id, "Goal.region_id")
+        if self.target_id is not None:
+            _require_text(self.target_id, "Goal.target_id")
+        for viewpoint_id in self.viewpoint_ids:
+            _require_text(viewpoint_id, "Goal viewpoint id")
 
 
 @dataclass(frozen=True)
@@ -235,7 +303,13 @@ class UAV:
     pose_estimate: PoseEstimate | None = None
     active_assignment_id: str | None = None
     applied_policy_version: int | None = None
-    battery_fraction: float | None = None
+    battery_fraction: float | None = None  # None means not reported.
+
+    def __post_init__(self) -> None:
+        _require_text(self.id, "UAV.id")
+        if not isinstance(self.last_status, Provenance):
+            raise ValueError("UAV.last_status must be a Provenance")
+        _require_fraction_or_none(self.battery_fraction, "UAV.battery_fraction")
 
 
 # 2. RoleProfile: James; agree behaviour boundaries with the relevant owners.
@@ -325,10 +399,12 @@ class Task:
     result: TaskResult | None = None
 
     def __post_init__(self) -> None:
+        _require_text(self.id, "Task.id")
         if not self.completion_criteria:
             raise ValueError("Every task needs explicit completion criteria")
         if self.max_attempts < 1:
             raise ValueError("A task must allow at least one attempt")
+        _require_fraction_or_none(self.progress_fraction, "Task.progress_fraction")
 
 
 # 5. Assignment: James; reviewed with Abdal and Jiahe.
@@ -348,6 +424,15 @@ class Assignment:
     requested_policy_version: int | None = None
     applied_policy_version: int | None = None
     failure_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_text(self.id, "Assignment.id")
+        _require_text(self.task_id, "Assignment.task_id")
+        _require_text(self.uav_id, "Assignment.uav_id")
+        _require_text(self.role_profile_id, "Assignment.role_profile_id")
+        _require_text(self.behaviour_profile_id, "Assignment.behaviour_profile_id")
+        _require_positive_int(self.attempt, "Assignment.attempt")
+        _require_positive_int(self.version, "Assignment.version")
 
 
 # 6. BehaviourProfile: shared settings; Abdal/Jiahe/Ruixin implement execution.
@@ -488,6 +573,16 @@ class Observation:
     label_hypotheses: tuple[LabelHypothesis, ...] = ()
     world_pose: PoseEstimate | None = None  # Absent until projection is supported.
 
+    def __post_init__(self) -> None:
+        _require_text(self.id, "Observation.id")
+        _require_text(self.kind, "Observation.kind")
+        _require_text(self.source_uav_id, "Observation.source_uav_id")
+        if not isinstance(self.provenance, Provenance):
+            raise ValueError("Observation.provenance must be a Provenance")
+        _require_text(self.sensor_frame_id, "Observation.sensor_frame_id")
+        _require_text(self.payload_schema, "Observation.payload_schema")
+        _require_text(self.payload_ref, "Observation.payload_ref")
+
 
 # 13. TrackedObject: Ruixin tracking; world positioning agreed with Ahmad.
 @dataclass(frozen=True)
@@ -508,12 +603,17 @@ class TrackedObject:
 class Mission:
     id: str
     objective: str
-    status: str
+    status: MissionStatus
     started_at: Stamp
     completion_criteria: tuple[Condition, ...]
     time_budget_s: float | None = None
     active_task_ids: tuple[str, ...] = ()
     abort_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_text(self.id, "Mission.id")
+        if not isinstance(self.status, MissionStatus):
+            raise ValueError("Mission.status must be a MissionStatus, not a plain string")
 
 
 # 15. RegionReservation: James allocates; executor must obey entry/release rules.

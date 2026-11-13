@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
-from coordination_kernel import ASSIGNMENT_STATUS_FOR_PHASE, Phase
+from coordination_kernel import ASSIGNMENT_STATUS_FOR_PHASE, Phase, age
 from mission_example import build_example_records
-from mission_models import AssignmentStatus, TaskStatus
+from mission_models import (
+    AssignmentStatus, LabelHypothesis, Mission, MissionStatus, Point3, PoseEstimate, Provenance,
+    Stamp, TaskStatus,
+)
 
 
 class StateMeaningTests(unittest.TestCase):
@@ -31,6 +35,86 @@ class StateMeaningTests(unittest.TestCase):
         observation = build_example_records()["observations"][0]
         self.assertIsNone(observation.world_pose)
         self.assertIsNone(build_example_records()["uavs"][0].pose_estimate.covariance)
+
+
+def example_pose() -> PoseEstimate:
+    return build_example_records()["uavs"][0].pose_estimate
+
+
+class InputValidationTests(unittest.TestCase):
+    def test_point_rejects_nan_and_infinity(self):
+        for bad in (float("nan"), float("inf"), -float("inf")):
+            with self.assertRaises(ValueError):
+                Point3(bad, 0.0, 0.0)
+        with self.assertRaises(ValueError):
+            Point3(True, 0.0, 0.0)
+
+    def test_quaternion_shape_and_values(self):
+        pose = example_pose()
+        for bad in ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0, float("nan")),
+                    (0.0, 0.0, 0.0, float("inf")), (0.0, 0.0, 0.0, 0.0)):
+            with self.assertRaises(ValueError):
+                replace(pose, quaternion_xyzw=bad)
+
+    def test_covariance_shape_and_values(self):
+        pose = example_pose()
+        with self.assertRaises(ValueError):
+            replace(pose, covariance=(0.0,) * 35)
+        with self.assertRaises(ValueError):
+            replace(pose, covariance=(0.0,) * 35 + (float("nan"),))
+        self.assertEqual(len(replace(pose, covariance=(0.1,) * 36).covariance), 36)
+
+    def test_label_score_range(self):
+        for bad in (1.5, -0.1, float("nan")):
+            with self.assertRaises(ValueError):
+                LabelHypothesis("pink_block", bad, "mock-detector-v0")
+        with self.assertRaises(ValueError):
+            LabelHypothesis("", 0.5, "mock-detector-v0")
+
+    def test_required_identifiers(self):
+        uav = build_example_records()["uavs"][0]
+        with self.assertRaises(ValueError):
+            replace(uav, id="")
+        with self.assertRaises(ValueError):
+            Provenance("", Stamp(1.0, "simulation:mock-run-1"), 1)
+        with self.assertRaises(ValueError):
+            Provenance("mock", Stamp(1.0, "simulation:mock-run-1"), 0)
+        assignment = build_example_records()["assignments"][0]
+        with self.assertRaises(ValueError):
+            replace(assignment, task_id=" ")
+        with self.assertRaises(ValueError):
+            replace(assignment, attempt=0)
+
+    def test_fractions(self):
+        records = build_example_records()
+        with self.assertRaises(ValueError):
+            replace(records["uavs"][0], battery_fraction=1.2)
+        with self.assertRaises(ValueError):
+            replace(records["tasks"][0], progress_fraction=float("nan"))
+
+    def test_unknown_values_stay_none(self):
+        records = build_example_records()
+        self.assertIsNone(records["uavs"][0].battery_fraction)
+        self.assertIsNone(records["uavs"][0].pose_estimate.covariance)
+        self.assertIsNone(records["observations"][0].world_pose)
+        self.assertIsNone(records["tasks"][0].progress_fraction)
+
+    def test_stamps_from_another_run_are_not_comparable(self):
+        self.assertIsNone(age(Stamp(5.0, "simulation:run-a"), Stamp(4.0, "simulation:run-b")))
+        self.assertIsNone(age(Stamp(4.0, "simulation:run-a"), Stamp(5.0, "simulation:run-a")))
+        self.assertEqual(age(Stamp(5.0, "simulation:run-a"), Stamp(4.0, "simulation:run-a")), 1.0)
+
+    def test_observation_from_another_run_is_not_fresh(self):
+        observation = build_example_records()["observations"][0]
+        now_other_run = Stamp(13.0, "simulation:mock-run-2")
+        self.assertIsNone(age(now_other_run, observation.provenance.observed_at))
+
+    def test_mission_status_must_be_enum(self):
+        start = Stamp(0.0, "simulation:mock-run-1")
+        with self.assertRaises(ValueError):
+            Mission("mission-1", "Find the target", "running", start, ())
+        mission = Mission("mission-1", "Find the target", MissionStatus.RUNNING, start, ())
+        self.assertEqual(mission.status, MissionStatus.RUNNING)
 
 
 if __name__ == "__main__":

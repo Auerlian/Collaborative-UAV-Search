@@ -74,6 +74,21 @@ The kernel tracks one attempt with `Phase`. `ASSIGNMENT_STATUS_FOR_PHASE` in
 The right-hand column is a description only. This branch has no code that changes task
 status from attempt phases; that belongs to task assignment.
 
+`MissionStatus` is the state of the whole mission: `running`, `completed` (target verified),
+`aborted`, `timed_out` (time budget used up) or `exhausted` (nothing left to try).
+`Mission.status` must be a `MissionStatus` member; a plain string is rejected.
+
+## Input checks
+
+Records check their own fields when they are created and raise `ValueError` naming the field.
+
+- IDs, producers, frames and payload references must be nonempty strings.
+- `Point3`, quaternion and covariance values must be finite numbers (no NaN or infinity).
+- A quaternion has exactly 4 values and is not all zeros. A covariance is `None` or 36 values.
+- Label scores are within [0, 1]. Battery and progress fractions are `None` or within [0, 1].
+- `Provenance.revision`, `Assignment.attempt` and `Assignment.version` are integers of at least 1.
+- A missing covariance, world pose, score or battery stays `None`. It is not filled with 0.
+
 ## Time and clocks
 
 `Stamp(seconds, clock_id)` is a time on one named clock. `age(now, earlier)` in
