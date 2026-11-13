@@ -610,6 +610,9 @@ class TrackedObject:
     verification_evidence_ids: tuple[str, ...] = ()
     supersedes_object_ids: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        _require_pose_origin_matches(self.world_pose, self.provenance, "TrackedObject.world_pose")
+
 
 # 14. Mission: James; team agrees success metrics and termination rules.
 @dataclass(frozen=True)

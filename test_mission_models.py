@@ -8,7 +8,7 @@ from coordination_kernel import ASSIGNMENT_STATUS_FOR_PHASE, Phase, age
 from mission_example import build_example_records
 from mission_models import (
     AssignmentStatus, EvidenceOrigin, LabelHypothesis, Mission, MissionStatus, Point3,
-    PoseEstimate, Provenance, Stamp, TaskStatus, WorldState,
+    PoseEstimate, Provenance, Stamp, TaskStatus, TrackedObject, WorldState,
 )
 
 
@@ -147,6 +147,15 @@ class InputValidationTests(unittest.TestCase):
         object.__setattr__(sneaky, "goal", replace(task.goal, waypoint=labelled))
         with self.assertRaises(ValueError):
             WorldState(1, start, mission, tasks=(sneaky,))
+
+    def test_labelled_pose_cannot_become_tracked_object_pose(self):
+        records = build_example_records()
+        live, labelled = records["observations"]
+        with self.assertRaisesRegex(ValueError, "TrackedObject.world_pose"):
+            TrackedObject("object-1", live.provenance, (), (live.id,),
+                          world_pose=labelled.world_pose)
+        unknown = TrackedObject("object-1", live.provenance, (), (live.id,))
+        self.assertIsNone(unknown.world_pose)
 
     def test_mission_status_must_be_enum(self):
         start = Stamp(0.0, "simulation:mock-run-1")
