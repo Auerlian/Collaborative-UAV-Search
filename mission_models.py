@@ -603,6 +603,9 @@ class MapSnapshot:
     origin: PoseEstimate
     data_ref: str  # Topic/cache reference; occupancy payload remains with mapping.
 
+    def __post_init__(self) -> None:
+        _require_pose_origin_matches(self.origin, self.provenance, "MapSnapshot.origin")
+
 
 # 12. Observation: common envelope; producer owns the typed payload contract.
 @dataclass(frozen=True)
@@ -713,6 +716,8 @@ class WorldState:
             records_with_provenance.append(self.map_snapshot)
         sources = [record.provenance for record in records_with_provenance]
         # Nested poses carry their own origin, so check them too.
+        if self.map_snapshot:
+            sources.append(self.map_snapshot.origin.provenance)
         for uav in self.uavs:
             sources.append(uav.last_status)
             if uav.pose_estimate is not None:
@@ -725,4 +730,3 @@ class WorldState:
                 sources.append(task.goal.waypoint.provenance)
         if any(source.origin != EvidenceOrigin.OPERATIONAL for source in sources):
             raise ValueError("Evaluation-only evidence cannot populate operational state")
-
