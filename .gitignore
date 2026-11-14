@@ -7,3 +7,4 @@ install/
 log/
 generated_world.sdf
 world.sdf
+.control_panel.json

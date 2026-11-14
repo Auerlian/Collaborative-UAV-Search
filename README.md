@@ -35,6 +35,11 @@ Test one at a time with `python3 test_drone.py --drone 1` (or 0 / 2).
 Use `--no-gui` for server-only Gazebo; sensor rendering still needs a working renderer.
 Keep the same ROS_DOMAIN_ID in both terminals; use different IDs for simultaneous team tests.
 
+## Shared mission records
+
+Run `python3 mission_example.py` to save and reload a small mock mission.
+[Shared mission records](MISSION_MODELS.md) explains the fields and checks.
+
 ## The six files
 
 | File | Purpose |

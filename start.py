@@ -51,6 +51,7 @@ def main():
     parser.add_argument('--drones', type=int, choices=(1, 3), default=1)
     parser.add_argument('--no-gui', action='store_true')
     parser.add_argument('--model', type=Path, default=ROOT / 'drone.sdf')
+    parser.add_argument('--render-engine', help='Gazebo render engine, such as ogre (default: Gazebo picks, ogre2)')
     args = parser.parse_args()
     if not shutil.which('gz') or not shutil.which('ros2'):
         parser.error('Run in Ubuntu with Gazebo installed and ROS 2 Jazzy sourced.')
@@ -63,7 +64,8 @@ def main():
             world_path = Path(folder) / 'world.sdf'
             make_world(args.model.resolve(), args.drones).write(world_path, encoding='unicode')
             processes.append(subprocess.Popen(
-                ['gz', 'sim', '-r'] + (['-s'] if args.no_gui else []) + [str(world_path)], env=env))
+                ['gz', 'sim', '-r'] + (['-s'] if args.no_gui else [])
+                + (['--render-engine', args.render_engine] if args.render_engine else []) + [str(world_path)], env=env))
             processes.append(subprocess.Popen(
                 ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge'] + bridge_topics(args.drones), env=env))
             print(f'Started {args.drones} drone(s). Ctrl+C closes the simulation.', flush=True)
