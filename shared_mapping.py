@@ -465,7 +465,13 @@ def apply_map_update(view: SharedMapView, update: CloudUpdate | GridUpdate) -> U
     if change is None:
         return UpdateResult(replace(view, layers=layers), True, reason)
     frames = {old.update.source.frame_id, source.frame_id}
-    changes = {**view.geometry_changes, **{frame: source.acquired_at for frame in frames}}
+    changes = dict(view.geometry_changes)
+    for frame in sorted(frames):
+        previous = changes.get(frame)
+        if previous is not None and previous.clock_id != source.acquired_at.clock_id:
+            return UpdateResult(view, False, f"{kind}: map clock changed for {frame}, needs reconciliation")
+        if previous is None or source.acquired_at.seconds > previous.seconds:
+            changes[frame] = source.acquired_at
     rooms, marked = _mark_for_review(view.rooms, frames)
     reason += f"; {change}; rooms needing review: {', '.join(marked) or 'none'}"
     return UpdateResult(replace(view, layers=layers, rooms=rooms, geometry_changes=changes),
@@ -473,10 +479,7 @@ def apply_map_update(view: SharedMapView, update: CloudUpdate | GridUpdate) -> U
 
 
 def _geometry_change(old: MapLayer | None, update: CloudUpdate | GridUpdate) -> str | None:
-    """A new frame or a different upstream revision means earlier geometry may have moved.
-
-    Without any upstream revision a correction cannot be detected, so none is reported.
-    """
+    """Compare the geometry metadata available from the map producer."""
     if old is None:
         return None
     before, after = old.update.source, update.source
@@ -485,6 +488,14 @@ def _geometry_change(old: MapLayer | None, update: CloudUpdate | GridUpdate) -> 
     if before.upstream_revision != after.upstream_revision:
         return (f"upstream revision changed from {before.upstream_revision} "
                 f"to {after.upstream_revision}")
+    previous = old.update
+    if isinstance(previous, GridUpdate) and isinstance(update, GridUpdate):
+        if (previous.resolution_m != update.resolution_m
+                or previous.width_cells != update.width_cells
+                or previous.height_cells != update.height_cells
+                or previous.origin.position != update.origin.position
+                or previous.origin.quaternion_xyzw != update.origin.quaternion_xyzw):
+            return "grid geometry changed"
     return None
 
 

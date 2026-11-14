@@ -3,6 +3,7 @@
 Run from the repository root: python3 -m unittest test_shared_mapping -v
 """
 import unittest
+from dataclasses import replace
 from math import sqrt
 
 from mission_models import EvidenceOrigin, Point3, Provenance, Region, Room, Stamp
@@ -320,6 +321,40 @@ class MapRevisionTests(unittest.TestCase):
         wrong_geometry = record_activity(view, activity("target_search", seconds=19.0,
                                                         geometry_revision=2))
         self.assertIn("geometry revision", wrong_geometry.reason)
+
+    def test_late_grid_correction_does_not_lower_review_cutoff(self):
+        view = self.surveyed_view(cloud(revision=1))
+        view = apply_map_update(view, grid(revision=1)).view
+        view = apply_map_update(view, cloud(sequence=2, sec=30, revision=2)).view
+        late_grid = apply_map_update(view, grid(sequence=2, sec=20, revision=2))
+        self.assertTrue(late_grid.applied)
+        self.assertEqual(late_grid.view.geometry_changes["map"], stamp(30))
+
+        late_report = record_activity(late_grid.view, activity(sequence=2, seconds=25))
+        coverage = late_report.view.rooms["room-a"].mapping_coverage
+        self.assertEqual(coverage.unresolved_region_ids, ("room-a:region",))
+
+    def test_grid_metadata_can_trigger_review_without_a_revision(self):
+        first = grid()
+        view = apply_map_update(view_with_room(), first).view
+        view = record_activity(view, activity(fraction=0.5)).view
+        same_geometry = grid(sequence=2, sec=15)
+        unchanged = apply_map_update(view, same_geometry).view
+        self.assertFalse(unchanged.rooms["room-a"].mapping_coverage.unresolved_region_ids)
+        changes = (
+            {"resolution_m": 0.2},
+            {"width_cells": 300},
+            {"height_cells": 300},
+            {"origin": replace(same_geometry.origin, position=Point3(1, 0, 0))},
+            {"origin": replace(same_geometry.origin, quaternion_xyzw=YAW_90)},
+        )
+        for fields in changes:
+            with self.subTest(fields=fields):
+                changed = apply_map_update(view, replace(same_geometry, **fields))
+                coverage = changed.view.rooms["room-a"].mapping_coverage
+                self.assertIn("grid geometry changed", changed.reason)
+                self.assertEqual(coverage.fraction, 0.5)
+                self.assertEqual(coverage.unresolved_region_ids, ("room-a:region",))
 
     def test_frame_change_marks_rooms_in_that_frame(self):
         view = self.surveyed_view(cloud(sequence=1))
