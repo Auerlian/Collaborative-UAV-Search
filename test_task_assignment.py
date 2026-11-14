@@ -447,5 +447,26 @@ class RetryTests(unittest.TestCase):
         self.assertNotEqual(self.entry().task.status, TaskStatus.COMPLETED)
 
 
+
+class ExampleTests(unittest.TestCase):
+    """The worked example: two tasks, three UAVs, one cancel and one retry."""
+
+    def test_retry_starts_only_after_the_cancelled_attempt_stopped(self):
+        from task_assignment_example import run_example
+        scheduler = run_example()
+        names = [(e["event"], e.get("attempt")) for e in scheduler.events]
+        stopped = names.index(("assignment_cancelled", "search-gallery/attempt-1"))
+        retried = names.index(("assignment_proposed", "search-gallery/attempt-2"))
+        late = names.index(("completion_refused", "search-gallery/attempt-1"))
+        self.assertLess(late, stopped)
+        self.assertLess(stopped, retried)
+        owners = [(e.proposal.key.assignment, e.proposal.key.uav, e.phase) for e in scheduler.ledger]
+        self.assertEqual(owners, [
+            ("verify-target-1/attempt-1", "uav-2", Phase.SUCCEEDED),
+            ("search-gallery/attempt-1", "uav-3", Phase.CANCELLED),
+            ("search-gallery/attempt-2", "uav-2", Phase.SUCCEEDED)])
+        self.assertEqual(len(scheduler.tasks), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

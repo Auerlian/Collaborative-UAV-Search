@@ -373,6 +373,7 @@ class TaskScheduler:
         for task_id in sorted(self.tasks):
             entry = self.tasks[task_id]
             if entry.task.status not in WAITING:
+                self._log_stopping(entry, now)
                 continue
             problem = self.task_problem(entry)
             if problem:
@@ -409,6 +410,13 @@ class TaskScheduler:
                 reasons = dict(reasons, others="eligible UAVs went to higher-ranked tasks")
             self._defer(self.tasks[task_id], "no eligible UAV", reasons, now)
         return attempts
+
+    def _log_stopping(self, entry: TaskEntry, now: float) -> None:
+        """Make it visible that a task is held because its attempt has not confirmed a stop."""
+        owner = self.active_attempt(task_id=entry.task.id)
+        if owner is not None and owner.phase == Phase.CANCEL_REQUESTED:
+            self.log(now, "task_waiting", task=entry.task.id, attempt=owner.proposal.key.assignment,
+                     reason="no retry until the stop is confirmed")
 
     def _defer(self, entry: TaskEntry, reason: str, uav_reasons: dict, now: float) -> None:
         entry.task = replace(entry.task, status=TaskStatus.BLOCKED)
