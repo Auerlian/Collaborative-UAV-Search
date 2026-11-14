@@ -52,28 +52,38 @@ def configure_gz_env(env):
     env['GZ_IP'] = '127.0.0.1'
 
 
-def make_world(model_path, count):
+def get_base_index(model_path):
+    model = ET.parse(model_path).getroot().find('model')
+    if model is None or model.get('name') not in ('drone_0', 'drone_1'):
+        raise ValueError('The drone SDF must contain a model named drone_0 or drone_1')
+    return 1 if model.get('name') == 'drone_1' else 0
+
+
+def make_world(model_path, count, base_idx=0):
     tree = ET.parse(ROOT / 'world.sdf')
     world = tree.getroot().find('world')
     model = ET.parse(model_path).getroot().find('model')
-    if model is None or model.get('name') != 'drone_0':
-        raise ValueError('The drone SDF must contain a model named drone_0')
+    base_name = f'drone_{base_idx}'
+    if model is None or model.get('name') != base_name:
+        raise ValueError(f'The drone SDF must contain a model named {base_name}')
     template = ET.tostring(model, encoding='unicode')
     # Generated worlds name their safe start poses; the fixed room has none and uses the default.
     spawns = {frame.get('name'): frame.findtext('pose') for frame in world.findall('frame')}
-    for i in range(count):
-        drone = ET.fromstring(template.replace('drone_0', f'drone_{i}'))
-        drone.find('pose').text = spawns.get(f'drone_spawn_{i}', f'1.5 {1.5 + i} 0.06 0 0 0')
+    for offset in range(count):
+        idx = base_idx + offset
+        drone = ET.fromstring(template.replace(base_name, f'drone_{idx}'))
+        drone.find('pose').text = spawns.get(f'drone_spawn_{offset}', f'1.5 {2.0 + offset} 0.06 0 0 0')
         world.append(drone)
     return tree
 
 
-def bridge_topics(count):
+def bridge_topics(count, base_idx=0):
     topics = ['/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock']
     remaps = []
-    for i in range(count):
-        ns = f'/drone_{i}'
-        cam_prefix = f'/world/team_room/model/drone_{i}/link/camera_link/sensor/camera'
+    for offset in range(count):
+        idx = base_idx + offset
+        ns = f'/drone_{idx}'
+        cam_prefix = f'/world/team_room/model/drone_{idx}/link/camera_link/sensor/camera'
         for topic, ros_type, gz_type, direction in [
             (f'{ns}/gazebo/command/twist', 'geometry_msgs/msg/Twist', 'Twist', ']'),
             (f'{ns}/enable', 'std_msgs/msg/Bool', 'Boolean', ']'),
@@ -86,7 +96,8 @@ def bridge_topics(count):
             topics.append(f'{topic}@{ros_type}{direction}gz.msgs.{gz_type}')
         remaps += [
             '-r', f'{ns}/gazebo/command/twist:={ns}/cmd_vel',
-            '-r', f'{ns}/odom:=/evaluation/drone_{i}/ground_truth',
+            '-r', f'{ns}/odom:=/evaluation/drone_{idx}/ground_truth',
+            '-r', f'{ns}/scan/points:=/drone{offset + 1}/points',
             '-r', f'{cam_prefix}/image:={ns}/image',
             '-r', f'{cam_prefix}/camera_info:={ns}/camera_info',
         ]
@@ -124,25 +135,41 @@ def main():
     configure_gz_env(env)
     print(f"Gazebo partition: {env['GZ_PARTITION']}", flush=True)
 
+    model_path = args.model.resolve()
+    base_idx = get_base_index(model_path)
+
     processes = []
     try:
         with tempfile.TemporaryDirectory(prefix='robotics-starter-') as folder:
             world_path = Path(folder) / 'world.sdf'
-            make_world(args.model.resolve(), args.drones).write(world_path, encoding='unicode')
+            make_world(model_path, args.drones, base_idx).write(world_path, encoding='unicode')
             processes.append(subprocess.Popen(
                 ['gz', 'sim', '-r'] + (['-s'] if args.no_gui else [])
                 + (['--render-engine', args.render_engine] if args.render_engine else []) + [str(world_path)], env=env))
             processes.append(subprocess.Popen(
-                ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge'] + bridge_topics(args.drones),
+                ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge'] + bridge_topics(args.drones, base_idx),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
             ))
+            for offset in range(args.drones):
+                processes.append(subprocess.Popen(
+                    [
+                        'ros2', 'run', 'tf2_ros', 'static_transform_publisher',
+                        '--z', '0.18',
+                        '--frame-id', f'drone{offset + 1}/base_link',
+                        '--child-frame-id', 'lidar_3d_link',
+                        '--ros-args', '-p', 'use_sim_time:=true',
+                    ],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                ))
 
             px4_env = env.copy()
             px4_env['PX4_GZ_STANDALONE'] = '1'
             px4_env['PX4_GZ_WORLD'] = 'team_room'
-            px4_env['PX4_GZ_MODEL_NAME'] = 'drone_0'
+            px4_env['PX4_GZ_MODEL_NAME'] = f'drone_{base_idx}'
             px4_env['PX4_PARAM_NAV_DLL_ACT'] = '0'
 
             px4_proc = subprocess.Popen(
@@ -169,6 +196,16 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        px4_shutdown_bin = PX4_DIR / 'build' / 'px4_sitl_default' / 'bin' / 'px4-shutdown'
+        if px4_shutdown_bin.is_file():
+            subprocess.run(
+                [str(px4_shutdown_bin), '--instance', '0'],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=3,
+            )
         for process in reversed(processes):
             terminate_process(process, signal.SIGTERM)
         for process in processes:
