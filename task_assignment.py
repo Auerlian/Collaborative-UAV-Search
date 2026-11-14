@@ -7,9 +7,18 @@ clock. See TASK_ASSIGNMENT.md for the rules and an example run.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from math import isfinite
 
-from coordination_kernel import TERMINAL, Execution
-from mission_models import Task, TaskStatus
+from coordination_kernel import (
+    TERMINAL, Authority, BooleanValue, CapabilitiesValue, Execution, ExecutionKey, Fact,
+    FactKey, FactKind, FactStore, HasCapabilities, IsTrue, MapRef, MotionLimits, Proposal,
+    Refused, RoutineContract, Rule, Update, ViewsInclude, age, reduce_update,
+    reserve_execution,
+)
+from mission_models import (
+    Capability, CheckKind, ConstraintKind, HealthStatus, RoleKind, Stamp, Task, TaskKind,
+    TaskStatus,
+)
 
 
 class AssignmentError(ValueError):
@@ -18,6 +27,36 @@ class AssignmentError(ValueError):
 
 # A finished task is never reopened by a repeated candidate.
 FINISHED = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED})
+# Tasks with no attempt in progress. Only these are offered to UAVs.
+WAITING = frozenset({TaskStatus.PENDING, TaskStatus.BLOCKED})
+
+# The basic role for each task kind, as in the lab's SearchTask.role. This is a
+# fixed table, not a role-switch strategy.
+ROLE_FOR_TASK = {
+    TaskKind.EXPLORE_FRONTIER: RoleKind.EXPLORER,
+    TaskKind.SEARCH_ROOM: RoleKind.FINDER,
+    TaskKind.VERIFY_TARGET: RoleKind.FINDER,
+    TaskKind.INVESTIGATE_UAV: RoleKind.INVESTIGATOR,
+}
+
+# The lab's existing task-to-routine table (phase1_sim.ROUTINES). The scheduler
+# is given a table like this; it does not invent routines.
+_WAYPOINT = frozenset({Capability.WAYPOINT_FLIGHT})
+_INSPECTION = _WAYPOINT | {Capability.RGB_INSPECTION, Capability.TARGET_DETECTION}
+LAB_ROUTINES = {
+    TaskKind.EXPLORE_FRONTIER: RoutineContract(
+        "frontier-survey", 1, frozenset({TaskKind.EXPLORE_FRONTIER}), _WAYPOINT),
+    TaskKind.VERIFY_TARGET: RoutineContract(
+        "detailed-inspection", 1, frozenset({TaskKind.VERIFY_TARGET}), _INSPECTION),
+    TaskKind.SEARCH_ROOM: RoutineContract(
+        "room-inspection", 1, frozenset({TaskKind.SEARCH_ROOM}), _INSPECTION),
+    TaskKind.INVESTIGATE_UAV: RoutineContract(
+        "stand-off-observation", 1, frozenset({TaskKind.INVESTIGATE_UAV}),
+        _WAYPOINT | {Capability.RELATIVE_UAV_OBSERVATION}),
+}
+
+# Preconditions this scheduler can check itself. Any other kind defers the task.
+CHECKED_PRECONDITIONS = frozenset({CheckKind.HAS_CAPABILITY, CheckKind.POSE_FRESH})
 
 
 @dataclass
@@ -26,6 +65,38 @@ class TaskEntry:
     task: Task
     attempts: int = 0
     reason: str = "waiting for an eligible UAV"
+
+
+@dataclass(frozen=True)
+class RouteResult:
+    """A route answer from the planner for one task/UAV pair.
+
+    `valid` is True, False or None (the planner does not know). The travel
+    cost is in seconds and is only needed for a valid route. `region_ids`
+    lists the regions the route passes through, for keep-out checks.
+    """
+    task_id: str
+    uav_id: str
+    valid: bool | None
+    travel_cost_s: float | None
+    map_ref: MapRef
+    computed_at: Stamp
+    producer: str
+    region_ids: tuple = ()
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.task_id or not self.uav_id or not self.producer:
+            raise AssignmentError("A route result needs a task, a UAV and a producer")
+        if self.valid not in (True, False, None):
+            raise AssignmentError("RouteResult.valid must be True, False or None")
+        if not isinstance(self.map_ref, MapRef) or not isinstance(self.computed_at, Stamp):
+            raise AssignmentError("A route result needs a MapRef and a Stamp")
+        if self.valid is True:
+            cost = self.travel_cost_s
+            if (isinstance(cost, bool) or not isinstance(cost, (int, float))
+                    or not isfinite(cost) or cost < 0):
+                raise AssignmentError("A valid route needs a finite, nonnegative travel cost")
 
 
 @dataclass(frozen=True)
@@ -57,16 +128,59 @@ def pick_pairs(ranked) -> list:
     return chosen
 
 
-class TaskScheduler:
-    """Holds the task queue, the kernel ledger of attempts and an event log."""
+def completion_rules(task: Task, max_age_s: float) -> tuple:
+    """The evidence the kernel needs before it accepts a success report.
 
-    def __init__(self, run: str) -> None:
+    Search needs every named viewpoint. Verification also needs a target
+    confirmation, so reaching the viewpoint alone is not enough.
+    """
+    views = Rule("views", FactKey(FactKind.VIEWS_DONE, task.id),
+                 ViewsInclude(frozenset(task.goal.viewpoint_ids)), max_age_s, True)
+    if task.kind == TaskKind.SEARCH_ROOM:
+        return (views,)
+    if task.kind == TaskKind.VERIFY_TARGET:
+        return (views, Rule("confirmation", FactKey(FactKind.TARGET_VERIFIED, task.id),
+                            IsTrue(), max_age_s, True))
+    kind = (FactKind.FRONTIER_DONE if task.kind == TaskKind.EXPLORE_FRONTIER
+            else FactKind.INCIDENT_OBSERVED)
+    return (Rule("observation", FactKey(kind, task.id), IsTrue(), max_age_s, True),)
+
+
+class TaskScheduler:
+    """Holds the task queue, the kernel ledger of attempts and an event log.
+
+    `routines` is the supplied task-kind -> RoutineContract table. `limits`
+    are the motion limits sent with every proposal (mock values in tests).
+    """
+
+    def __init__(self, run: str, map_ref: MapRef, routines: dict, limits: MotionLimits,
+                 route_producer: str, pose_max_age_s: float = 1.0,
+                 fact_max_age_s: float = 10.0, policy_duration_s: float = 20.0,
+                 coordinator_epoch: str = "coordinator-1",
+                 executor_boot: str = "mock-executor-boot") -> None:
         if not isinstance(run, str) or not run:
             raise AssignmentError("The scheduler needs a run ID")
+        for value in (pose_max_age_s, fact_max_age_s, policy_duration_s):
+            if not isfinite(value) or value <= 0:
+                raise AssignmentError("Ages and durations must be positive seconds")
         self.run = run
+        self.clock_id = f"simulation:{run}"
+        self.map_ref = map_ref  # Update this when the mapping feature reports a new revision.
+        self.routines = dict(routines)
+        self.limits = limits
+        self.route_producer = route_producer
+        self.pose_max_age_s = pose_max_age_s
+        self.fact_max_age_s = fact_max_age_s
+        self.policy_duration_s = policy_duration_s
+        self.coordinator_epoch = coordinator_epoch
+        self.executor_boot = executor_boot
+        self.store = FactStore(run, ())
         self.tasks: dict = {}  # Task ID -> TaskEntry.
         self.ledger: tuple = ()  # Kernel Execution records, one per attempt.
         self.events: list = []
+
+    def stamp(self, seconds: float) -> Stamp:
+        return Stamp(seconds, self.clock_id)
 
     def log(self, now: float, event: str, **details) -> None:
         self.events.append({"time_s": now, "event": event, "run": self.run, **details})
@@ -80,6 +194,8 @@ class TaskScheduler:
             if key.task == task_id or key.uav == uav_id:
                 return execution
         return None
+
+    # --- Task queue (TASK-R1) ---
 
     def add_task(self, task: Task, now: float) -> str:
         """Create or update a task by its stable ID. Returns and logs what happened.
@@ -115,6 +231,246 @@ class TaskScheduler:
             return f"ignored: unresolved attempt {owner.proposal.key.assignment}; cancel it first"
         entry.task = _keep_status(task, old)
         return "updated"
+
+    # --- Eligibility (TASK-R2) ---
+
+    def task_problem(self, entry: TaskEntry) -> str | None:
+        """Why this task cannot be offered to any UAV now, or None."""
+        task = entry.task
+        if task.kind not in self.routines or task.kind not in ROLE_FOR_TASK:
+            return f"no supplied routine for {task.kind.value}"
+        if task.kind not in self.routines[task.kind].task_kinds:
+            return f"routine {self.routines[task.kind].id} does not run {task.kind.value}"
+        if task.kind in (TaskKind.SEARCH_ROOM, TaskKind.VERIFY_TARGET) and not task.goal.viewpoint_ids:
+            return "task names no viewpoints, so its completion evidence is undefined"
+        for condition in task.preconditions:
+            if condition.kind not in CHECKED_PRECONDITIONS:
+                return f"cannot check precondition {condition.id} ({condition.kind.value}) here"
+        if entry.attempts >= task.max_attempts:
+            return f"no attempts left ({entry.attempts} of {task.max_attempts} used)"
+        return None
+
+    def needed_capabilities(self, task: Task) -> frozenset:
+        extra = {c.capability for c in task.preconditions if c.kind == CheckKind.HAS_CAPABILITY}
+        return task.required_capabilities | self.routines[task.kind].capabilities | extra
+
+    def pair_problem(self, task: Task, uav, route: RouteResult | None,
+                     constraints, now: float) -> str | None:
+        """Why this UAV cannot take this task now, or None if the pair is eligible."""
+        problem = self._uav_problem(task, uav, now) or self._pose_problem(task, uav, now)
+        if problem:
+            return problem
+        problem = self._route_problem(route, now)
+        if problem:
+            return problem
+        return self._restriction_problem(task, uav, route, constraints, now)
+
+    def _uav_problem(self, task: Task, uav, now: float) -> str | None:
+        if uav.health != HealthStatus.OPERATIONAL:
+            return f"health is {uav.health.value}"
+        owner = self.active_attempt(uav_id=uav.id)
+        if owner is not None:
+            return f"UAV owns unresolved attempt {owner.proposal.key.assignment} ({owner.phase.value})"
+        if task.kind == TaskKind.INVESTIGATE_UAV and task.goal.target_id == uav.id:
+            return "a UAV cannot investigate itself"
+        missing = self.needed_capabilities(task) - uav.capabilities
+        if missing:
+            return "missing capability: " + ", ".join(sorted(c.value for c in missing))
+        status_age = age(self.stamp(now), uav.last_status.observed_at)
+        if status_age is None:
+            return "UAV status time cannot be compared with the scheduler clock"
+        if status_age > self.fact_max_age_s:
+            return f"UAV status is {status_age:.1f} s old (limit {self.fact_max_age_s:.1f} s)"
+        return None
+
+    def _pose_problem(self, task: Task, uav, now: float) -> str | None:
+        pose = uav.pose_estimate
+        if pose is None:
+            return "pose unknown"
+        if pose.frame_id != self.map_ref.frame:
+            return f"pose is in frame {pose.frame_id}, not {self.map_ref.frame}"
+        limit = self.pose_max_age_s
+        for condition in task.preconditions:
+            if condition.kind == CheckKind.POSE_FRESH:
+                limit = min(limit, condition.threshold)
+        pose_age = age(self.stamp(now), pose.provenance.observed_at)
+        if pose_age is None:
+            return "pose time cannot be compared with the scheduler clock"
+        if pose_age > limit:
+            return f"pose is stale ({pose_age:.1f} s old, limit {limit:.1f} s)"
+        return None
+
+    def _route_problem(self, route: RouteResult | None, now: float) -> str | None:
+        if route is None:
+            return "no route result"
+        if route.producer != self.route_producer:
+            return f"route from unexpected producer {route.producer}"
+        if route.map_ref != self.map_ref:
+            return f"route is for map revision {route.map_ref.revision}, current is {self.map_ref.revision}"
+        route_age = age(self.stamp(now), route.computed_at)
+        if route_age is None or route_age > self.fact_max_age_s:
+            return "route result is stale or its time cannot be compared"
+        if route.valid is None:
+            return "route unknown" + (f": {route.reason}" if route.reason else "")
+        if route.valid is False:
+            return "route blocked" + (f": {route.reason}" if route.reason else "")
+        return None
+
+    def _restriction_problem(self, task: Task, uav, route: RouteResult,
+                             constraints, now: float) -> str | None:
+        """Check existing keep-out and reservation constraints on the goal and route regions."""
+        regions = set(route.region_ids)
+        if task.goal.region_id:
+            regions.add(task.goal.region_id)
+        for constraint in constraints:
+            if constraint.region_id not in regions:
+                continue
+            if constraint.applies_to_uav_ids and uav.id not in constraint.applies_to_uav_ids:
+                continue
+            if constraint.kind not in (ConstraintKind.KEEP_OUT, ConstraintKind.REQUIRE_RESERVATION):
+                continue
+            active = self._constraint_active(constraint, now)
+            if active is None:
+                return f"restriction {constraint.id} time cannot be compared"
+            if not active:
+                continue
+            if constraint.kind == ConstraintKind.KEEP_OUT:
+                return f"keep-out {constraint.id} covers {constraint.region_id}"
+            return f"region {constraint.region_id} needs a reservation, which this scheduler does not make"
+        return None
+
+    def _constraint_active(self, constraint, now: float) -> bool | None:
+        """True if the constraint applies now, False if not, None if it uses another clock."""
+        if constraint.valid_from.clock_id != self.clock_id:
+            return None
+        if constraint.valid_from.seconds > now:
+            return False
+        if constraint.valid_until is not None and constraint.valid_until.seconds <= now:
+            return False
+        return True
+
+    # --- Choosing and proposing work (TASK-R3, TASK-R4) ---
+
+    def schedule(self, uavs, routes, constraints, now: float) -> list:
+        """Offer every waiting task to every UAV, rank the eligible pairs and propose the best.
+
+        Returns the new attempt IDs. Each decision and each deferral is logged
+        with its reason.
+        """
+        uav_by_id = _by_id(uavs, "UAV")
+        route_by_pair = {}
+        for route in routes:
+            pair = (route.task_id, route.uav_id)
+            if pair in route_by_pair:
+                raise AssignmentError(f"Two route results for {pair}")
+            route_by_pair[pair] = route
+        candidates, rejected = [], {}
+        for task_id in sorted(self.tasks):
+            entry = self.tasks[task_id]
+            if entry.task.status not in WAITING:
+                continue
+            problem = self.task_problem(entry)
+            if problem:
+                self._defer(entry, problem, {}, now)
+                continue
+            rejected[task_id] = {}
+            for uav_id in sorted(uav_by_id):
+                route = route_by_pair.get((task_id, uav_id))
+                problem = self.pair_problem(entry.task, uav_by_id[uav_id], route, constraints, now)
+                if problem:
+                    rejected[task_id][uav_id] = problem
+                else:
+                    candidates.append(Candidate(task_id, uav_id, entry.task.priority,
+                                                route.travel_cost_s))
+        ranked = rank_assignments(candidates)
+        chosen = pick_pairs(ranked)
+        attempts = []
+        for pick in chosen:
+            others = [(c.uav_id, c.travel_cost_s) for c in ranked
+                      if c.task_id == pick.task_id and c.uav_id != pick.uav_id]
+            self.log(now, "allocation_decision", task=pick.task_id, uav=pick.uav_id,
+                     priority=pick.priority, travel_cost_s=pick.travel_cost_s,
+                     ordering="priority, travel cost, task ID, UAV ID",
+                     other_eligible=others, not_eligible=rejected[pick.task_id])
+            attempt = self.dispatch(self.tasks[pick.task_id], uav_by_id[pick.uav_id],
+                                    route_by_pair[(pick.task_id, pick.uav_id)], now)
+            if attempt:
+                attempts.append(attempt)
+        picked_tasks = {c.task_id for c in chosen}
+        for task_id, reasons in rejected.items():
+            if task_id in picked_tasks:
+                continue
+            if any(c.task_id == task_id for c in candidates):
+                reasons = dict(reasons, others="eligible UAVs went to higher-ranked tasks")
+            self._defer(self.tasks[task_id], "no eligible UAV", reasons, now)
+        return attempts
+
+    def _defer(self, entry: TaskEntry, reason: str, uav_reasons: dict, now: float) -> None:
+        entry.task = replace(entry.task, status=TaskStatus.BLOCKED)
+        entry.reason = reason
+        self.log(now, "task_deferred", task=entry.task.id, reason=reason, uavs=uav_reasons)
+
+    def dispatch(self, entry: TaskEntry, uav, route: RouteResult, now: float) -> str | None:
+        """Reserve a new attempt through the kernel and publish its start facts."""
+        task = entry.task
+        routine = self.routines[task.kind]
+        attempt_id = f"{task.id}/attempt-{entry.attempts + 1}"
+        key = ExecutionKey(self.run, self.coordinator_epoch, self.executor_boot, uav.id,
+                           task.id, attempt_id, 1, 1)
+        capability_rule = Rule("capabilities", FactKey(FactKind.CAPABILITIES, uav.id),
+                               HasCapabilities(self.needed_capabilities(task)),
+                               self.fact_max_age_s, False)
+        route_rule = Rule("route", FactKey(FactKind.ROUTE_VALID, task.id), IsTrue(),
+                          self.fact_max_age_s, True)
+        proposal = Proposal(key, ROLE_FOR_TASK[task.kind], task.kind, routine,
+                            capability_rule, route_rule,
+                            completion_rules(task, self.policy_duration_s), self.map_ref,
+                            self.limits, self.stamp(now), self.stamp(now + self.policy_duration_s))
+        old_store = self.store
+        try:
+            ledger = reserve_execution(self.ledger, proposal)
+            # Copy the supplied status and route into the kernel's fact store, keeping their times.
+            self.publish(capability_rule.key, CapabilitiesValue(frozenset(uav.capabilities)),
+                         uav.last_status.producer, uav.last_status.observed_at, now)
+            self.publish(route_rule.key, BooleanValue(True), route.producer, route.computed_at,
+                         now, execution=key)
+        except Refused as refusal:
+            self.store = old_store
+            self.log(now, "allocation_refused", task=task.id, uav=uav.id, reason=str(refusal))
+            return None
+        self.ledger = ledger
+        entry.attempts += 1
+        entry.task = replace(task, status=TaskStatus.ASSIGNED)
+        entry.reason = f"proposed to {uav.id}"
+        self.log(now, "assignment_proposed", task=task.id, uav=uav.id, attempt=attempt_id,
+                 attempt_number=entry.attempts, max_attempts=task.max_attempts,
+                 role=ROLE_FOR_TASK[task.kind].value, routine=routine.id,
+                 travel_cost_s=route.travel_cost_s)
+        return attempt_id
+
+    def publish(self, key: FactKey, value, producer: str, captured_at: Stamp, now: float,
+                execution: ExecutionKey | None = None) -> None:
+        """Add one fact to the kernel store. The first producer for a key becomes its only writer."""
+        stream = f"{key.kind.value}:{key.subject}"
+        authority = next((a for a in self.store.authorities if a.key == key), None)
+        if authority is None:
+            authority = Authority(key, producer, "mock-boot", stream)
+            self.store = replace(self.store, authorities=self.store.authorities + (authority,))
+        sequence = 1 + sum(1 for item in self.store.journal
+                           if item.update.stream_key == (authority.producer, authority.boot, stream))
+        map_ref = None if key.kind == FactKind.CAPABILITIES else self.map_ref
+        fact = Fact(f"{stream}:{sequence}", key, value, captured_at, map_ref, execution)
+        update = Update(self.run, producer, authority.boot, stream, sequence, fact)
+        self.store = reduce_update(self.store, update, self.stamp(now))
+
+
+def _by_id(records, name: str) -> dict:
+    result = {}
+    for record in records:
+        if record.id in result:
+            raise AssignmentError(f"Duplicate {name} ID {record.id}")
+        result[record.id] = record
+    return result
 
 
 def _keep_status(new: Task, old: Task) -> Task:

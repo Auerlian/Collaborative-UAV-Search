@@ -3,17 +3,24 @@ import itertools
 import unittest
 from dataclasses import replace
 
+from coordination_kernel import MapRef, MotionLimits, Phase
 from mission_models import (
-    Capability, CheckKind, Condition, Goal, Provenance, Stamp, Task, TaskKind, TaskStatus,
+    AltitudeBand, Capability, CheckKind, Condition, ConstraintKind, ExecutionState, Goal,
+    HealthStatus, OperatingConstraint, Point3, PoseEstimate, Provenance, Stamp, Task, TaskKind,
+    TaskStatus, UAV,
 )
 from task_assignment import (
-    AssignmentError, Candidate, TaskScheduler, pick_pairs, rank_assignments,
+    LAB_ROUTINES, AssignmentError, Candidate, RouteResult, TaskScheduler, pick_pairs,
+    rank_assignments,
 )
 
 RUN = "test-run"
 CLOCK = f"simulation:{RUN}"
 INSPECTION = frozenset({Capability.WAYPOINT_FLIGHT, Capability.RGB_INSPECTION,
                         Capability.TARGET_DETECTION})
+MAP = MapRef("test-map", 1, "map")
+LIMITS = MotionLimits(0.6, AltitudeBand(0.5, 1.5, "map"), 0.4)  # Mock limits.
+PLANNER = "mock-route-planner"
 
 
 def at(seconds):
@@ -32,11 +39,32 @@ def search_task(task_id="search-a", room="room-a", priority=1, revision=1, max_a
     )
 
 
+def new_scheduler():
+    return TaskScheduler(RUN, MAP, LAB_ROUTINES, LIMITS, PLANNER)
+
+
+def uav(uav_id, seen=10.0, capabilities=INSPECTION, health=HealthStatus.OPERATIONAL,
+        frame="map"):
+    pose = PoseEstimate(Point3(0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0), frame,
+                        Provenance("mock-localiser", at(seen), 1))
+    return UAV(uav_id, frozenset(capabilities), health, ExecutionState.IDLE,
+               Provenance(f"mock-{uav_id}-status", at(seen), 1), pose_estimate=pose)
+
+
+def route(task_id, uav_id, cost=2.0, valid=True, computed=10.0, map_ref=MAP, regions=()):
+    return RouteResult(task_id, uav_id, valid, cost if valid else None, map_ref, at(computed),
+                       PLANNER, regions, "" if valid else "doorway closed")
+
+
+def all_routes(task_ids, uav_ids, cost=2.0):
+    return [route(t, u, cost) for t in task_ids for u in uav_ids]
+
+
 class TaskQueueTests(unittest.TestCase):
     """TASK-R1: one entry per stable task ID."""
 
     def test_repeated_candidate_does_not_duplicate_the_task(self):
-        scheduler = TaskScheduler(RUN)
+        scheduler = new_scheduler()
         task = search_task()
         self.assertEqual(scheduler.add_task(task, 0), "created")
         self.assertEqual(scheduler.add_task(task, 1), "ignored: duplicate")
@@ -48,7 +76,7 @@ class TaskQueueTests(unittest.TestCase):
         self.assertEqual(stored.status, TaskStatus.PENDING)
 
     def test_newer_revision_updates_and_older_is_ignored(self):
-        scheduler = TaskScheduler(RUN)
+        scheduler = new_scheduler()
         scheduler.add_task(search_task(priority=3), 0)
         self.assertEqual(scheduler.add_task(search_task(priority=0, revision=2), 1), "updated")
         self.assertEqual(scheduler.tasks["search-a"].task.priority, 0)
@@ -57,13 +85,13 @@ class TaskQueueTests(unittest.TestCase):
         self.assertEqual(scheduler.tasks["search-a"].task.priority, 0)
 
     def test_reused_revision_with_new_content_is_refused(self):
-        scheduler = TaskScheduler(RUN)
+        scheduler = new_scheduler()
         scheduler.add_task(search_task(priority=3), 0)
         with self.assertRaises(AssignmentError):
             scheduler.add_task(search_task(priority=1), 1)
 
     def test_finished_task_is_not_reopened(self):
-        scheduler = TaskScheduler(RUN)
+        scheduler = new_scheduler()
         scheduler.add_task(search_task(), 0)
         entry = scheduler.tasks["search-a"]
         entry.task = replace(entry.task, status=TaskStatus.COMPLETED)
@@ -97,6 +125,141 @@ class RankingTests(unittest.TestCase):
         chosen = pick_pairs(rank_assignments(pairs))
         self.assertEqual([(c.task_id, c.uav_id) for c in chosen],
                          [("a", "uav-1"), ("b", "uav-3")])
+
+
+
+class EligibilityTests(unittest.TestCase):
+    """TASK-R2: capability, availability, route, fresh facts and restrictions."""
+
+    def reasons(self, uavs, routes, constraints=(), now=10.0, task=None):
+        scheduler = new_scheduler()
+        scheduler.add_task(task or search_task(), 0)
+        self.assertEqual(scheduler.schedule(uavs, routes, constraints, now), [])
+        event = scheduler.events[-1]
+        self.assertEqual(event["event"], "task_deferred")
+        return event["uavs"] or event["reason"]
+
+    def test_missing_capability_is_excluded(self):
+        camera_less = uav("uav-1", capabilities={Capability.WAYPOINT_FLIGHT})
+        reasons = self.reasons([camera_less], [route("search-a", "uav-1")])
+        self.assertEqual(reasons["uav-1"], "missing capability: rgb_inspection, target_detection")
+
+    def test_blocked_and_unknown_routes_are_excluded(self):
+        routes = [route("search-a", "uav-1", valid=False), route("search-a", "uav-2", valid=None)]
+        reasons = self.reasons([uav("uav-1"), uav("uav-2"), uav("uav-3")], routes)
+        self.assertEqual(reasons["uav-1"], "route blocked: doorway closed")
+        self.assertTrue(reasons["uav-2"].startswith("route unknown"))
+        self.assertEqual(reasons["uav-3"], "no route result")
+
+    def test_route_for_an_old_map_or_too_old_is_excluded(self):
+        old_map = MapRef("test-map", 2, "map")
+        routes = [route("search-a", "uav-1", map_ref=old_map), route("search-a", "uav-2", computed=0)]
+        reasons = self.reasons([uav("uav-1"), uav("uav-2")], routes, now=10.5)
+        self.assertEqual(reasons["uav-1"], "route is for map revision 2, current is 1")
+        self.assertIn("stale", reasons["uav-2"])
+
+    def test_stale_or_unknown_pose_and_health_are_excluded(self):
+        no_pose = replace(uav("uav-2"), pose_estimate=None)
+        uavs = [uav("uav-1", seen=7.0), no_pose, uav("uav-3", health=HealthStatus.UNKNOWN),
+                uav("uav-4", frame="drone_4/odom")]
+        reasons = self.reasons(uavs, all_routes(["search-a"], ["uav-1", "uav-2", "uav-3", "uav-4"]))
+        self.assertEqual(reasons["uav-1"], "pose is stale (3.0 s old, limit 1.0 s)")
+        self.assertEqual(reasons["uav-2"], "pose unknown")
+        self.assertEqual(reasons["uav-3"], "health is unknown")
+        self.assertEqual(reasons["uav-4"], "pose is in frame drone_4/odom, not map")
+
+    def test_pose_from_another_clock_is_unknown(self):
+        other = replace(uav("uav-1"), pose_estimate=replace(
+            uav("uav-1").pose_estimate,
+            provenance=Provenance("mock-localiser", Stamp(10.0, "other-clock"), 1)))
+        reasons = self.reasons([other], [route("search-a", "uav-1")])
+        self.assertEqual(reasons["uav-1"], "pose time cannot be compared with the scheduler clock")
+
+    def test_active_keep_out_on_goal_or_route_is_excluded(self):
+        keep_out = OperatingConstraint("keep-out-1", ConstraintKind.KEEP_OUT,
+                                       Provenance("mock-risk", at(5), 1), at(5),
+                                       region_id="corridor")
+        routes = [route("search-a", "uav-1", regions=("corridor", "room-a")),
+                  route("search-a", "uav-2", regions=("hall", "room-a"))]
+        scheduler = new_scheduler()
+        scheduler.add_task(search_task(), 0)
+        attempts = scheduler.schedule([uav("uav-1"), uav("uav-2")], routes, [keep_out], 10.0)
+        self.assertEqual(attempts, ["search-a/attempt-1"])
+        decision = next(e for e in scheduler.events if e["event"] == "allocation_decision")
+        self.assertEqual(decision["uav"], "uav-2")
+        self.assertEqual(decision["not_eligible"]["uav-1"], "keep-out keep-out-1 covers corridor")
+        ended = replace(keep_out, valid_until=at(8))
+        scheduler = new_scheduler()
+        scheduler.add_task(search_task(), 0)
+        self.assertEqual(scheduler.schedule([uav("uav-1")], routes[:1], [ended], 10.0),
+                         ["search-a/attempt-1"])
+
+    def test_unchecked_precondition_defers_with_a_reason(self):
+        task = replace(search_task(), preconditions=(
+            Condition("room-a-open", CheckKind.ROOM_ACCESSIBLE, "room-a"),))
+        reason = self.reasons([uav("uav-1")], [route("search-a", "uav-1")], task=task)
+        self.assertEqual(reason, "cannot check precondition room-a-open (room_accessible) here")
+
+    def test_task_without_a_supplied_routine_is_deferred(self):
+        task = replace(search_task(), kind=TaskKind.IDENTIFY_ROOM)
+        reason = self.reasons([uav("uav-1")], [route("search-a", "uav-1")], task=task)
+        self.assertEqual(reason, "no supplied routine for identify_room")
+
+
+class OwnershipTests(unittest.TestCase):
+    """TASK-R3, TASK-R4: one decision per pair, logged, with one owner each."""
+
+    def test_two_tasks_three_uavs_each_task_once(self):
+        scheduler = new_scheduler()
+        scheduler.add_task(search_task("search-a", "room-a"), 0)
+        scheduler.add_task(search_task("search-b", "room-b", priority=0), 0)
+        uavs = [uav("uav-1", capabilities={Capability.WAYPOINT_FLIGHT}), uav("uav-2"), uav("uav-3")]
+        routes = [route("search-a", "uav-2", 3.0), route("search-a", "uav-3", 1.0),
+                  route("search-b", "uav-2", 1.0), route("search-b", "uav-3", 1.0),
+                  route("search-a", "uav-1", 0.5), route("search-b", "uav-1", 0.5)]
+        attempts = scheduler.schedule(uavs, routes, (), 10.0)
+        self.assertEqual(attempts, ["search-b/attempt-1", "search-a/attempt-1"])
+        owners = {e.proposal.key.task: e.proposal.key.uav for e in scheduler.ledger}
+        self.assertEqual(owners, {"search-b": "uav-2", "search-a": "uav-3"})
+        decision = [e for e in scheduler.events if e["event"] == "allocation_decision"][0]
+        self.assertEqual(decision["priority"], 0)
+        self.assertEqual(decision["other_eligible"], [("uav-3", 1.0)])
+        self.assertIn("missing capability", decision["not_eligible"]["uav-1"])
+        self.assertEqual(scheduler.tasks["search-a"].task.status, TaskStatus.ASSIGNED)
+
+    def test_second_schedule_does_not_claim_an_owned_task_or_uav(self):
+        scheduler = new_scheduler()
+        scheduler.add_task(search_task("search-a"), 0)
+        uavs = [uav("uav-1"), uav("uav-2")]
+        scheduler.schedule(uavs, all_routes(["search-a"], ["uav-1", "uav-2"]), (), 10.0)
+        scheduler.add_task(search_task("search-b", "room-b"), 10.2)
+        routes = all_routes(["search-a", "search-b"], ["uav-1", "uav-2"])
+        attempts = scheduler.schedule(uavs, routes, (), 10.5)
+        self.assertEqual(attempts, ["search-b/attempt-1"])
+        self.assertEqual(scheduler.ledger[1].proposal.key.uav, "uav-2")
+        self.assertEqual(len(scheduler.ledger), 2)
+
+    def test_same_tie_gives_the_same_owners_every_run(self):
+        results = set()
+        for order in itertools.permutations(["uav-1", "uav-2", "uav-3"]):
+            scheduler = new_scheduler()
+            for task_id in ("search-b", "search-a"):
+                scheduler.add_task(search_task(task_id), 0)
+            routes = all_routes(["search-a", "search-b"], list(order))
+            scheduler.schedule([uav(u) for u in order], routes, (), 10.0)
+            results.add(tuple((e.proposal.key.task, e.proposal.key.uav) for e in scheduler.ledger))
+        self.assertEqual(results, {(("search-a", "uav-1"), ("search-b", "uav-2"))})
+
+    def test_proposed_attempt_is_held_by_the_kernel(self):
+        scheduler = new_scheduler()
+        scheduler.add_task(search_task(), 0)
+        scheduler.schedule([uav("uav-1")], [route("search-a", "uav-1")], (), 10.0)
+        execution = scheduler.ledger[0]
+        self.assertEqual(execution.phase, Phase.PROPOSED)
+        self.assertEqual(execution.proposal.routine.id, "room-inspection")
+        self.assertIs(scheduler.active_attempt(uav_id="uav-1"), execution)
+        updated = scheduler.add_task(search_task(revision=2, priority=0), 10.1)
+        self.assertTrue(updated.startswith("ignored: unresolved attempt search-a/attempt-1"))
 
 
 if __name__ == "__main__":
