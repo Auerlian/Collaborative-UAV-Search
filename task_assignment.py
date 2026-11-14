@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from math import isfinite
 
 from coordination_kernel import (
-    TERMINAL, Authority, BooleanValue, CapabilitiesValue, Execution, ExecutionKey, Fact,
+    ASSIGNMENT_STATUS_FOR_PHASE, TERMINAL, Authority, BooleanValue, CapabilitiesValue, Execution, ExecutionKey, Fact,
     FactKey, FactKind, FactStore, HasCapabilities, IsTrue, MapRef, MotionLimits, Phase,
     Proposal, Refused, Report, RoutineContract, Rule, Update, ViewsInclude, age,
     receive_report, reduce_update, request_cancel, reserve_execution,
@@ -182,6 +182,7 @@ class TaskScheduler:
         self.tasks: dict = {}  # Task ID -> TaskEntry.
         self.ledger: tuple = ()  # Kernel Execution records, one per attempt.
         self.events: list = []
+        self.retry_after_stop: dict = {}  # Attempt ID -> True if the task may be retried.
 
     def stamp(self, seconds: float) -> Stamp:
         return Stamp(seconds, self.clock_id)
@@ -511,17 +512,17 @@ class TaskScheduler:
         self._replace_attempt(index, updated)
         if refusal:
             self.log(now, "completion_refused", reason=refusal, **details)
-            self._replace_attempt(index, request_cancel(updated))
-            self.log(now, "cancellation_requested", reason="success refused", **details)
+            if updated.phase != Phase.CANCEL_REQUESTED:
+                self.cancel(report.key.assignment, "success refused", now)
             return f"refused success: {refusal}"
         self.log(now, f"assignment_{updated.phase.value}", **details)
-        self._update_task(updated)
+        self._update_task(updated, now)
         return updated.phase.value
 
     def _replace_attempt(self, index: int, execution: Execution) -> None:
         self.ledger = self.ledger[:index] + (execution,) + self.ledger[index + 1:]
 
-    def _update_task(self, execution: Execution) -> None:
+    def _update_task(self, execution: Execution, now: float) -> None:
         """Keep the task status in step with its attempt's kernel phase."""
         entry = self.tasks[execution.proposal.key.task]
         phase = execution.phase
@@ -532,12 +533,65 @@ class TaskScheduler:
         elif phase == Phase.SUCCEEDED:
             rules = ", ".join(proof.rule.id for proof in execution.proof)
             status, reason = TaskStatus.COMPLETED, f"completion evidence accepted ({rules})"
-        elif phase in (Phase.FAILED, Phase.REJECTED):
-            status, reason = TaskStatus.FAILED, f"attempt {phase.value}"
+        elif phase in (Phase.CANCELLED, Phase.FAILED, Phase.REJECTED):
+            status, reason = self._after_stop(entry, execution)
+            self.log(now, "task_" + status.value, task=entry.task.id, reason=reason)
         else:
             return
         entry.task = replace(entry.task, status=status)
         entry.reason = reason
+
+    def _after_stop(self, entry: TaskEntry, execution: Execution) -> tuple:
+        """Decide what a stopped attempt means for its task. Never declares success."""
+        attempt = execution.proposal.key.assignment
+        phase = execution.phase.value
+        retry = execution.phase != Phase.CANCELLED or self.retry_after_stop.get(attempt, False)
+        if not retry:
+            return TaskStatus.CANCELLED, f"{attempt} cancelled and not retried"
+        used, limit = entry.attempts, entry.task.max_attempts
+        if used < limit:
+            return TaskStatus.PENDING, f"{attempt} {phase}; retry {used + 1} of {limit} may start"
+        return TaskStatus.FAILED, f"exhausted: {attempt} {phase}, {used} of {limit} attempts used"
+
+    # --- Cancellation (TASK-R7) ---
+
+    def cancel(self, attempt_id: str, reason: str, now: float, retry: bool = True) -> str:
+        """Ask the executor to stop an attempt. Ownership stays until it confirms quiescence.
+
+        With `retry`, the task becomes pending again only after the stop is
+        confirmed, and only if it has attempts left.
+        """
+        index = self.find_attempt(attempt_id)
+        if index is None:
+            return "refused: unknown attempt"
+        execution = self.ledger[index]
+        if execution.phase in TERMINAL:
+            return f"ignored: already {execution.phase.value}"
+        try:
+            stopping = request_cancel(execution)
+        except Refused as refusal:
+            self.log(now, "cancel_refused", attempt=attempt_id, reason=str(refusal))
+            return f"refused: {refusal}"
+        self._replace_attempt(index, stopping)
+        self.retry_after_stop[attempt_id] = retry
+        entry = self.tasks[execution.proposal.key.task]
+        entry.reason = f"waiting for {attempt_id} to confirm it stopped ({reason})"
+        self.log(now, "cancellation_requested", attempt=attempt_id, reason=reason, retry=retry)
+        return "cancel requested"
+
+    def summary(self) -> list:
+        """Plain text lines for every task and every attempt that is not resolved."""
+        lines = []
+        for task_id in sorted(self.tasks):
+            entry = self.tasks[task_id]
+            lines.append(f"task {task_id}: {entry.task.status.value}, attempts "
+                         f"{entry.attempts}/{entry.task.max_attempts}, {entry.reason}")
+        for execution in self.ledger:
+            key = execution.proposal.key
+            status = ASSIGNMENT_STATUS_FOR_PHASE[execution.phase].value
+            unresolved = "" if execution.phase in TERMINAL else " (unresolved)"
+            lines.append(f"attempt {key.assignment} on {key.uav}: {status}{unresolved}")
+        return lines
 
     def publish(self, key: FactKey, value, producer: str, captured_at: Stamp, now: float,
                 execution: ExecutionKey | None = None) -> None:

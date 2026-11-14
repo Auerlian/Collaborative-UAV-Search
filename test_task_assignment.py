@@ -366,5 +366,86 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(self.phase(scheduler, attempt), Phase.ACCEPTED)
 
 
+
+class RetryTests(unittest.TestCase):
+    """TASK-R4, TASK-R7: cancel first, wait for the stop, bounded retries."""
+
+    def setUp(self):
+        self.scheduler = new_scheduler()
+        self.scheduler.add_task(search_task(max_attempts=2), 0)
+        self.uavs = [uav("uav-1"), uav("uav-2")]
+
+    def schedule(self, now):
+        fresh = [uav(u.id, seen=now) for u in self.uavs]
+        routes = [route("search-a", u.id, cost, computed=now)
+                  for u, cost in zip(fresh, (1.0, 2.0))]
+        return self.scheduler.schedule(fresh, routes, (), now)
+
+    def run_until_applied(self, now):
+        attempt = self.schedule(now)[0]
+        send(self.scheduler, attempt, ReportKind.ACCEPTED, now + 0.1)
+        send(self.scheduler, attempt, ReportKind.APPLIED, now + 0.2)
+        return attempt
+
+    def entry(self):
+        return self.scheduler.tasks["search-a"]
+
+    def test_retry_waits_for_the_stop_acknowledgement(self):
+        first = self.run_until_applied(10.0)
+        self.assertEqual(self.scheduler.cancel(first, "route blocked", 11.0), "cancel requested")
+        self.assertEqual(self.schedule(11.5), [])
+        self.assertIn("unresolved", self.scheduler.summary()[-1])
+        self.assertTrue(send(self.scheduler, first, ReportKind.CANCELLED, 12.0).startswith("refused"))
+        self.assertEqual(self.schedule(12.2), [])
+        self.assertEqual(send(self.scheduler, first, ReportKind.CANCELLED, 12.5, True), "cancelled")
+        self.assertEqual(self.entry().task.status, TaskStatus.PENDING)
+        self.assertEqual(self.schedule(13.0), ["search-a/attempt-2"])
+
+    def test_retries_stop_at_the_configured_limit(self):
+        first = self.run_until_applied(10.0)
+        send(self.scheduler, first, ReportKind.FAILED, 11.0, True)
+        second = self.run_until_applied(12.0)
+        self.assertEqual(second, "search-a/attempt-2")
+        send(self.scheduler, second, ReportKind.FAILED, 13.0, True)
+        self.assertEqual(self.entry().task.status, TaskStatus.FAILED)
+        self.assertTrue(self.entry().reason.startswith("exhausted"))
+        self.assertEqual(self.schedule(14.0), [])
+        self.assertIn("task search-a: failed, attempts 2/2, exhausted", self.scheduler.summary()[0])
+
+    def test_old_attempt_report_cannot_change_the_new_attempt(self):
+        first = self.run_until_applied(10.0)
+        self.scheduler.cancel(first, "replace", 11.0)
+        send(self.scheduler, first, ReportKind.CANCELLED, 11.5, True)
+        second = self.run_until_applied(12.0)
+        late = send(self.scheduler, first, ReportKind.SUCCEEDED, 12.5, True)
+        self.assertTrue(late.startswith("refused"))
+        new = self.scheduler.ledger[self.scheduler.find_attempt(second)]
+        self.assertEqual(new.phase, Phase.APPLIED)
+        self.assertEqual(self.entry().task.status, TaskStatus.RUNNING)
+
+    def test_cancel_without_retry_closes_the_task(self):
+        first = self.run_until_applied(10.0)
+        self.scheduler.cancel(first, "operator stop", 11.0, retry=False)
+        send(self.scheduler, first, ReportKind.CANCELLED, 11.5, True)
+        self.assertEqual(self.entry().task.status, TaskStatus.CANCELLED)
+        self.assertEqual(self.schedule(12.0), [])
+
+    def test_refused_success_then_valid_stop_then_retry(self):
+        first = self.run_until_applied(10.0)
+        self.assertTrue(send(self.scheduler, first, ReportKind.SUCCEEDED, 11.0, True)
+                        .startswith("refused success"))
+        self.assertEqual(self.schedule(11.2), [])
+        self.assertEqual(send(self.scheduler, first, ReportKind.CANCELLED, 11.5, True), "cancelled")
+        self.assertEqual(self.schedule(12.0), ["search-a/attempt-2"])
+
+    def test_stop_without_acknowledgement_stays_visible(self):
+        first = self.run_until_applied(10.0)
+        self.scheduler.cancel(first, "route blocked", 11.0)
+        lines = self.scheduler.summary()
+        self.assertIn("waiting for search-a/attempt-1 to confirm it stopped", lines[0])
+        self.assertEqual(lines[1], "attempt search-a/attempt-1 on uav-1: cancel_requested (unresolved)")
+        self.assertNotEqual(self.entry().task.status, TaskStatus.COMPLETED)
+
+
 if __name__ == "__main__":
     unittest.main()
