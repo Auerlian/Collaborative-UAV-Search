@@ -13,7 +13,7 @@
       <parent>base_link</parent>
       <child>cgo3_mount_link</child>
     </joint>
-    <link name="lidar_3d_link">
+    <link name="lidar_link">
       <pose relative_to="base_link">0 0 0.18 0 0 0</pose>
       <inertial>
         <mass>0.05</mass>
@@ -52,23 +52,23 @@
         </material>
       </visual>
       <sensor name="lidar_3d" type="gpu_lidar">
-        <gz_frame_id>lidar_3d_link</gz_frame_id>
+        <gz_frame_id>drone1/lidar_link</gz_frame_id>
         <pose>0 0 0 0 0 0</pose>
         <topic>/drone_1/scan</topic>
         <update_rate>10</update_rate>
         <lidar>
           <scan>
             <horizontal>
-              <samples>360</samples>
+              <samples>512</samples>
               <resolution>1</resolution>
               <min_angle>-3.141593</min_angle>
               <max_angle>3.141593</max_angle>
             </horizontal>
             <vertical>
-              <samples>16</samples>
+              <samples>64</samples>
               <resolution>1</resolution>
-              <min_angle>-0.261799</min_angle>
-              <max_angle>0.261799</max_angle>
+              <min_angle>-0.785398</min_angle>
+              <max_angle>0.785398</max_angle>
             </vertical>
           </scan>
           <range>
@@ -81,9 +81,9 @@
         <visualize>true</visualize>
       </sensor>
     </link>
-    <joint name="lidar_3d_joint" type="fixed">
+    <joint name="lidar_joint" type="fixed">
       <parent>base_link</parent>
-      <child>lidar_3d_link</child>
+      <child>lidar_link</child>
     </joint>
     <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
       <dimensions>3</dimensions>

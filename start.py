@@ -71,7 +71,9 @@ def make_world(model_path, count, base_idx=0):
     spawns = {frame.get('name'): frame.findtext('pose') for frame in world.findall('frame')}
     for offset in range(count):
         idx = base_idx + offset
-        drone = ET.fromstring(template.replace(base_name, f'drone_{idx}'))
+        drone_xml = template.replace(base_name, f'drone_{idx}')
+        drone_xml = drone_xml.replace('drone1/lidar_link', f'drone{offset + 1}/lidar_link')
+        drone = ET.fromstring(drone_xml)
         drone.find('pose').text = spawns.get(f'drone_spawn_{offset}', f'1.5 {2.0 + offset} 0.06 0 0 0')
         world.append(drone)
     return tree
@@ -158,7 +160,7 @@ def main():
                         'ros2', 'run', 'tf2_ros', 'static_transform_publisher',
                         '--z', '0.18',
                         '--frame-id', f'drone{offset + 1}/base_link',
-                        '--child-frame-id', 'lidar_3d_link',
+                        '--child-frame-id', f'drone{offset + 1}/lidar_link',
                         '--ros-args', '-p', 'use_sim_time:=true',
                     ],
                     env=env,
