@@ -3,7 +3,9 @@ import itertools
 import unittest
 from dataclasses import replace
 
-from coordination_kernel import MapRef, MotionLimits, Phase
+from coordination_kernel import (
+    BooleanValue, FactKind, MapRef, MotionLimits, Phase, Report, ReportKind, ViewsValue,
+)
 from mission_models import (
     AltitudeBand, Capability, CheckKind, Condition, ConstraintKind, ExecutionState, Goal,
     HealthStatus, OperatingConstraint, Point3, PoseEstimate, Provenance, Stamp, Task, TaskKind,
@@ -21,16 +23,19 @@ INSPECTION = frozenset({Capability.WAYPOINT_FLIGHT, Capability.RGB_INSPECTION,
 MAP = MapRef("test-map", 1, "map")
 LIMITS = MotionLimits(0.6, AltitudeBand(0.5, 1.5, "map"), 0.4)  # Mock limits.
 PLANNER = "mock-route-planner"
+EVIDENCE = {FactKind.VIEWS_DONE: "mock-search", FactKind.TARGET_VERIFIED: "mock-perception",
+            FactKind.FRONTIER_DONE: "mock-mapping"}
 
 
 def at(seconds):
     return Stamp(seconds, CLOCK)
 
 
-def search_task(task_id="search-a", room="room-a", priority=1, revision=1, max_attempts=2):
+def search_task(task_id="search-a", room="room-a", priority=1, revision=1, max_attempts=2,
+                kind=TaskKind.SEARCH_ROOM):
     views = (f"{room}-view",)
     return Task(
-        id=task_id, kind=TaskKind.SEARCH_ROOM, goal=Goal(region_id=room, viewpoint_ids=views),
+        id=task_id, kind=kind, goal=Goal(region_id=room, viewpoint_ids=views),
         priority=priority, required_capabilities=INSPECTION, preconditions=(),
         ongoing_guards=(),
         completion_criteria=(Condition(f"{task_id}-views", CheckKind.VIEWPOINTS_INSPECTED,
@@ -40,7 +45,16 @@ def search_task(task_id="search-a", room="room-a", priority=1, revision=1, max_a
 
 
 def new_scheduler():
-    return TaskScheduler(RUN, MAP, LAB_ROUTINES, LIMITS, PLANNER)
+    return TaskScheduler(RUN, MAP, LAB_ROUTINES, LIMITS, PLANNER, EVIDENCE)
+
+
+def send(scheduler, attempt_id, kind, seconds, quiescent=False, sequence=None, **key_changes):
+    """Mock executor: build the next report for an attempt and pass it to the scheduler."""
+    execution = scheduler.ledger[scheduler.find_attempt(attempt_id)]
+    key = replace(execution.proposal.key, **key_changes)
+    if sequence is None:
+        sequence = len(execution.reports) + 1
+    return scheduler.receive_report(Report(key, sequence, kind, at(seconds), quiescent), seconds)
 
 
 def uav(uav_id, seen=10.0, capabilities=INSPECTION, health=HealthStatus.OPERATIONAL,
@@ -260,6 +274,96 @@ class OwnershipTests(unittest.TestCase):
         self.assertIs(scheduler.active_attempt(uav_id="uav-1"), execution)
         updated = scheduler.add_task(search_task(revision=2, priority=0), 10.1)
         self.assertTrue(updated.startswith("ignored: unresolved attempt search-a/attempt-1"))
+
+
+
+class FeedbackTests(unittest.TestCase):
+    """TASK-R5, TASK-R6: correlated reports and task-specific completion evidence."""
+
+    def start(self, task=None):
+        scheduler = new_scheduler()
+        scheduler.add_task(task or search_task(), 0)
+        attempt = scheduler.schedule([uav("uav-1")], [route("search-a", "uav-1")], (), 10.0)[0]
+        return scheduler, attempt
+
+    def phase(self, scheduler, attempt):
+        return scheduler.ledger[scheduler.find_attempt(attempt)].phase
+
+    def status(self, scheduler):
+        return scheduler.tasks["search-a"].task.status
+
+    def test_states_stay_distinct_until_evidence_completes_the_task(self):
+        scheduler, attempt = self.start()
+        self.assertEqual(self.phase(scheduler, attempt), Phase.PROPOSED)
+        self.assertEqual(send(scheduler, attempt, ReportKind.ACCEPTED, 10.1), "accepted")
+        self.assertEqual(self.status(scheduler), TaskStatus.ASSIGNED)
+        self.assertEqual(send(scheduler, attempt, ReportKind.APPLIED, 10.2), "applied")
+        self.assertEqual(self.status(scheduler), TaskStatus.RUNNING)
+        result = scheduler.record_evidence(attempt, FactKind.VIEWS_DONE,
+                                           ViewsValue(frozenset({"room-a-view"})),
+                                           "mock-search", 12.0, 12.0)
+        self.assertEqual(result, "recorded")
+        self.assertEqual(send(scheduler, attempt, ReportKind.SUCCEEDED, 12.5, True), "succeeded")
+        self.assertEqual(self.status(scheduler), TaskStatus.COMPLETED)
+        self.assertIsNone(scheduler.active_attempt(uav_id="uav-1"))
+
+    def test_wrong_run_boot_or_policy_cannot_change_the_attempt(self):
+        scheduler, attempt = self.start()
+        for change in ({"run": "old-run"}, {"executor_boot": "rebooted"}, {"policy_version": 2}):
+            with self.subTest(change=change):
+                result = send(scheduler, attempt, ReportKind.ACCEPTED, 10.1, **change)
+                self.assertTrue(result.startswith("refused"))
+                self.assertEqual(self.phase(scheduler, attempt), Phase.PROPOSED)
+        result = send(scheduler, attempt, ReportKind.ACCEPTED, 10.1, assignment="search-a/attempt-9")
+        self.assertEqual(result, "refused: unknown attempt")
+
+    def test_duplicate_report_has_one_effect_and_conflicting_copy_is_refused(self):
+        scheduler, attempt = self.start()
+        send(scheduler, attempt, ReportKind.ACCEPTED, 10.1)
+        self.assertEqual(send(scheduler, attempt, ReportKind.ACCEPTED, 10.1, sequence=1),
+                         "ignored: duplicate")
+        self.assertTrue(send(scheduler, attempt, ReportKind.REJECTED, 10.1, True,
+                             sequence=1).startswith("refused"))
+        accepted = [e for e in scheduler.events if e["event"] == "assignment_accepted"]
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(len(scheduler.ledger[0].reports), 1)
+
+    def test_reaching_the_view_does_not_verify_a_target(self):
+        scheduler, attempt = self.start(search_task(kind=TaskKind.VERIFY_TARGET))
+        send(scheduler, attempt, ReportKind.ACCEPTED, 10.1)
+        send(scheduler, attempt, ReportKind.APPLIED, 10.2)
+        scheduler.record_evidence(attempt, FactKind.VIEWS_DONE, ViewsValue(frozenset({"room-a-view"})),
+                                  "mock-search", 12.0, 12.0)
+        result = send(scheduler, attempt, ReportKind.SUCCEEDED, 12.5, True)
+        self.assertTrue(result.startswith("refused success: Completion proof"))
+        self.assertEqual(self.phase(scheduler, attempt), Phase.CANCEL_REQUESTED)
+        self.assertNotEqual(self.status(scheduler), TaskStatus.COMPLETED)
+        # The refused success must not stop a later, valid stop acknowledgement.
+        self.assertEqual(send(scheduler, attempt, ReportKind.CANCELLED, 13.0, True), "cancelled")
+
+    def test_success_without_evidence_is_refused_and_owner_is_kept(self):
+        scheduler, attempt = self.start()
+        send(scheduler, attempt, ReportKind.ACCEPTED, 10.1)
+        send(scheduler, attempt, ReportKind.APPLIED, 10.2)
+        self.assertTrue(send(scheduler, attempt, ReportKind.SUCCEEDED, 12.5, True)
+                        .startswith("refused success"))
+        self.assertIsNotNone(scheduler.active_attempt(uav_id="uav-1"))
+
+    def test_evidence_needs_its_producer_and_a_kind_the_task_uses(self):
+        scheduler, attempt = self.start()
+        views = ViewsValue(frozenset({"room-a-view"}))
+        self.assertEqual(scheduler.record_evidence(attempt, FactKind.VIEWS_DONE, views,
+                                                   "mock-perception", 11.0, 11.0),
+                         "refused: mock-perception may not send views_done")
+        self.assertEqual(scheduler.record_evidence(attempt, FactKind.TARGET_VERIFIED,
+                                                   BooleanValue(True), "mock-perception", 11.0, 11.0),
+                         "refused: search_room does not use target_verified")
+
+    def test_stop_report_must_confirm_quiescence(self):
+        scheduler, attempt = self.start()
+        send(scheduler, attempt, ReportKind.ACCEPTED, 10.1)
+        self.assertIn("quiescence", send(scheduler, attempt, ReportKind.FAILED, 10.2))
+        self.assertEqual(self.phase(scheduler, attempt), Phase.ACCEPTED)
 
 
 if __name__ == "__main__":

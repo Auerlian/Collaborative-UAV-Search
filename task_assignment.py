@@ -11,9 +11,9 @@ from math import isfinite
 
 from coordination_kernel import (
     TERMINAL, Authority, BooleanValue, CapabilitiesValue, Execution, ExecutionKey, Fact,
-    FactKey, FactKind, FactStore, HasCapabilities, IsTrue, MapRef, MotionLimits, Proposal,
-    Refused, RoutineContract, Rule, Update, ViewsInclude, age, reduce_update,
-    reserve_execution,
+    FactKey, FactKind, FactStore, HasCapabilities, IsTrue, MapRef, MotionLimits, Phase,
+    Proposal, Refused, Report, RoutineContract, Rule, Update, ViewsInclude, age,
+    receive_report, reduce_update, request_cancel, reserve_execution,
 )
 from mission_models import (
     Capability, CheckKind, ConstraintKind, HealthStatus, RoleKind, Stamp, Task, TaskKind,
@@ -151,10 +151,13 @@ class TaskScheduler:
 
     `routines` is the supplied task-kind -> RoutineContract table. `limits`
     are the motion limits sent with every proposal (mock values in tests).
+    `evidence_producers` names the one producer allowed to send each kind of
+    completion evidence, for example views from search and confirmations
+    from perception.
     """
 
     def __init__(self, run: str, map_ref: MapRef, routines: dict, limits: MotionLimits,
-                 route_producer: str, pose_max_age_s: float = 1.0,
+                 route_producer: str, evidence_producers: dict, pose_max_age_s: float = 1.0,
                  fact_max_age_s: float = 10.0, policy_duration_s: float = 20.0,
                  coordinator_epoch: str = "coordinator-1",
                  executor_boot: str = "mock-executor-boot") -> None:
@@ -169,6 +172,7 @@ class TaskScheduler:
         self.routines = dict(routines)
         self.limits = limits
         self.route_producer = route_producer
+        self.evidence_producers = dict(evidence_producers)  # FactKind -> its one producer.
         self.pose_max_age_s = pose_max_age_s
         self.fact_max_age_s = fact_max_age_s
         self.policy_duration_s = policy_duration_s
@@ -447,6 +451,93 @@ class TaskScheduler:
                  role=ROLE_FOR_TASK[task.kind].value, routine=routine.id,
                  travel_cost_s=route.travel_cost_s)
         return attempt_id
+
+    # --- Feedback and completion evidence (TASK-R5, TASK-R6) ---
+
+    def find_attempt(self, attempt_id: str) -> int | None:
+        for index, execution in enumerate(self.ledger):
+            if execution.proposal.key.assignment == attempt_id:
+                return index
+        return None
+
+    def record_evidence(self, attempt_id: str, kind: FactKind, value, producer: str,
+                        captured_at: float, now: float) -> str:
+        """Store completion evidence for one attempt, if it comes from the right producer."""
+        index = self.find_attempt(attempt_id)
+        if index is None:
+            return self._evidence_refused(now, attempt_id, kind, "unknown attempt")
+        proposal = self.ledger[index].proposal
+        if self.evidence_producers.get(kind) != producer:
+            return self._evidence_refused(now, attempt_id, kind, f"{producer} may not send {kind.value}")
+        if kind not in {rule.key.kind for rule in proposal.completion}:
+            return self._evidence_refused(now, attempt_id, kind,
+                                          f"{proposal.task_kind.value} does not use {kind.value}")
+        try:
+            self.publish(FactKey(kind, proposal.key.task), value, producer,
+                         self.stamp(captured_at), now, execution=proposal.key)
+        except Refused as refusal:
+            return self._evidence_refused(now, attempt_id, kind, str(refusal))
+        self.log(now, "evidence_recorded", attempt=attempt_id, kind=kind.value,
+                 producer=producer, captured_at=captured_at)
+        return "recorded"
+
+    def _evidence_refused(self, now: float, attempt_id: str, kind: FactKind, reason: str) -> str:
+        self.log(now, "evidence_refused", attempt=attempt_id, kind=kind.value, reason=reason)
+        return "refused: " + reason
+
+    def receive_report(self, report: Report, now: float) -> str:
+        """Pass an executor report to the kernel. Returns and logs what happened.
+
+        The kernel checks run, UAV, task, attempt, executor boot, policy version
+        and report order. A wrong or late report leaves every attempt unchanged.
+        A refused success is kept as a receipt and the attempt is asked to stop.
+        """
+        index = self.find_attempt(report.key.assignment)
+        details = {"attempt": report.key.assignment, "kind": report.kind.value,
+                   "sequence": report.sequence}
+        if index is None:
+            self.log(now, "report_refused", reason="unknown attempt", **details)
+            return "refused: unknown attempt"
+        execution = self.ledger[index]
+        try:
+            updated, refusal = receive_report(execution, report, self.store,
+                                              self.stamp(now), self.map_ref)
+        except Refused as error:
+            self.log(now, "report_refused", reason=str(error), **details)
+            return f"refused: {error}"
+        if updated is execution:
+            self.log(now, "report_duplicate", **details)
+            return "ignored: duplicate"
+        self._replace_attempt(index, updated)
+        if refusal:
+            self.log(now, "completion_refused", reason=refusal, **details)
+            self._replace_attempt(index, request_cancel(updated))
+            self.log(now, "cancellation_requested", reason="success refused", **details)
+            return f"refused success: {refusal}"
+        self.log(now, f"assignment_{updated.phase.value}", **details)
+        self._update_task(updated)
+        return updated.phase.value
+
+    def _replace_attempt(self, index: int, execution: Execution) -> None:
+        self.ledger = self.ledger[:index] + (execution,) + self.ledger[index + 1:]
+
+    def _update_task(self, execution: Execution) -> None:
+        """Keep the task status in step with its attempt's kernel phase."""
+        entry = self.tasks[execution.proposal.key.task]
+        phase = execution.phase
+        if phase in (Phase.PROPOSED, Phase.ACCEPTED):
+            status, reason = TaskStatus.ASSIGNED, f"{phase.value} by {execution.proposal.key.uav}"
+        elif phase == Phase.APPLIED:
+            status, reason = TaskStatus.RUNNING, f"running on {execution.proposal.key.uav}"
+        elif phase == Phase.SUCCEEDED:
+            rules = ", ".join(proof.rule.id for proof in execution.proof)
+            status, reason = TaskStatus.COMPLETED, f"completion evidence accepted ({rules})"
+        elif phase in (Phase.FAILED, Phase.REJECTED):
+            status, reason = TaskStatus.FAILED, f"attempt {phase.value}"
+        else:
+            return
+        entry.task = replace(entry.task, status=status)
+        entry.reason = reason
 
     def publish(self, key: FactKey, value, producer: str, captured_at: Stamp, now: float,
                 execution: ExecutionKey | None = None) -> None:
