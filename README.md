@@ -42,6 +42,9 @@ Run `python3 mission_example.py` to save and reload a small mock mission.
 ## Shared mapping
 Run `python3 mapping_example.py` to replay mock poses, map updates and room activity.
 [Shared mapping](SHARED_MAPPING.md) explains the inputs and rules.
+## Task assignment
+Run `python3 task_assignment_example.py` to assign two mock tasks to three mock UAVs, with one cancel and retry.
+[Task assignment](TASK_ASSIGNMENT.md) explains the eligibility, ordering and cancellation rules.
 
 ## The six files
 
