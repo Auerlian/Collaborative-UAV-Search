@@ -182,6 +182,8 @@ class SlamBackendNode(Node):
                 self.publish_correction(active_robot, max(keyframes))
         self.update_global_map(robot_id, keyframe_id, loop_detected)
         self.map_dirty = True
+        if keyframe_id == 0 or loop_detected:
+            self.publish_global_map()
         self.publish_optimized_map(robot_id, keyframe_id, loop_detected)
         if reset_octomap:
             self.reset_octomap_and_replay()
