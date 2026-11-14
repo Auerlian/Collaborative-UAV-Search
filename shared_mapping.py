@@ -6,12 +6,14 @@ It does not do SLAM, map fusion, room segmentation or task selection. See SHARED
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from math import sqrt
 
+from coordination_kernel import age
 from mission_models import (
-    EvidenceOrigin, MapSnapshot, Point3, PoseEstimate, Provenance, Stamp, _require_finite,
-    _require_positive_int, _require_positive_int_or_none, _require_text,
+    CoverageEstimate, EvidenceOrigin, MapSnapshot, Point3, PoseEstimate, Provenance, Room, Stamp,
+    _require_finite, _require_fraction_or_none, _require_positive_int,
+    _require_positive_int_or_none, _require_text,
 )
 
 SHARED_FRAME = "map"
@@ -347,3 +349,187 @@ def grid_snapshot(update: GridUpdate) -> MapSnapshot | None:
     provenance = Provenance(source.producer, source.acquired_at, source.upstream_revision)
     return MapSnapshot(f"grid:{source.topic}", provenance, source.frame_id, update.resolution_m,
                        update.width_cells, update.height_cells, update.origin, source.payload_ref)
+
+
+# The shared view: one dictionary entry per UAV, map layer and room.
+INPUT_KINDS = ("pose", "cloud", "grid", "survey", "inspection", "target_search")
+# Each activity kind has its own Room coverage field, so one kind never stands in for another.
+COVERAGE_FIELDS = {"survey": "mapping_coverage", "inspection": "visual_coverage",
+                   "target_search": "target_search_coverage"}
+
+
+@dataclass(frozen=True)
+class MapLayer:
+    update: CloudUpdate | GridUpdate
+    local_update: int  # How many updates of this kind the view accepted. Not an upstream revision.
+
+
+@dataclass(frozen=True)
+class SharedMapView:
+    profile: str  # A key of FLEET_PROFILES.
+    owners: dict  # Input kind -> the one producer allowed to write it.
+    shared_frame: str = SHARED_FRAME
+    poses: dict = field(default_factory=dict)  # UAV ID -> latest accepted PoseResult.
+    layers: dict = field(default_factory=dict)  # "cloud" or "grid" -> MapLayer.
+    rooms: dict = field(default_factory=dict)  # Room ID -> Room. Empty without a room source.
+
+    def __post_init__(self) -> None:
+        if self.profile not in FLEET_PROFILES:
+            raise MappingError(f"Unknown simulator profile {self.profile!r}")
+        if not isinstance(self.owners, dict):
+            raise MappingError("SharedMapView.owners must be a dictionary")
+        for kind, producer in self.owners.items():
+            if kind not in INPUT_KINDS:
+                raise MappingError(f"Unknown input kind {kind!r}")
+            _require_text(producer, f"Owner of {kind}")
+        _require_text(self.shared_frame, "SharedMapView.shared_frame")
+
+
+@dataclass(frozen=True)
+class UpdateResult:
+    view: SharedMapView  # The unchanged view when applied is False.
+    applied: bool
+    reason: str
+
+
+def _owner_problem(view: SharedMapView, kind: str, producer: str) -> str | None:
+    owner = view.owners.get(kind)
+    if owner is None:
+        return f"no producer is configured for {kind} updates: ignored"
+    if producer != owner:
+        return f"{producer} does not own {kind} updates ({owner} does): ignored"
+    return None
+
+
+def _order_problem(new: tuple[int, Stamp], old: tuple[int, Stamp] | None,
+                   same_content: bool) -> str | None:
+    """new and old are (sequence, acquisition time). Old or repeated updates never replace newer ones."""
+    if old is None:
+        return None
+    sequence, acquired = new
+    old_sequence, old_acquired = old
+    if sequence == old_sequence:
+        if same_content:
+            return "duplicate update: ignored"
+        return f"sequence {sequence} reused with different content: ignored"
+    if sequence < old_sequence:
+        return f"older update (sequence {sequence} after {old_sequence}): ignored"
+    if acquired.clock_id != old_acquired.clock_id:
+        return (f"clock changed from {old_acquired.clock_id!r} to {acquired.clock_id!r}: "
+                f"ignored until reconciled")
+    if age(acquired, old_acquired) is None:
+        return "acquisition time went backwards: ignored"
+    return None
+
+
+def update_pose(view: SharedMapView, reading: PoseReading,
+                transform: FrameTransform | None = None) -> UpdateResult:
+    """Accept a newer pose for one UAV. Raises MappingError for an unknown UAV."""
+    result = accept_pose(view.profile, reading, transform, view.shared_frame)
+    old = view.poses.get(result.uav_id)
+    old_order = None if old is None else (old.reading.sequence, old.reading.acquired_at)
+    problem = (_owner_problem(view, "pose", reading.producer)
+               or _order_problem((reading.sequence, reading.acquired_at), old_order,
+                                 old is not None and old.reading == reading))
+    if problem is not None:
+        return UpdateResult(view, False, f"pose {result.uav_id}: {problem}")
+    poses = {**view.poses, result.uav_id: result}
+    return UpdateResult(replace(view, poses=poses), True, f"pose {result.uav_id}: {result.reason}")
+
+
+def _layer_kind(update: object) -> str:
+    if isinstance(update, CloudUpdate):
+        return "cloud"
+    if isinstance(update, GridUpdate):
+        return "grid"
+    raise MappingError("A map update must be a CloudUpdate or a GridUpdate")
+
+
+def apply_map_update(view: SharedMapView, update: CloudUpdate | GridUpdate) -> UpdateResult:
+    """Replace the cloud or grid layer with a newer update. The other layer is not touched."""
+    kind = _layer_kind(update)
+    source = update.source
+    old = view.layers.get(kind)
+    old_order = None if old is None else (old.update.source.sequence, old.update.source.acquired_at)
+    problem = (_owner_problem(view, kind, source.producer)
+               or _order_problem((source.sequence, source.acquired_at), old_order,
+                                 old is not None and old.update == update))
+    if problem is not None:
+        return UpdateResult(view, False, f"{kind}: {problem}")
+    local_update = 1 if old is None else old.local_update + 1
+    layers = {**view.layers, kind: MapLayer(update, local_update)}
+    return UpdateResult(replace(view, layers=layers), True,
+                        f"{kind}: update {local_update} from {source.topic} in {source.frame_id}")
+
+
+def add_rooms(view: SharedMapView, rooms: tuple[Room, ...]) -> SharedMapView:
+    """Add rooms from a room source. There is no runtime room segmentation yet."""
+    added = dict(view.rooms)
+    for room in rooms:
+        if not isinstance(room, Room):
+            raise MappingError("add_rooms needs Room records")
+        if room.id in added:
+            raise MappingError(f"Room {room.id!r} is already in the view")
+        added[room.id] = room
+    return replace(view, rooms=added)
+
+
+@dataclass(frozen=True)
+class ActivityReport:
+    """Survey, inspection or target-search evidence for one room, from the producer that owns it."""
+    kind: str  # A key of COVERAGE_FIELDS.
+    room_id: str
+    producer: str
+    sequence: int
+    observed_at: Stamp
+    geometry_revision: int  # Room geometry revision the evidence was measured against.
+    method: str
+    fraction: float | None = None  # None means not measured. Reaching a room is not a fraction.
+    viewpoint_ids: tuple[str, ...] = ()  # The producer's full list so far, not a delta.
+
+    def __post_init__(self) -> None:
+        if self.kind not in COVERAGE_FIELDS:
+            raise MappingError(f"Unknown activity kind {self.kind!r}")
+        _require_text(self.room_id, "ActivityReport.room_id")
+        _require_text(self.producer, "ActivityReport.producer")
+        _require_text(self.method, "ActivityReport.method")
+        _require_positive_int(self.sequence, "ActivityReport.sequence")
+        _require_positive_int(self.geometry_revision, "ActivityReport.geometry_revision")
+        if not isinstance(self.observed_at, Stamp):
+            raise MappingError("ActivityReport.observed_at must be a Stamp")
+        _require_fraction_or_none(self.fraction, "ActivityReport.fraction")
+        if not isinstance(self.viewpoint_ids, tuple):
+            raise MappingError("ActivityReport.viewpoint_ids must be a tuple")
+        for viewpoint_id in self.viewpoint_ids:
+            _require_text(viewpoint_id, "ActivityReport viewpoint id")
+
+
+def _review_reason(view: SharedMapView, room: Room, report: ActivityReport) -> str | None:
+    if report.geometry_revision != room.region.geometry_revision:
+        return (f"measured against geometry revision {report.geometry_revision}, "
+                f"room is at {room.region.geometry_revision}")
+    return None
+
+
+def record_activity(view: SharedMapView, report: ActivityReport) -> UpdateResult:
+    """Record one kind of evidence in its own coverage field. Other kinds are not touched."""
+    label = f"{report.kind} {report.room_id}"
+    room = view.rooms.get(report.room_id)
+    if room is None:
+        return UpdateResult(view, False, f"{label}: unknown room (no supported room source): ignored")
+    field_name = COVERAGE_FIELDS[report.kind]
+    review = _review_reason(view, room, report)
+    unresolved = () if review is None else (room.region.id,)
+    coverage = CoverageEstimate(report.fraction, report.method,
+                                Provenance(report.producer, report.observed_at, report.sequence),
+                                report.viewpoint_ids, unresolved)
+    old = getattr(room, field_name)
+    old_order = None if old is None else (old.provenance.revision, old.provenance.observed_at)
+    problem = (_owner_problem(view, report.kind, report.producer)
+               or _order_problem((report.sequence, report.observed_at), old_order,
+                                 old == coverage))
+    if problem is not None:
+        return UpdateResult(view, False, f"{label}: {problem}")
+    rooms = {**view.rooms, room.id: replace(room, **{field_name: coverage})}
+    reason = "recorded" if review is None else f"recorded, needs review: {review}"
+    return UpdateResult(replace(view, rooms=rooms), True, f"{label}: {reason}")

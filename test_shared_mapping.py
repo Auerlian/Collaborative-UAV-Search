@@ -5,11 +5,12 @@ Run from the repository root: python3 -m unittest test_shared_mapping -v
 import unittest
 from math import sqrt
 
-from mission_models import EvidenceOrigin, Point3, Stamp
+from mission_models import EvidenceOrigin, Point3, Provenance, Region, Room, Stamp
 from shared_mapping import (
-    CloudUpdate, FrameTransform, GridUpdate, MappingError, PoseReading, accept_pose,
-    cloud_from_message, grid_from_message, grid_snapshot, normalise_uav_id,
-    pose_reading_from_odometry,
+    ActivityReport, CloudUpdate, FrameTransform, GridUpdate, MappingError, PoseReading,
+    SharedMapView, accept_pose, add_rooms, apply_map_update, cloud_from_message,
+    grid_from_message, grid_snapshot, normalise_uav_id, pose_reading_from_odometry,
+    record_activity, update_pose,
 )
 
 CLOCK = "simulation:run-1"
@@ -69,6 +70,28 @@ def cloud(sequence=1, sec=10, revision=None, frame="map", producer="slam_backend
 def grid(sequence=1, sec=10, revision=None, producer="octomap_server"):
     return grid_from_message(grid_message(sec), producer, CLOCK, sequence,
                              f"/projected_map@{sec}", revision)
+
+
+OWNERS = {"pose": "kiss_icp", "cloud": "slam_backend", "grid": "octomap_server",
+          "survey": "mock-search", "inspection": "mock-search", "target_search": "mock-perception"}
+
+
+def room(room_id="room-a", frame="map"):
+    region = Region(f"{room_id}:region", frame, ((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)),
+                    0.0, 2.5, 1)
+    return Room(room_id, region, Provenance("fixture-layout", stamp(0), 1,
+                                            EvidenceOrigin.EVALUATION_ONLY))
+
+
+def view_with_room():
+    return add_rooms(SharedMapView("ros_slam", dict(OWNERS)), (room(),))
+
+
+def activity(kind="survey", sequence=1, seconds=12.0, producer=None, viewpoints=(),
+             fraction=None, geometry_revision=1, room_id="room-a"):
+    producer = producer or OWNERS[kind]
+    return ActivityReport(kind, room_id, producer, sequence, stamp(seconds), geometry_revision,
+                          f"mock-{kind}", fraction, viewpoints)
 
 
 class FleetPoseTests(unittest.TestCase):
@@ -180,6 +203,84 @@ class MapInputTests(unittest.TestCase):
         self.assertEqual(snapshot.provenance.revision, 7)
         self.assertEqual((snapshot.width_cells, snapshot.height_cells), (200, 150))
         self.assertEqual(snapshot.data_ref, "/projected_map@10")
+
+
+class OrderedUpdateTests(unittest.TestCase):
+    """MAP-R4 and MAP-R5."""
+
+    def test_duplicate_and_older_poses_keep_the_newer_pose(self):
+        view = view_with_room()
+        view = update_pose(view, reading(sequence=2, seconds=12.0), transform(12.0)).view
+        newer = view.poses["uav-2"]
+        for name, late in (("duplicate", reading(sequence=2, seconds=12.0)),
+                           ("older sequence", reading(sequence=1, seconds=10.0)),
+                           ("reused sequence", reading(sequence=2, seconds=13.0)),
+                           ("time went back", reading(sequence=3, seconds=11.0)),
+                           ("other clock", reading(sequence=3, acquired_at=stamp(20, "sim:run-2")))):
+            with self.subTest(name):
+                result = update_pose(view, late, transform(late.acquired_at.seconds))
+                self.assertFalse(result.applied)
+                self.assertIs(result.view, view)
+                self.assertEqual(result.view.poses["uav-2"], newer)
+
+    def test_newer_pose_without_transform_is_kept_as_unavailable(self):
+        view = update_pose(view_with_room(), reading(sequence=1), transform()).view
+        result = update_pose(view, reading(sequence=2, seconds=11.0))
+        self.assertTrue(result.applied)
+        self.assertIsNone(result.view.poses["uav-2"].shared_pose)
+        self.assertEqual(result.view.poses["uav-2"].reading.sequence, 2)
+
+    def test_only_the_owner_can_update(self):
+        view = view_with_room()
+        cases = ((update_pose, reading(producer="ground_truth_bridge")),
+                 (apply_map_update, cloud(producer="someone_else")),
+                 (record_activity, activity("inspection", producer="mock-perception")))
+        for function, update in cases:
+            with self.subTest(function.__name__):
+                result = function(view, update)
+                self.assertFalse(result.applied)
+                self.assertIn("does not own", result.reason)
+
+    def test_map_update_leaves_other_layer_poses_and_coverage(self):
+        view = update_pose(view_with_room(), reading(), transform()).view
+        view = apply_map_update(view, grid()).view
+        view = record_activity(view, activity("survey")).view
+        before = view
+        view = apply_map_update(view, cloud(sequence=1)).view
+        view = apply_map_update(view, cloud(sequence=2, sec=12)).view
+        self.assertEqual(view.layers["cloud"].local_update, 2)
+        self.assertEqual(view.layers["grid"], before.layers["grid"])
+        self.assertEqual(view.poses, before.poses)
+        self.assertEqual(view.rooms, before.rooms)
+        stale = apply_map_update(view, cloud(sequence=1))
+        self.assertFalse(stale.applied)
+        self.assertEqual(stale.view.layers["cloud"].update.source.sequence, 2)
+
+    def test_survey_alone_does_not_imply_inspection(self):
+        view = record_activity(view_with_room(), activity("survey", fraction=0.8)).view
+        surveyed = view.rooms["room-a"]
+        self.assertEqual(surveyed.mapping_coverage.fraction, 0.8)
+        self.assertIsNone(surveyed.visual_coverage)
+        self.assertIsNone(surveyed.target_search_coverage)
+        view = record_activity(view, activity("inspection", seconds=14.0, viewpoints=("vp-1",))).view
+        inspected = view.rooms["room-a"]
+        self.assertEqual(inspected.mapping_coverage, surveyed.mapping_coverage)
+        self.assertEqual(inspected.visual_coverage.inspected_viewpoint_ids, ("vp-1",))
+        self.assertIsNone(inspected.visual_coverage.fraction)  # One viewpoint is not "fully searched".
+        self.assertIsNone(inspected.target_search_coverage)
+        view = record_activity(view, activity("target_search", seconds=15.0)).view
+        self.assertEqual(view.rooms["room-a"].visual_coverage, inspected.visual_coverage)
+        self.assertEqual(view.rooms["room-a"].target_search_coverage.provenance.producer,
+                         "mock-perception")
+
+    def test_older_activity_does_not_replace_newer(self):
+        view = record_activity(view_with_room(), activity("inspection", sequence=2, seconds=14.0,
+                                                          viewpoints=("vp-1", "vp-2"))).view
+        late = record_activity(view, activity("inspection", sequence=1, seconds=13.0,
+                                              viewpoints=("vp-1",)))
+        self.assertFalse(late.applied)
+        self.assertEqual(late.view.rooms["room-a"].visual_coverage.inspected_viewpoint_ids,
+                         ("vp-1", "vp-2"))
 
 
 if __name__ == "__main__":
