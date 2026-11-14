@@ -6,7 +6,9 @@ import unittest
 from dataclasses import replace
 from math import sqrt
 
-from mission_models import EvidenceOrigin, Point3, Provenance, Region, Room, Stamp
+from mission_models import (
+    EvidenceOrigin, Mission, MissionStatus, Point3, Provenance, Region, Room, Stamp, WorldState,
+)
 from shared_mapping import (
     ActivityReport, CloudUpdate, FrameTransform, GridUpdate, MappingError, PoseReading,
     SharedMapView, accept_pose, add_rooms, apply_map_update, cloud_from_message,
@@ -413,6 +415,18 @@ class MapRevisionTests(unittest.TestCase):
                             for r in rooms))
         with self.assertRaises(MappingError):
             rooms_from_layout(rects, "seed-7", Provenance("generate_world", stamp(0), 1), "map")
+
+    def test_operational_state_rejects_evaluation_only_room_geometry(self):
+        mission = Mission("run-1", "Search", MissionStatus.RUNNING, stamp(0), ())
+        view = record_activity(view_with_room(), activity(fraction=1.0)).view
+        fixture_room = view.rooms["room-a"]
+        self.assertEqual(fixture_room.mapping_coverage.fraction, 1.0)  # Replay can show it.
+        with self.assertRaisesRegex(ValueError, "Evaluation-only evidence"):
+            WorldState(1, stamp(12), mission, rooms=(fixture_room,))
+
+        live_room = replace(fixture_room, geometry_provenance=Provenance("mapping", stamp(0), 1))
+        state = WorldState(1, stamp(12), mission, rooms=(live_room,))
+        self.assertEqual(state.rooms, (live_room,))
 
     def test_replay_gives_the_same_final_state(self):
         items = mapping_example.example_items()

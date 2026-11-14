@@ -728,5 +728,10 @@ class WorldState:
         for task in self.tasks:
             if task.goal.waypoint is not None:
                 sources.append(task.goal.waypoint.provenance)
+        for room in self.rooms:
+            sources.append(room.geometry_provenance)
+            for coverage in (room.mapping_coverage, room.visual_coverage, room.target_search_coverage):
+                if coverage is not None:
+                    sources.append(coverage.provenance)
         if any(source.origin != EvidenceOrigin.OPERATIONAL for source in sources):
             raise ValueError("Evaluation-only evidence cannot populate operational state")
