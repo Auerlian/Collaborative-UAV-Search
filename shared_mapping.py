@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from math import sqrt
 
 from mission_models import (
-    EvidenceOrigin, Point3, PoseEstimate, Provenance, Stamp, _require_positive_int, _require_text,
+    EvidenceOrigin, MapSnapshot, Point3, PoseEstimate, Provenance, Stamp, _require_finite,
+    _require_positive_int, _require_positive_int_or_none, _require_text,
 )
 
 SHARED_FRAME = "map"
@@ -240,3 +241,109 @@ def pose_reading_from_odometry(message: dict, namespace: str, producer: str, clo
         quaternion_xyzw=_quaternion(_field(pose, "orientation", "pose"), "orientation"),
         covariance=covariance,
     )
+
+
+# Map layers. A 3D cloud and a 2D grid are different inputs and are never converted into each other.
+@dataclass(frozen=True)
+class MapSource:
+    """Where one map update came from. The payload itself stays with mapping."""
+    producer: str
+    topic: str
+    frame_id: str
+    acquired_at: Stamp  # Header stamp. The backend stamps /map/cloud at publication time.
+    sequence: int  # Position of this update in the producer's stream, from 1.
+    payload_ref: str  # Topic/cache reference to the retained payload.
+    upstream_revision: int | None = None  # Only if mapping supplied one. Never a local count.
+
+    def __post_init__(self) -> None:
+        _require_text(self.producer, "MapSource.producer")
+        _require_text(self.topic, "MapSource.topic")
+        _require_text(self.frame_id, "MapSource.frame_id")
+        _require_text(self.payload_ref, "MapSource.payload_ref")
+        _require_positive_int(self.sequence, "MapSource.sequence")
+        _require_positive_int_or_none(self.upstream_revision, "MapSource.upstream_revision")
+        if not isinstance(self.acquired_at, Stamp):
+            raise MappingError("MapSource.acquired_at must be a Stamp")
+
+
+@dataclass(frozen=True)
+class CloudUpdate:
+    """A 3D point cloud reference, e.g. /map/cloud. It has no grid size or resolution."""
+    source: MapSource
+    point_count: int | None = None  # None means not reported.
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, MapSource):
+            raise MappingError("CloudUpdate.source must be a MapSource")
+        if self.point_count is not None:
+            if isinstance(self.point_count, bool) or not isinstance(self.point_count, int) \
+                    or self.point_count < 0:
+                raise MappingError("CloudUpdate.point_count must be a nonnegative integer or None")
+
+
+@dataclass(frozen=True)
+class GridUpdate:
+    """A 2D occupancy grid reference, e.g. /projected_map from OctoMap."""
+    source: MapSource
+    resolution_m: float
+    width_cells: int
+    height_cells: int
+    origin: PoseEstimate  # Pose of cell (0, 0) in the grid frame.
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, MapSource):
+            raise MappingError("GridUpdate.source must be a MapSource")
+        _require_finite(self.resolution_m, "GridUpdate.resolution_m")
+        if self.resolution_m <= 0:
+            raise MappingError("GridUpdate.resolution_m must be positive")
+        _require_positive_int(self.width_cells, "GridUpdate.width_cells")
+        _require_positive_int(self.height_cells, "GridUpdate.height_cells")
+        if not isinstance(self.origin, PoseEstimate):
+            raise MappingError("GridUpdate.origin must be a PoseEstimate")
+        if self.origin.frame_id != self.source.frame_id:
+            raise MappingError("GridUpdate.origin must use the grid frame")
+
+
+def cloud_from_message(message: dict, producer: str, clock_id: str, sequence: int,
+                       payload_ref: str, upstream_revision: int | None = None) -> CloudUpdate:
+    """Read a sensor_msgs/msg/PointCloud2 dictionary (the points stay outside)."""
+    _check_type(message, "sensor_msgs/msg/PointCloud2")
+    header = _field(message, "header", "PointCloud2")
+    source = MapSource(producer, _field(message, "topic", "PointCloud2"),
+                       _field(header, "frame_id", "header"), stamp_from_header(header, clock_id),
+                       sequence, payload_ref, upstream_revision)
+    count = _field(message, "width", "PointCloud2") * _field(message, "height", "PointCloud2")
+    return CloudUpdate(source, count)
+
+
+def grid_from_message(message: dict, producer: str, clock_id: str, sequence: int,
+                      payload_ref: str, upstream_revision: int | None = None) -> GridUpdate:
+    """Read a nav_msgs/msg/OccupancyGrid dictionary (the cells stay outside)."""
+    _check_type(message, "nav_msgs/msg/OccupancyGrid")
+    header = _field(message, "header", "OccupancyGrid")
+    info = _field(message, "info", "OccupancyGrid")
+    source = MapSource(producer, _field(message, "topic", "OccupancyGrid"),
+                       _field(header, "frame_id", "header"), stamp_from_header(header, clock_id),
+                       sequence, payload_ref, upstream_revision)
+    origin_data = _field(info, "origin", "info")
+    origin = PoseEstimate(
+        _point(_field(origin_data, "position", "origin"), "origin.position"),
+        _quaternion(_field(origin_data, "orientation", "origin"), "origin.orientation"),
+        source.frame_id,
+        Provenance(producer, source.acquired_at, sequence),
+    )
+    return GridUpdate(source, _field(info, "resolution", "info"), _field(info, "width", "info"),
+                      _field(info, "height", "info"), origin)
+
+
+def grid_snapshot(update: GridUpdate) -> MapSnapshot | None:
+    """The shared MapSnapshot record, only when mapping supplied a real map revision.
+
+    MapSnapshot.provenance.revision means the producer's revision, so a local count cannot fill it.
+    """
+    source = update.source
+    if source.upstream_revision is None:
+        return None
+    provenance = Provenance(source.producer, source.acquired_at, source.upstream_revision)
+    return MapSnapshot(f"grid:{source.topic}", provenance, source.frame_id, update.resolution_m,
+                       update.width_cells, update.height_cells, update.origin, source.payload_ref)

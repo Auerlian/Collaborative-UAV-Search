@@ -7,7 +7,8 @@ from math import sqrt
 
 from mission_models import EvidenceOrigin, Point3, Stamp
 from shared_mapping import (
-    FrameTransform, MappingError, PoseReading, accept_pose, normalise_uav_id,
+    CloudUpdate, FrameTransform, GridUpdate, MappingError, PoseReading, accept_pose,
+    cloud_from_message, grid_from_message, grid_snapshot, normalise_uav_id,
     pose_reading_from_odometry,
 )
 
@@ -44,6 +45,30 @@ def odometry_message(sec=10, covariance=None):
                           "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}},
                  "covariance": covariance or [0.0] * 36},
     }
+
+
+def cloud_message(sec=10, frame="map"):
+    return {"type": "sensor_msgs/msg/PointCloud2", "topic": "/map/cloud",
+            "header": {"frame_id": frame, "stamp": {"sec": sec, "nanosec": 0}},
+            "width": 5000, "height": 1}
+
+
+def grid_message(sec=10, frame="map"):
+    return {"type": "nav_msgs/msg/OccupancyGrid", "topic": "/projected_map",
+            "header": {"frame_id": frame, "stamp": {"sec": sec, "nanosec": 0}},
+            "info": {"resolution": 0.1, "width": 200, "height": 150,
+                     "origin": {"position": {"x": -10.0, "y": -7.5, "z": 0.0},
+                                "orientation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}}}}
+
+
+def cloud(sequence=1, sec=10, revision=None, frame="map", producer="slam_backend"):
+    return cloud_from_message(cloud_message(sec, frame), producer, CLOCK, sequence,
+                              f"/map/cloud@{sec}", revision)
+
+
+def grid(sequence=1, sec=10, revision=None, producer="octomap_server"):
+    return grid_from_message(grid_message(sec), producer, CLOCK, sequence,
+                             f"/projected_map@{sec}", revision)
 
 
 class FleetPoseTests(unittest.TestCase):
@@ -122,6 +147,39 @@ class FleetPoseTests(unittest.TestCase):
         with self.assertRaises(MappingError):
             pose_reading_from_odometry({"type": "geometry_msgs/msg/PoseStamped"}, "drone2",
                                        "kiss_icp", CLOCK, 1)
+
+
+class MapInputTests(unittest.TestCase):
+    """MAP-R3 and the revision part of MAP-R6."""
+
+    def test_cloud_and_grid_keep_their_own_representation(self):
+        point_cloud, occupancy = cloud(), grid()
+        self.assertIsInstance(point_cloud, CloudUpdate)
+        self.assertIsInstance(occupancy, GridUpdate)
+        self.assertEqual(point_cloud.point_count, 5000)
+        self.assertFalse(hasattr(point_cloud, "width_cells"))  # No invented grid size.
+        self.assertEqual((occupancy.width_cells, occupancy.height_cells), (200, 150))
+        self.assertEqual(occupancy.resolution_m, 0.1)
+        for update, topic, producer in ((point_cloud, "/map/cloud", "slam_backend"),
+                                        (occupancy, "/projected_map", "octomap_server")):
+            self.assertEqual(update.source.topic, topic)
+            self.assertEqual(update.source.producer, producer)
+            self.assertEqual(update.source.frame_id, "map")
+            self.assertEqual(update.source.acquired_at, stamp(10))
+
+    def test_each_reader_refuses_the_other_type(self):
+        with self.assertRaises(MappingError):
+            cloud_from_message(grid_message(), "slam_backend", CLOCK, 1, "ref")
+        with self.assertRaises(MappingError):
+            grid_from_message(cloud_message(), "octomap_server", CLOCK, 1, "ref")
+
+    def test_shared_grid_record_needs_a_real_upstream_revision(self):
+        self.assertIsNone(cloud().source.upstream_revision)
+        self.assertIsNone(grid_snapshot(grid(sequence=3)))
+        snapshot = grid_snapshot(grid(sequence=3, revision=7))
+        self.assertEqual(snapshot.provenance.revision, 7)
+        self.assertEqual((snapshot.width_cells, snapshot.height_cells), (200, 150))
+        self.assertEqual(snapshot.data_ref, "/projected_map@10")
 
 
 if __name__ == "__main__":
