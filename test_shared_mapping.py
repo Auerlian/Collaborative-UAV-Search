@@ -134,6 +134,18 @@ class FleetPoseTests(unittest.TestCase):
         self.assertAlmostEqual(pose.covariance[7], 1.0)
         self.assertAlmostEqual(pose.covariance[14], 3.0)
 
+    def test_extreme_quaternion_scales_do_not_break_replay(self):
+        for scale in (1e-200, 1e308):
+            with self.subTest(scale=scale):
+                pose = reading(quaternion_xyzw=(0.0, 0.0, 0.0, scale))
+                yaw = replace(transform(), quaternion_xyzw=(0.0, 0.0, scale, scale))
+                view, log = replay(view_with_room(), [(pose, yaw)])
+                self.assertTrue(log[0].startswith("applied:"))
+                result = view.poses["uav-2"].shared_pose
+                self.assertAlmostEqual(result.position.y, 1.0)
+                for got, expected in zip(result.quaternion_xyzw, YAW_90):
+                    self.assertAlmostEqual(got, expected)
+
     def test_pose_already_in_map_needs_no_transform(self):
         result = accept_pose("ros_slam", reading(frame="map"))
         self.assertEqual(result.shared_pose.position, Point3(1.0, 0.0, 1.5))
@@ -173,6 +185,17 @@ class FleetPoseTests(unittest.TestCase):
         with self.assertRaises(MappingError):
             pose_reading_from_odometry({"type": "geometry_msgs/msg/PoseStamped"}, "drone2",
                                        "kiss_icp", CLOCK, 1)
+
+    def test_odometry_rejects_wrong_or_missing_child_frame(self):
+        for frame in ("drone3/base_link", "drone20/base_link", "", None):
+            with self.subTest(frame=frame):
+                message = odometry_message()
+                if frame is None:
+                    del message["child_frame_id"]
+                else:
+                    message["child_frame_id"] = frame
+                with self.assertRaisesRegex(MappingError, "child.frame"):
+                    pose_reading_from_odometry(message, "drone2", "kiss_icp", CLOCK, 1)
 
 
 class MapInputTests(unittest.TestCase):

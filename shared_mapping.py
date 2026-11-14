@@ -7,7 +7,7 @@ It does not do SLAM, map fusion, room segmentation or task selection. See SHARED
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from math import sqrt
+from math import hypot
 
 from coordination_kernel import age
 from mission_models import (
@@ -109,8 +109,13 @@ class PoseResult:
 
 # Small rotation helpers.
 def _normalised(q: tuple[float, ...]) -> tuple[float, ...]:
-    length = sqrt(sum(value * value for value in q))
-    return tuple(value / length for value in q)
+    # Scaling first keeps the norm finite even for very large or small inputs.
+    scale = max(abs(value) for value in q)
+    if scale == 0:
+        raise MappingError("Cannot normalise a zero quaternion")
+    scaled = tuple(value / scale for value in q)
+    length = hypot(*scaled)
+    return tuple(value / length for value in scaled)
 
 
 def _quaternion_multiply(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, ...]:
@@ -229,6 +234,10 @@ def pose_reading_from_odometry(message: dict, namespace: str, producer: str, clo
                                sequence: int) -> PoseReading:
     """Read a nav_msgs/msg/Odometry dictionary. An all-zero covariance is kept as unknown (None)."""
     _check_type(message, "nav_msgs/msg/Odometry")
+    child_frame = _field(message, "child_frame_id", "Odometry")
+    expected_frame = f"{namespace}/base_link"
+    if child_frame != expected_frame:
+        raise MappingError(f"Odometry child frame {child_frame!r} must match {expected_frame!r}")
     header = _field(message, "header", "Odometry")
     pose = _field(_field(message, "pose", "Odometry"), "pose", "Odometry.pose")
     covariance = tuple(_field(message["pose"], "covariance", "Odometry.pose"))
