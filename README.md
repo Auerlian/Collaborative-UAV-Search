@@ -39,6 +39,9 @@ Keep the same ROS_DOMAIN_ID in both terminals; use different IDs for simultaneou
 
 Run `python3 mission_example.py` to save and reload a small mock mission.
 [Shared mission records](MISSION_MODELS.md) explains the fields and checks.
+## Shared mapping
+Run `python3 mapping_example.py` to replay mock poses, map updates and room activity.
+[Shared mapping](SHARED_MAPPING.md) explains the inputs and rules.
 
 ## The six files
 
