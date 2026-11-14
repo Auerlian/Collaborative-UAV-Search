@@ -11,7 +11,8 @@ from math import sqrt
 
 from coordination_kernel import age
 from mission_models import (
-    CoverageEstimate, EvidenceOrigin, MapSnapshot, Point3, PoseEstimate, Provenance, Room, Stamp,
+    CoverageEstimate, EvidenceOrigin, MapSnapshot, Point3, PoseEstimate, Provenance, Region, Room,
+    Stamp,
     _require_finite, _require_fraction_or_none, _require_positive_int,
     _require_positive_int_or_none, _require_text,
 )
@@ -372,6 +373,7 @@ class SharedMapView:
     poses: dict = field(default_factory=dict)  # UAV ID -> latest accepted PoseResult.
     layers: dict = field(default_factory=dict)  # "cloud" or "grid" -> MapLayer.
     rooms: dict = field(default_factory=dict)  # Room ID -> Room. Empty without a room source.
+    geometry_changes: dict = field(default_factory=dict)  # Frame -> time of the last map change.
 
     def __post_init__(self) -> None:
         if self.profile not in FLEET_PROFILES:
@@ -458,8 +460,50 @@ def apply_map_update(view: SharedMapView, update: CloudUpdate | GridUpdate) -> U
         return UpdateResult(view, False, f"{kind}: {problem}")
     local_update = 1 if old is None else old.local_update + 1
     layers = {**view.layers, kind: MapLayer(update, local_update)}
-    return UpdateResult(replace(view, layers=layers), True,
-                        f"{kind}: update {local_update} from {source.topic} in {source.frame_id}")
+    reason = f"{kind}: update {local_update} from {source.topic} in {source.frame_id}"
+    change = _geometry_change(old, update)
+    if change is None:
+        return UpdateResult(replace(view, layers=layers), True, reason)
+    frames = {old.update.source.frame_id, source.frame_id}
+    changes = {**view.geometry_changes, **{frame: source.acquired_at for frame in frames}}
+    rooms, marked = _mark_for_review(view.rooms, frames)
+    reason += f"; {change}; rooms needing review: {', '.join(marked) or 'none'}"
+    return UpdateResult(replace(view, layers=layers, rooms=rooms, geometry_changes=changes),
+                        True, reason)
+
+
+def _geometry_change(old: MapLayer | None, update: CloudUpdate | GridUpdate) -> str | None:
+    """A new frame or a different upstream revision means earlier geometry may have moved.
+
+    Without any upstream revision a correction cannot be detected, so none is reported.
+    """
+    if old is None:
+        return None
+    before, after = old.update.source, update.source
+    if after.frame_id != before.frame_id:
+        return f"frame changed from {before.frame_id} to {after.frame_id}"
+    if before.upstream_revision != after.upstream_revision:
+        return (f"upstream revision changed from {before.upstream_revision} "
+                f"to {after.upstream_revision}")
+    return None
+
+
+def _mark_for_review(rooms: dict, frames: set) -> tuple[dict, list]:
+    """Keep each room's coverage but list its region as unresolved. Nothing moves to another room."""
+    updated, marked = dict(rooms), []
+    for room_id, room in rooms.items():
+        if room.region.frame_id not in frames:
+            continue
+        changes = {}
+        for field_name in COVERAGE_FIELDS.values():
+            coverage = getattr(room, field_name)
+            if coverage is not None and room.region.id not in coverage.unresolved_region_ids:
+                unresolved = coverage.unresolved_region_ids + (room.region.id,)
+                changes[field_name] = replace(coverage, unresolved_region_ids=unresolved)
+        if changes:
+            updated[room_id] = replace(room, **changes)
+            marked.append(room_id)
+    return updated, sorted(marked)
 
 
 def add_rooms(view: SharedMapView, rooms: tuple[Room, ...]) -> SharedMapView:
@@ -508,6 +552,9 @@ def _review_reason(view: SharedMapView, room: Room, report: ActivityReport) -> s
     if report.geometry_revision != room.region.geometry_revision:
         return (f"measured against geometry revision {report.geometry_revision}, "
                 f"room is at {room.region.geometry_revision}")
+    changed_at = view.geometry_changes.get(room.region.frame_id)
+    if changed_at is not None and age(report.observed_at, changed_at) is None:
+        return f"observed before the map changed at {changed_at.seconds} s"
     return None
 
 
@@ -533,3 +580,48 @@ def record_activity(view: SharedMapView, report: ActivityReport) -> UpdateResult
     rooms = {**view.rooms, room.id: replace(room, **{field_name: coverage})}
     reason = "recorded" if review is None else f"recorded, needs review: {review}"
     return UpdateResult(replace(view, rooms=rooms), True, f"{label}: {reason}")
+
+
+def rooms_from_layout(rectangles, layout_id: str, provenance: Provenance, frame_id: str,
+                      height_m: float = 2.5) -> tuple[Room, ...]:
+    """Rooms from a generate_world.py layout (items with x, y, w, h in metres).
+
+    Generated rooms are fixture truth, so the provenance must be evaluation-only. The caller
+    states the frame; generator coordinates are only in map if the start pads line up.
+    """
+    if not isinstance(provenance, Provenance) or provenance.origin != EvidenceOrigin.EVALUATION_ONLY:
+        raise MappingError("Generated layout rooms must keep an evaluation-only provenance")
+    _require_text(layout_id, "layout_id")
+    rooms = []
+    for index, rect in enumerate(rectangles):
+        room_id = f"{layout_id}:room-{index}"
+        boundary = ((rect.x, rect.y), (rect.x + rect.w, rect.y),
+                    (rect.x + rect.w, rect.y + rect.h), (rect.x, rect.y + rect.h))
+        region = Region(f"{room_id}:region", frame_id, boundary, 0.0, height_m, 1)
+        rooms.append(Room(room_id, region, provenance))
+    return tuple(rooms)
+
+
+def apply_input(view: SharedMapView, item) -> UpdateResult:
+    """Apply one item: (PoseReading, FrameTransform or None), a map update or an ActivityReport."""
+    if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], PoseReading):
+        return update_pose(view, item[0], item[1])
+    if isinstance(item, (CloudUpdate, GridUpdate)):
+        return apply_map_update(view, item)
+    if isinstance(item, ActivityReport):
+        return record_activity(view, item)
+    raise MappingError(f"Unsupported input {type(item).__name__}")
+
+
+def replay(view: SharedMapView, items) -> tuple[SharedMapView, tuple[str, ...]]:
+    """Apply items in order. Returns the final view and one log line per item."""
+    log = []
+    for item in items:
+        try:
+            result = apply_input(view, item)
+        except MappingError as error:
+            log.append(f"rejected: {error}")
+            continue
+        view = result.view
+        log.append(("applied: " if result.applied else "ignored: ") + result.reason)
+    return view, tuple(log)

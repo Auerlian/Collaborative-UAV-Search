@@ -10,8 +10,10 @@ from shared_mapping import (
     ActivityReport, CloudUpdate, FrameTransform, GridUpdate, MappingError, PoseReading,
     SharedMapView, accept_pose, add_rooms, apply_map_update, cloud_from_message,
     grid_from_message, grid_snapshot, normalise_uav_id, pose_reading_from_odometry,
-    record_activity, update_pose,
+    record_activity, replay, rooms_from_layout, update_pose,
 )
+import mapping_example
+from generate_world import Rect
 
 CLOCK = "simulation:run-1"
 YAW_90 = (0.0, 0.0, sqrt(0.5), sqrt(0.5))
@@ -281,6 +283,95 @@ class OrderedUpdateTests(unittest.TestCase):
         self.assertFalse(late.applied)
         self.assertEqual(late.view.rooms["room-a"].visual_coverage.inspected_viewpoint_ids,
                          ("vp-1", "vp-2"))
+
+
+class MapRevisionTests(unittest.TestCase):
+    """MAP-R6 and MAP-R7."""
+
+    def surveyed_view(self, first_cloud):
+        view = apply_map_update(view_with_room(), first_cloud).view
+        view = record_activity(view, activity("survey", fraction=1.0)).view
+        return record_activity(view, activity("inspection", seconds=14.0, viewpoints=("vp-1",))).view
+
+    def test_corrected_map_keeps_evidence_but_marks_it_for_review(self):
+        view = self.surveyed_view(cloud(sequence=1, revision=1))
+        before = view.rooms["room-a"]
+        result = apply_map_update(view, cloud(sequence=2, sec=18, revision=2))
+        self.assertTrue(result.applied)
+        self.assertIn("room-a", result.reason)
+        after = result.view.rooms["room-a"]
+        for name in ("mapping_coverage", "visual_coverage"):
+            old, new = getattr(before, name), getattr(after, name)
+            self.assertEqual(new.fraction, old.fraction)
+            self.assertEqual(new.inspected_viewpoint_ids, old.inspected_viewpoint_ids)
+            self.assertEqual(new.unresolved_region_ids, ("room-a:region",))
+        self.assertIsNone(after.target_search_coverage)
+        self.assertEqual(set(result.view.rooms), {"room-a"})  # Nothing moved to another room.
+
+    def test_late_evidence_from_before_the_change_needs_review(self):
+        view = self.surveyed_view(cloud(sequence=1, revision=1))
+        view = apply_map_update(view, cloud(sequence=2, sec=18, revision=2)).view
+        late = record_activity(view, activity("target_search", seconds=16.0))
+        self.assertIn("needs review", late.reason)
+        self.assertEqual(late.view.rooms["room-a"].target_search_coverage.unresolved_region_ids,
+                         ("room-a:region",))
+        fresh = record_activity(view, activity("survey", sequence=2, seconds=19.0, fraction=0.5))
+        self.assertEqual(fresh.view.rooms["room-a"].mapping_coverage.unresolved_region_ids, ())
+        wrong_geometry = record_activity(view, activity("target_search", seconds=19.0,
+                                                        geometry_revision=2))
+        self.assertIn("geometry revision", wrong_geometry.reason)
+
+    def test_frame_change_marks_rooms_in_that_frame(self):
+        view = self.surveyed_view(cloud(sequence=1))
+        moved = apply_map_update(view, cloud(sequence=2, sec=18, frame="world")).view
+        self.assertEqual(moved.rooms["room-a"].mapping_coverage.unresolved_region_ids,
+                         ("room-a:region",))
+
+    def test_local_update_count_is_not_an_upstream_revision(self):
+        view = self.surveyed_view(cloud(sequence=1))
+        view = apply_map_update(view, cloud(sequence=2, sec=18)).view
+        layer = view.layers["cloud"]
+        self.assertEqual(layer.local_update, 2)
+        self.assertIsNone(layer.update.source.upstream_revision)
+        # Known limit: with no upstream revision a correction cannot be detected.
+        self.assertEqual(view.rooms["room-a"].mapping_coverage.unresolved_region_ids, ())
+
+    def test_no_room_source_means_no_rooms(self):
+        view = SharedMapView("ros_slam", dict(OWNERS))
+        view = apply_map_update(view, cloud()).view
+        view = apply_map_update(view, grid()).view
+        result = record_activity(view, activity("survey"))
+        self.assertFalse(result.applied)
+        self.assertEqual(result.view.rooms, {})
+
+    def test_layout_rooms_keep_their_evaluation_only_origin(self):
+        rects = [Rect(-10.0, -7.5, 5.0, 4.5), Rect(-5.0, -7.5, 2.0, 15.0, corridor=True)]
+        origin = Provenance("generate_world:seed-7", stamp(0), 1, EvidenceOrigin.EVALUATION_ONLY)
+        rooms = rooms_from_layout(rects, "seed-7", origin, "map")
+        self.assertEqual([r.id for r in rooms], ["seed-7:room-0", "seed-7:room-1"])
+        self.assertEqual(rooms[0].region.boundary_xy,
+                         ((-10.0, -7.5), (-5.0, -7.5), (-5.0, -3.0), (-10.0, -3.0)))
+        self.assertTrue(all(r.geometry_provenance.origin == EvidenceOrigin.EVALUATION_ONLY
+                            for r in rooms))
+        with self.assertRaises(MappingError):
+            rooms_from_layout(rects, "seed-7", Provenance("generate_world", stamp(0), 1), "map")
+
+    def test_replay_gives_the_same_final_state(self):
+        items = mapping_example.example_items()
+        first, log = replay(mapping_example.starting_view(), items)
+        again, again_log = replay(mapping_example.starting_view(), items)
+        self.assertEqual(first, again)
+        self.assertEqual(log, again_log)
+        # Delivering every item twice changes nothing: repeats are ignored.
+        doubled, _ = replay(mapping_example.starting_view(), [i for i in items for _ in (1, 2)])
+        self.assertEqual(doubled, first)
+        room_record = first.rooms[mapping_example.ROOM]
+        self.assertEqual(room_record.geometry_provenance.origin, EvidenceOrigin.EVALUATION_ONLY)
+        self.assertEqual(first.poses["uav-2"].reading.sequence, 3)
+        self.assertIsNone(first.poses["uav-1"].shared_pose)
+        self.assertEqual(room_record.visual_coverage.unresolved_region_ids,
+                         (f"{mapping_example.ROOM}:region",))
+        self.assertTrue(log[-1].startswith("rejected: Unknown UAV namespace 'drone4'"))
 
 
 if __name__ == "__main__":
