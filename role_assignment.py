@@ -9,7 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from math import isfinite
 
-from mission_models import RoleKind, TaskKind
+from coordination_kernel import TERMINAL
+from mission_models import ExecutionState, HealthStatus, RoleKind, TaskKind
+from task_assignment import WAITING
 
 
 class RoleError(ValueError):
@@ -174,3 +176,198 @@ def choose_dynamic_roles(rules: RoleRules, inputs: RoleInputs) -> list:
             choices.append(RoleChoice(uav_id, current,
                                       "no reachable work for a new role; keeps its current role"))
     return choices
+
+
+@dataclass(frozen=True)
+class RoleRequest:
+    """A role sent to the executor with one proposed attempt. Not applied yet."""
+    uav_id: str
+    role: RoleKind
+    previous_role: RoleKind | None
+    task_id: str
+    attempt_id: str
+    reason: str
+    requested_at_s: float
+
+
+@dataclass(frozen=True)
+class AppliedRole:
+    """The role whose routine the executor last confirmed it applied."""
+    role: RoleKind
+    task_id: str
+    attempt_id: str
+    applied_at_s: float
+
+
+class RoleAssigner:
+    """Chooses roles for free UAVs, then lets the TaskScheduler pick the tasks.
+
+    Requested and applied roles are kept apart. `requests` holds roles that
+    were proposed with an attempt but not yet applied. `applied` changes only
+    when a kernel-accepted APPLIED report arrives for that attempt. A UAV with
+    an unresolved attempt (including one that was asked to stop but has not
+    confirmed it) keeps its role until the attempt is terminal.
+    """
+
+    def __init__(self, scheduler, rules: RoleRules) -> None:
+        if not isinstance(rules, RoleRules):
+            raise RoleError("RoleAssigner needs RoleRules")
+        self.scheduler = scheduler
+        self.rules = rules
+        self.applied: dict = {}   # UAV ID -> AppliedRole.
+        self.requests: dict = {}  # Attempt ID -> RoleRequest still waiting for the executor.
+
+    def log(self, now: float, event: str, **details) -> None:
+        """Role events go into the scheduler's log so there is one timeline."""
+        self.scheduler.log(now, event, **details)
+
+    def applied_role(self, uav_id: str) -> RoleKind | None:
+        entry = self.applied.get(uav_id)
+        return entry.role if entry else None
+
+    def requested_role(self, uav_id: str) -> RoleKind | None:
+        for request in self.requests.values():
+            if request.uav_id == uav_id:
+                return request.role
+        return None
+
+    # --- One scheduling round (ROLE-R1 to ROLE-R3) ---
+
+    def assign(self, uavs, routes, constraints, now: float) -> list:
+        """Choose roles for free UAVs, then run one scheduler round. Returns new attempt IDs."""
+        uavs = list(uavs)
+        routes = list(routes)
+        free = self.free_uavs(uavs, now)
+        choices = choose_roles(self.rules, self.role_inputs(free, routes, now))
+        allowed, reasons = {}, {}
+        for choice in choices:
+            self.log(now, "role_choice", uav=choice.uav_id, mode=self.rules.mode,
+                     role=choice.role.value if choice.role else None,
+                     applied=_name(self.applied_role(choice.uav_id)), reason=choice.reason)
+            allowed[choice.uav_id] = _allowed_with(choice.role)
+            reasons[choice.uav_id] = choice.reason
+        attempts = self.scheduler.schedule(uavs, routes, constraints, now, allowed)
+        for attempt_id in attempts:
+            self._record_request(attempt_id, reasons, now)
+        return attempts
+
+    def free_uavs(self, uavs, now: float) -> tuple:
+        """UAVs with no unresolved attempt. Busy ones are logged as held (task boundary rule)."""
+        free = []
+        for uav in sorted(uavs, key=lambda u: u.id):
+            owner = self.scheduler.active_attempt(uav_id=uav.id)
+            if owner is None:
+                problem = _availability_problem(uav)
+                if problem is None:
+                    free.append(uav)
+                else:
+                    self.log(now, "role_held", uav=uav.id, applied=_name(self.applied_role(uav.id)),
+                             reason=problem)
+                continue
+            key = owner.proposal.key
+            self.log(now, "role_held", uav=uav.id, applied=_name(self.applied_role(uav.id)),
+                     requested=_name(self.requested_role(uav.id)), attempt=key.assignment,
+                     phase=owner.phase.value,
+                     reason="role changes wait until this attempt is finished or confirmed stopped")
+        return tuple(free)
+
+    def role_inputs(self, free, routes, now: float) -> RoleInputs:
+        """Count the waiting work the role rule needs, using the scheduler's own checks."""
+        scheduler = self.scheduler
+        good_routes = [r for r in routes if scheduler._route_problem(r, now) is None]
+        waiting = [entry.task for entry in scheduler.tasks.values()
+                   if entry.task.status in WAITING and scheduler.task_problem(entry) is None]
+        frontier_ids = {t.id for t in waiting if t.kind in EXPLORER_TASKS}
+        reachable = {r.task_id for r in good_routes if r.task_id in frontier_ids}
+        finder_tasks = {t.id: t for t in waiting if t.kind in FINDER_TASKS}
+        costs = {}
+        for uav in free:
+            for route in good_routes:
+                task = finder_tasks.get(route.task_id)
+                if route.uav_id != uav.id or task is None:
+                    continue
+                if not scheduler.needed_capabilities(task) <= uav.capabilities:
+                    continue
+                best = costs.get(uav.id)
+                if best is None or route.travel_cost_s < best:
+                    costs[uav.id] = route.travel_cost_s
+        busy_explorers = sum(1 for e in scheduler.ledger
+                             if e.phase not in TERMINAL and e.proposal.role == RoleKind.EXPLORER)
+        return RoleInputs(
+            free_uavs=tuple(u.id for u in free),
+            applied_roles={uav_id: entry.role for uav_id, entry in self.applied.items()},
+            finder_cost_s=costs,
+            reachable_frontiers=len(reachable),
+            inspection_backlog=sum(1 for t in finder_tasks.values() if t.kind == TaskKind.SEARCH_ROOM),
+            verifications=sum(1 for t in finder_tasks.values() if t.kind == TaskKind.VERIFY_TARGET),
+            busy_explorers=busy_explorers,
+        )
+
+    def _record_request(self, attempt_id: str, reasons: dict, now: float) -> None:
+        execution = self.scheduler.ledger[self.scheduler.find_attempt(attempt_id)]
+        key = execution.proposal.key
+        previous = self.applied_role(key.uav)
+        request = RoleRequest(key.uav, execution.proposal.role, previous, key.task, attempt_id,
+                              reasons.get(key.uav, ""), now)
+        self.requests[attempt_id] = request
+        self.log(now, "role_requested", uav=key.uav, task=key.task, attempt=attempt_id,
+                 role=request.role.value, applied=_name(previous),
+                 change=previous != request.role, reason=request.reason)
+
+    # --- Executor feedback (ROLE-R4) ---
+
+    def receive_report(self, report, now: float) -> str:
+        """Pass a report to the scheduler, then update the applied role only if it was applied."""
+        index = self.scheduler.find_attempt(report.key.assignment)
+        before = self.scheduler.ledger[index] if index is not None else None
+        result = self.scheduler.receive_report(report, now)
+        if before is not None:
+            self._follow_attempt(before, self.scheduler.ledger[index], now)
+        return result
+
+    def _follow_attempt(self, before, after, now: float) -> None:
+        key = after.proposal.key
+        request = self.requests.get(key.assignment)
+        if request is None:
+            return
+        if before.applied_at is None and after.applied_at is not None:
+            del self.requests[key.assignment]
+            previous = self.applied_role(key.uav)
+            self.applied[key.uav] = AppliedRole(request.role, key.task, key.assignment, now)
+            self.log(now, "role_applied", uav=key.uav, task=key.task, attempt=key.assignment,
+                     role=request.role.value, previous=_name(previous),
+                     change=previous != request.role, phase=after.phase.value,
+                     reason=request.reason)
+        elif after.phase in TERMINAL:
+            del self.requests[key.assignment]
+            self.log(now, "role_request_closed", uav=key.uav, task=key.task,
+                     attempt=key.assignment, requested=request.role.value,
+                     applied=_name(self.applied_role(key.uav)),
+                     reason=f"attempt {after.phase.value} before the executor applied it")
+
+
+def _availability_problem(uav) -> str | None:
+    """Why a UAV without a ledger attempt still cannot take a new role, or None."""
+    if uav.health != HealthStatus.OPERATIONAL:
+        return f"not choosing a role: health is {uav.health.value}"
+    if uav.active_assignment_id is not None:
+        return f"not choosing a role: UAV reports active assignment {uav.active_assignment_id}"
+    if uav.execution_state != ExecutionState.IDLE:
+        return f"not choosing a role: UAV execution state is {uav.execution_state.value}"
+    return None
+
+
+def _allowed_with(role: RoleKind | None) -> frozenset:
+    """Roles a UAV may be offered tasks for this round.
+
+    Investigator tasks keep the scheduler's fixed table; choosing when to
+    investigate belongs to the risk feature, so this module does not block them.
+    """
+    allowed = {RoleKind.INVESTIGATOR}
+    if role is not None:
+        allowed.add(role)
+    return frozenset(allowed)
+
+
+def _name(role: RoleKind | None) -> str | None:
+    return role.value if role else None

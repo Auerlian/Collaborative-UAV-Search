@@ -387,11 +387,12 @@ class TaskScheduler:
 
     # --- Choosing and proposing work (TASK-R3, TASK-R4) ---
 
-    def schedule(self, uavs, routes, constraints, now: float) -> list:
+    def schedule(self, uavs, routes, constraints, now: float, allowed_roles: dict = None) -> list:
         """Offer every waiting task to every UAV, rank the eligible pairs and propose the best.
 
         Returns the new attempt IDs. Each decision and each deferral is logged
-        with its reason.
+        with its reason. `allowed_roles` (UAV ID -> set of RoleKind) is optional;
+        role_assignment.py uses it so a UAV is only offered tasks for its role.
         """
         uav_by_id = _by_id(uavs, "UAV")
         route_by_pair = {}
@@ -414,7 +415,8 @@ class TaskScheduler:
             rejected[task_id] = {}
             for uav_id in sorted(uav_by_id):
                 route = route_by_pair.get((task_id, uav_id))
-                problem = self.pair_problem(entry.task, uav_by_id[uav_id], route, constraints, now)
+                problem = (self.pair_problem(entry.task, uav_by_id[uav_id], route, constraints, now)
+                           or _role_problem(entry.task, uav_id, allowed_roles))
                 if problem:
                     rejected[task_id][uav_id] = problem
                 else:
@@ -689,6 +691,18 @@ def _by_id(records, name: str) -> dict:
             raise AssignmentError(f"Duplicate {name} ID {record.id}")
         result[record.id] = record
     return result
+
+
+def _role_problem(task: Task, uav_id: str, allowed_roles: dict | None) -> str | None:
+    """Why this UAV's requested role does not fit the task, or None (also when no roles are given)."""
+    if allowed_roles is None:
+        return None
+    allowed = allowed_roles.get(uav_id, frozenset())
+    needed = ROLE_FOR_TASK[task.kind]
+    if needed in allowed:
+        return None
+    names = ", ".join(sorted(role.value for role in allowed)) or "none"
+    return f"task needs role {needed.value}; roles allowed for this UAV now: {names}"
 
 
 def _keep_status(new: Task, old: Task) -> Task:

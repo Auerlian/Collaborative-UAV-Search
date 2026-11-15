@@ -1,10 +1,16 @@
 """Checks for role assignment, grouped by requirement. Every input is a mock."""
 import unittest
+from dataclasses import replace
 
-from mission_models import RoleKind
-from role_assignment import RoleError, RoleInputs, RoleRules, choose_roles
+import test_task_assignment as fx  # Shared mock helpers; imported as a module so its tests do not run twice.
+from coordination_kernel import Phase, Report, ReportKind
+from mission_models import (
+    Capability, CheckKind, Condition, Goal, Provenance, RoleKind, Task, TaskKind, TaskStatus,
+)
+from role_assignment import RoleAssigner, RoleError, RoleInputs, RoleRules, choose_roles
 
 EXPLORER, FINDER = RoleKind.EXPLORER, RoleKind.FINDER
+FLEET = ("uav-1", "uav-2", "uav-3")
 
 
 def inputs(free=("uav-1", "uav-2", "uav-3"), applied=None, costs=None, frontiers=2,
@@ -74,6 +80,150 @@ class RoleRuleTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 with self.assertRaises(RoleError):
                     RoleRules(**settings)
+
+
+def frontier_task(task_id="frontier-a", room="room-a", priority=3):
+    return Task(
+        id=task_id, kind=TaskKind.EXPLORE_FRONTIER, goal=Goal(region_id=room), priority=priority,
+        required_capabilities=frozenset({Capability.WAYPOINT_FLIGHT}), preconditions=(),
+        ongoing_guards=(),
+        completion_criteria=(Condition(f"{task_id}-done", CheckKind.FRONTIER_DONE, task_id),),
+        created=Provenance("mock-search-planner", fx.at(0), 1), max_attempts=2,
+    )
+
+
+def new_assigner(**settings):
+    return RoleAssigner(fx.new_scheduler(), RoleRules(**settings))
+
+
+def assign(assigner, now, uav_ids=FLEET):
+    """One round with fresh mock statuses and a 2 s route for every task/UAV pair."""
+    task_ids = sorted(assigner.scheduler.tasks)
+    routes = [fx.route(t, u, computed=now) for t in task_ids for u in uav_ids]
+    return assigner.assign([fx.uav(u, seen=now) for u in uav_ids], routes, (), now)
+
+
+def send(assigner, attempt_id, kind, seconds, quiescent=False, **key_changes):
+    """Mock executor: next report for an attempt, passed through the role assigner."""
+    scheduler = assigner.scheduler
+    execution = scheduler.ledger[scheduler.find_attempt(attempt_id)]
+    key = replace(execution.proposal.key, **key_changes)
+    report = Report(key, len(execution.reports) + 1, kind, fx.at(seconds), quiescent)
+    return assigner.receive_report(report, seconds)
+
+
+def events(assigner, name):
+    return [e for e in assigner.scheduler.events if e["event"] == name]
+
+
+def owner_of(assigner, attempt_id):
+    return assigner.scheduler.ledger[assigner.scheduler.find_attempt(attempt_id)].proposal.key.uav
+
+
+class TaskBoundaryTests(unittest.TestCase):
+    """ROLE-R3: a UAV keeps its role until its attempt is terminal or confirmed stopped."""
+
+    def setUp(self):
+        self.assigner = new_assigner(inspection_backlog=2)
+        for room in ("a", "b", "c"):
+            self.assigner.scheduler.add_task(frontier_task(f"frontier-{room}", f"room-{room}"), 10.0)
+        self.first = assign(self.assigner, 10.0)
+        for room in ("d", "e"):
+            self.assigner.scheduler.add_task(fx.search_task(f"search-{room}", f"room-{room}"), 10.5)
+
+    def test_active_attempts_are_not_replaced(self):
+        self.assertEqual(len(self.first), 3)
+        send(self.assigner, "frontier-a/attempt-1", ReportKind.ACCEPTED, 10.6)
+        send(self.assigner, "frontier-a/attempt-1", ReportKind.APPLIED, 10.7)
+        self.assertEqual(assign(self.assigner, 11.0), [])
+        held = events(self.assigner, "role_held")
+        self.assertEqual({e["uav"] for e in held}, set(FLEET))
+        self.assertEqual(self.assigner.applied_role("uav-1"), EXPLORER)
+
+    def test_cancel_without_confirmed_stop_still_holds_the_role(self):
+        attempt = "frontier-a/attempt-1"
+        uav_id = owner_of(self.assigner, attempt)
+        send(self.assigner, attempt, ReportKind.ACCEPTED, 10.6)
+        send(self.assigner, attempt, ReportKind.APPLIED, 10.7)
+        self.assigner.scheduler.cancel(attempt, "test stop", 10.8, retry=False)
+        self.assertEqual(assign(self.assigner, 11.0), [])
+        held = [e for e in events(self.assigner, "role_held") if e["uav"] == uav_id]
+        self.assertEqual(held[-1]["phase"], "cancel_requested")
+
+        send(self.assigner, attempt, ReportKind.CANCELLED, 11.5, quiescent=True)
+        new = assign(self.assigner, 12.0)
+        self.assertEqual(len(new), 1)
+        self.assertEqual(owner_of(self.assigner, new[0]), uav_id)
+        self.assertEqual(self.assigner.requested_role(uav_id), FINDER)
+        self.assertEqual(self.assigner.applied_role(uav_id), EXPLORER)
+
+
+class RequestedAppliedTests(unittest.TestCase):
+    """ROLE-R4: requested and applied roles stay separate."""
+
+    def setUp(self):
+        self.assigner = new_assigner(inspection_backlog=1)
+        self.assigner.scheduler.add_task(frontier_task(), 10.0)
+        [self.attempt] = assign(self.assigner, 10.0, ("uav-1",))
+
+    def test_only_an_applied_report_changes_the_applied_role(self):
+        self.assertEqual(self.assigner.requested_role("uav-1"), EXPLORER)
+        self.assertIsNone(self.assigner.applied_role("uav-1"))
+        send(self.assigner, self.attempt, ReportKind.ACCEPTED, 10.5)
+        self.assertIsNone(self.assigner.applied_role("uav-1"))
+        send(self.assigner, self.attempt, ReportKind.APPLIED, 10.6)
+        self.assertEqual(self.assigner.applied_role("uav-1"), EXPLORER)
+        self.assertIsNone(self.assigner.requested_role("uav-1"))
+        [applied] = events(self.assigner, "role_applied")
+        self.assertEqual((applied["previous"], applied["role"], applied["change"]),
+                         (None, "explorer", True))
+
+    def _explorer_then_finder_request(self):
+        send(self.assigner, self.attempt, ReportKind.ACCEPTED, 10.5)
+        send(self.assigner, self.attempt, ReportKind.APPLIED, 10.6)
+        self.assigner.scheduler.cancel(self.attempt, "test stop", 10.7, retry=False)
+        send(self.assigner, self.attempt, ReportKind.CANCELLED, 10.8, quiescent=True)
+        self.assigner.scheduler.add_task(fx.search_task("search-a", "room-a"), 10.9)
+        [finder] = assign(self.assigner, 11.0, ("uav-1",))
+        self.assertEqual(self.assigner.requested_role("uav-1"), FINDER)
+        return finder
+
+    def test_rejected_request_does_not_change_the_applied_role(self):
+        finder = self._explorer_then_finder_request()
+        send(self.assigner, finder, ReportKind.REJECTED, 11.5, quiescent=True)
+        self.assertEqual(self.assigner.applied_role("uav-1"), EXPLORER)
+        self.assertIsNone(self.assigner.requested_role("uav-1"))
+        [closed] = events(self.assigner, "role_request_closed")
+        self.assertEqual((closed["requested"], closed["applied"]), ("finder", "explorer"))
+        self.assertEqual(len(events(self.assigner, "role_applied")), 1)
+
+    def test_refused_report_changes_nothing(self):
+        finder = self._explorer_then_finder_request()
+        send(self.assigner, finder, ReportKind.ACCEPTED, 11.2)
+        result = send(self.assigner, finder, ReportKind.APPLIED, 11.3, policy_version=2)
+        self.assertTrue(result.startswith("refused"))
+        self.assertEqual(self.assigner.applied_role("uav-1"), EXPLORER)
+        self.assertEqual(self.assigner.requested_role("uav-1"), FINDER)
+
+    def test_late_application_while_stopping_is_recorded_but_still_holds(self):
+        finder = self._explorer_then_finder_request()
+        send(self.assigner, finder, ReportKind.ACCEPTED, 11.2)
+        self.assigner.scheduler.cancel(finder, "test stop", 11.3)
+        send(self.assigner, finder, ReportKind.APPLIED, 11.4)
+        execution = self.assigner.scheduler.ledger[self.assigner.scheduler.find_attempt(finder)]
+        self.assertEqual(execution.phase, Phase.CANCEL_REQUESTED)
+        self.assertEqual(self.assigner.applied_role("uav-1"), FINDER)
+        self.assertEqual(events(self.assigner, "role_applied")[-1]["phase"], "cancel_requested")
+        self.assertEqual(assign(self.assigner, 12.0, ("uav-1",)), [])
+
+    def test_unavailable_uav_gets_no_role(self):
+        scheduler = self.assigner.scheduler
+        scheduler.add_task(frontier_task("frontier-b", "room-b"), 10.0)
+        sick = replace(fx.uav("uav-2", seen=10.5), health=fx.HealthStatus.DEGRADED)
+        self.assigner.assign([sick], [fx.route("frontier-b", "uav-2", computed=10.5)], (), 10.5)
+        self.assertNotIn("uav-2", [e["uav"] for e in events(self.assigner, "role_choice")])
+        self.assertIn("health is degraded", events(self.assigner, "role_held")[-1]["reason"])
+        self.assertEqual(scheduler.tasks["frontier-b"].task.status, TaskStatus.BLOCKED)
 
 
 if __name__ == "__main__":
