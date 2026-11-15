@@ -82,6 +82,8 @@ class CheckKind(str, Enum):
     POSITION_UNCERTAINTY_BELOW = "position_uncertainty_below"
     ENTRY_PERMITTED = "entry_permitted"
     VIEWPOINTS_INSPECTED = "viewpoints_inspected"
+    FRONTIER_DONE = "frontier_done"
+    INCIDENT_OBSERVED = "incident_observed"
     TARGET_VERIFIED = "target_verified"
     TASK_COMPLETED = "task_completed"
     HEARTBEAT_FRESH = "heartbeat_fresh"
