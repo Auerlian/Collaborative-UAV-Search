@@ -541,13 +541,17 @@ class MissionSignalTests(unittest.TestCase):
 
     def test_wrong_acknowledgements_are_refused(self):
         collab = make_collaboration(started=False)
-        collab.send_signal(Signal.START, 0.0)
+        collab.send_signal(Signal.START, 0.05)
         cases = {"run other-run": Ack("other-run", f"{RUN}/start", "uav-1", at(0.1)),
                  "unknown command": Ack(RUN, f"{RUN}/abort", "uav-1", at(0.1)),
-                 "not in this run": Ack(RUN, f"{RUN}/start", "uav-9", at(0.1))}
+                 "not in this run": Ack(RUN, f"{RUN}/start", "uav-9", at(0.1)),
+                 "run clock": Ack(RUN, f"{RUN}/start", "uav-1", Stamp(0.1, "other-clock"))}
         for expected, ack in cases.items():
             with self.subTest(expected):
                 self.assertIn(expected, collab.receive_ack(ack, 0.1))
+        for stamp in (at(0.0), at(0.2)):
+            ack = Ack(RUN, f"{RUN}/start", "uav-1", stamp)
+            self.assertIn("outside command send and receipt", collab.receive_ack(ack, 0.1))
         message = Message(MessageKind.CONTROL, "uav-2", 1, Ack(RUN, f"{RUN}/start", "uav-1", at(0.1)))
         collab.send(message, 0.1)
         self.assertEqual(collab.deliver(0.2), ["refused: acknowledgement is for another UAV"])
@@ -590,6 +594,7 @@ class MissionSignalTests(unittest.TestCase):
         self.assertEqual(events(collab, "stop_waiting_for_contact")[0]["attempt"], attempt)
         acknowledge(collab, Signal.ABORT, ["uav-2"], 4.2)
         self.assertEqual(collab.check_closeout(8.9), "waiting")
+        collab.reconnect("uav-1", 9.0, attempt)
         self.assertEqual(collab.check_closeout(9.0), "timed out")
         timeout = events(collab, "closeout_timed_out")[0]
         self.assertEqual(timeout["missing_acks"], ["uav-1", "uav-3"])
@@ -597,6 +602,24 @@ class MissionSignalTests(unittest.TestCase):
         self.assertEqual(timeout["contact_lost"], ["uav-1"])
         self.assertEqual(collab.mission.status, MissionStatus.ABORTED)
         self.assertFalse(collab.fleet_closed)
+
+    def test_late_ack_times_out_without_an_earlier_check(self):
+        collab = make_collaboration()
+        collab.send_signal(Signal.ABORT, 1.0)
+        acknowledge(collab, Signal.ABORT, FLEET[:2], 2.0)
+        acknowledge(collab, Signal.ABORT, FLEET[2:], 6.0)
+        self.assertEqual(collab.check_closeout(6.0), "timed out")
+        self.assertEqual(events(collab, "closeout_timed_out")[0]["missing_acks"], ["uav-3"])
+
+    def test_late_stop_leaves_attempt_on_timeout_report(self):
+        collab, executor, attempt = running_verification()
+        collab.send_signal(Signal.ABORT, 7.0)
+        acknowledge(collab, Signal.ABORT, FLEET, 8.0)
+        self.assertEqual(executor.send(attempt, ReportKind.CANCELLED, 13.0, quiescent=True),
+                         "cancelled")
+        self.assertEqual(collab.check_closeout(13.0), "timed out")
+        timeout = events(collab, "closeout_timed_out")[0]
+        self.assertEqual(timeout["unresolved_attempts"], [f"{attempt} (cancel_requested)"])
 
     def test_reconnect_after_abort_stops_the_attempt_without_retry(self):
         collab, executor, attempt = offline_survey()

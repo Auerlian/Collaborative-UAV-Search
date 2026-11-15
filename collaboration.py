@@ -532,6 +532,7 @@ class Collaboration:
 
     def receive_report(self, report, now: float) -> str:
         """Pass an executor report on, then update the candidate for a verification attempt."""
+        self.check_closeout(now)  # A late stop cannot change the timeout result.
         if self.assigner is not None:
             result = self.assigner.receive_report(report, now)
         else:
@@ -641,6 +642,7 @@ class Collaboration:
             raise CollaborationError(f"{uav_id} is not in this run's fleet")
         if uav_id in self.gaps:
             return "ignored: already out of contact"
+        self.check_closeout(now)
         prior = {}
         for index, execution in enumerate(self.scheduler.ledger):
             key = execution.proposal.key
@@ -672,6 +674,7 @@ class Collaboration:
         (None if it stopped). Only an applied attempt with current offline
         authority can continue. Returns one result string per buffered item.
         """
+        self.check_closeout(now)
         gap = self.gaps.pop(uav_id, None)
         if gap is None:
             self.log(now, "reconnect_refused", uav=uav_id, reason="UAV was not out of contact")
@@ -685,6 +688,7 @@ class Collaboration:
         results = []
         for item in sorted(buffered, key=lambda b: b.taken_at.seconds):
             results.append(self._use_buffered(uav_id, item, gap, usable, now))
+        self.check_closeout(now)
         return results
 
     def _reconcile_attempt(self, uav_id: str, attempt_id: str, prior: Phase,
@@ -829,7 +833,7 @@ class Collaboration:
                  note="routines are asked to stop; motors are not disabled by mission control")
 
     def receive_ack(self, ack: Ack, now: float) -> str:
-        """Record one UAV's acknowledgement. Wrong run or command is refused; repeats are ignored."""
+        """Record one acknowledgement with a timestamp between command send and receipt."""
         if not isinstance(ack, Ack):
             raise CollaborationError("receive_ack needs an Ack")
         command = next((c for c in self.commands.values() if c.command_id == ack.command_id), None)
@@ -840,12 +844,18 @@ class Collaboration:
             problem = f"unknown command {ack.command_id}"
         elif ack.uav_id not in self.fleet:
             problem = f"{ack.uav_id} is not in this run's fleet"
+        elif not isinstance(ack.at, Stamp) or ack.at.clock_id != self.scheduler.clock_id:
+            problem = "acknowledgement needs a timestamp on the run clock"
+        elif not command.sent_at_s <= ack.at.seconds <= now:
+            problem = "acknowledgement time is outside command send and receipt"
         if problem:
             self.log(now, "ack_refused", uav=ack.uav_id, command=ack.command_id, reason=problem)
             return "refused: " + problem
         if ack.uav_id in command.acks:
             self.log(now, "ack_duplicate", uav=ack.uav_id, command=ack.command_id)
             return "ignored: duplicate"
+        if command.signal != Signal.START:
+            self.check_closeout(now)
         command.acks[ack.uav_id] = now
         self.log(now, "signal_acknowledged", signal=command.signal.value, command=command.command_id,
                  uav=ack.uav_id, acked_at=ack.at.seconds)
