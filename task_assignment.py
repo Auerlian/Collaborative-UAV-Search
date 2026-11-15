@@ -394,8 +394,8 @@ class TaskScheduler:
         Returns the new attempt IDs. Each decision and each deferral is logged
         with its reason. `allowed_roles` (UAV ID -> set of RoleKind) is optional;
         role_assignment.py uses it so a UAV is only offered tasks for its role.
-        `limits_for` ((UAV ID, RoleKind) -> MotionLimits) is also optional; a pair
-        not listed uses the scheduler's own `limits`.
+        `limits_for` ((task ID, UAV ID) -> MotionLimits) lists pairs with checked
+        role and motion limits. Omit it to use the scheduler's own limits.
         """
         uav_by_id = _by_id(uavs, "UAV")
         route_by_pair = {}
@@ -420,6 +420,8 @@ class TaskScheduler:
                 route = route_by_pair.get((task_id, uav_id))
                 problem = (self.pair_problem(entry.task, uav_by_id[uav_id], route, constraints, now)
                            or _role_problem(entry.task, uav_id, allowed_roles))
+                if problem is None and limits_for is not None and (task_id, uav_id) not in limits_for:
+                    problem = "role or motion limits unavailable for this task"
                 if problem:
                     rejected[task_id][uav_id] = problem
                 else:
@@ -435,10 +437,9 @@ class TaskScheduler:
                      priority=pick.priority, travel_cost_s=pick.travel_cost_s,
                      ordering="priority, travel cost, task ID, UAV ID",
                      other_eligible=others, not_eligible=rejected[pick.task_id])
-            role = ROLE_FOR_TASK[self.tasks[pick.task_id].task.kind]
+            pair = (pick.task_id, pick.uav_id)
             attempt = self.dispatch(self.tasks[pick.task_id], uav_by_id[pick.uav_id],
-                                    route_by_pair[(pick.task_id, pick.uav_id)], now,
-                                    (limits_for or {}).get((pick.uav_id, role)))
+                                    route_by_pair[pair], now, (limits_for or {}).get(pair))
             if attempt:
                 attempts.append(attempt)
         picked_tasks = {c.task_id for c in chosen}

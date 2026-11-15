@@ -360,11 +360,55 @@ class BehaviourLimitTests(unittest.TestCase):
         for role in (RoleKind.IDENTIFIER, RoleKind.LOCALISER, RoleKind.INVESTIGATOR):
             with self.subTest(role=role):
                 with self.assertRaises(RoleError):
-                    role_behaviour(role, LAB_ROLE_PROFILES, LAB_BEHAVIOURS, LAB_ROUTINES)
+                    role_behaviour(role, TaskKind.SEARCH_ROOM, LAB_ROLE_PROFILES, LAB_BEHAVIOURS, LAB_ROUTINES)
         wrong = dict(LAB_BEHAVIOURS)
         wrong["finder-inspection"] = replace(wrong["finder-inspection"], routine_id="hover-dance")
         with self.assertRaises(RoleError):
-            role_behaviour(FINDER, LAB_ROLE_PROFILES, wrong, LAB_ROUTINES)
+            role_behaviour(FINDER, TaskKind.SEARCH_ROOM, LAB_ROLE_PROFILES, wrong, LAB_ROUTINES)
+
+    def test_investigator_uses_active_limits_even_without_a_search_role(self):
+        task = replace(fx.search_task(), kind=TaskKind.INVESTIGATE_UAV,
+                       required_capabilities=frozenset(),
+                       completion_criteria=(Condition("incident", CheckKind.INCIDENT_OBSERVED, "search-a"),))
+        uav = fx.uav("uav-1", capabilities={Capability.WAYPOINT_FLIGHT, Capability.RELATIVE_UAV_OBSERVATION})
+        route = fx.route(task.id, uav.id)
+        cap = restriction("slow", ConstraintKind.MAX_SPEED, speed=0.1)
+        band = restriction("high", ConstraintKind.ALTITUDE_BAND, band=AltitudeBand(1.0, 2.0, "map"))
+        for altitude, expected in ((band, True),
+                                   (replace(band, altitude_band=AltitudeBand(2.0, 3.0, "map")), False)):
+            with self.subTest(expected=expected):
+                assigner = new_assigner(mode="fixed", fixed_roles={"uav-2": EXPLORER})
+                assigner.scheduler.add_task(task, 10.0)
+                attempts = assigner.assign([uav], [route], [cap, altitude], 10.0)
+                self.assertEqual(bool(attempts), expected)
+                if expected:
+                    proposal = assigner.scheduler.ledger[0].proposal
+                    self.assertEqual(proposal.role, RoleKind.INVESTIGATOR)
+                    self.assertEqual(proposal.limits.max_speed_mps, 0.1)
+                    self.assertEqual(proposal.limits.altitude, AltitudeBand(1.0, 1.5, "map"))
+
+    def test_finder_profile_is_checked_against_the_task_and_routine(self):
+        task = fx.search_task(kind=TaskKind.VERIFY_TARGET)
+        inspection_only = dict(LAB_ROLE_PROFILES)
+        inspection_only[FINDER] = replace(inspection_only[FINDER],
+                                          allowed_task_types=frozenset({TaskKind.SEARCH_ROOM}))
+        wrong_behaviour = dict(LAB_BEHAVIOURS)
+        wrong_behaviour["finder-verification"] = wrong_behaviour["finder-inspection"]
+        cases = ((inspection_only, LAB_BEHAVIOURS, "does not allow"),
+                 (LAB_ROLE_PROFILES, wrong_behaviour, "does not match"),
+                 (LAB_ROLE_PROFILES, LAB_BEHAVIOURS, None))
+        for profiles, behaviours, error in cases:
+            with self.subTest(error=error):
+                assigner = RoleAssigner(fx.new_scheduler(), RoleRules("fixed", {"uav-1": FINDER}),
+                                        profiles, behaviours)
+                assigner.scheduler.add_task(task, 10.0)
+                attempts = assigner.assign([fx.uav("uav-1")], [fx.route(task.id, "uav-1")], (), 10.0)
+                if error:
+                    self.assertEqual(attempts, [])
+                    self.assertIn(error, events(assigner, "role_refused")[-1]["reason"])
+                else:
+                    self.assertEqual(len(attempts), 1)
+                    self.assertEqual(assigner.scheduler.ledger[0].proposal.routine.id, "detailed-inspection")
 
     def test_switch_penalty_changes_ranking_not_timing(self):
         costs = {"uav-1": 1.0, "uav-2": 2.0}

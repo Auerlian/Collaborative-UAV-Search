@@ -14,7 +14,7 @@ from mission_models import (
     AltitudeBand, BehaviourProfile, Capability, ConstraintKind, EvidenceOrigin, ExecutionState,
     HealthStatus, RoleKind, RoleProfile, TaskKind,
 )
-from task_assignment import WAITING
+from task_assignment import ROLE_FOR_TASK, WAITING
 
 
 class RoleError(ValueError):
@@ -37,7 +37,11 @@ LAB_BEHAVIOURS = {
                                         0.4, 0.0, 1.0, 0.5),
     "finder-inspection": BehaviourProfile("finder-inspection", "room-inspection", 0.3,
                                           _LAB_ALTITUDE, 0.4, 1.0, 1.0, 0.5),
+    "finder-verification": BehaviourProfile("finder-verification", "detailed-inspection", 0.3,
+                                            _LAB_ALTITUDE, 0.4, 1.0, 1.0, 0.5),
 }
+# The lab has separate routines for inspecting a room and verifying a target.
+LAB_TASK_BEHAVIOURS = {("finder-inspection", TaskKind.VERIFY_TARGET): "finder-verification"}
 LAB_ROLE_PROFILES = {
     RoleKind.EXPLORER: RoleProfile("explorer", RoleKind.EXPLORER, "survey reachable frontiers",
                                    frozenset({Capability.WAYPOINT_FLIGHT}), EXPLORER_TASKS,
@@ -202,18 +206,23 @@ def choose_dynamic_roles(rules: RoleRules, inputs: RoleInputs) -> list:
     return choices
 
 
-def role_behaviour(role: RoleKind, profiles: dict, behaviours: dict, routines: dict) -> BehaviourProfile:
-    """The behaviour profile for a role, if that role and its routine are supported."""
+def role_behaviour(role: RoleKind, task_kind: TaskKind,
+                   profiles: dict, behaviours: dict, routines: dict) -> BehaviourProfile:
+    """Find the behaviour registered for this exact role and task."""
     if role not in SUPPORTED_ROLES or role not in profiles:
         raise RoleError(f"role {role.value} has no supported routine in this branch")
     profile = profiles[role]
-    behaviour = behaviours.get(profile.default_behaviour_profile_id)
+    if profile.kind != role or task_kind not in profile.allowed_task_types:
+        raise RoleError(f"profile {profile.id} does not allow {task_kind.value} as {role.value}")
+    default_id = profile.default_behaviour_profile_id
+    behaviour_id = LAB_TASK_BEHAVIOURS.get((default_id, task_kind), default_id)
+    behaviour = behaviours.get(behaviour_id)
     if behaviour is None:
-        raise RoleError(f"role {role.value} names unknown behaviour {profile.default_behaviour_profile_id}")
-    registered = {routines[kind].id for kind in profile.allowed_task_types if kind in routines}
-    if behaviour.routine_id not in registered:
+        raise RoleError(f"role {role.value} names unknown behaviour {behaviour_id}")
+    routine = routines.get(task_kind)
+    if routine is None or behaviour.routine_id != routine.id:
         raise RoleError(f"behaviour {behaviour.id} uses routine {behaviour.routine_id}, "
-                        f"which is not registered for role {role.value}")
+                        f"which does not match the routine for {task_kind.value}")
     return behaviour
 
 
@@ -229,6 +238,12 @@ def compose_role_limits(behaviour: BehaviourProfile, hard: MotionLimits, constra
     requested = MotionLimits(behaviour.max_speed_mps, behaviour.altitude_band,
                              behaviour.obstacle_clearance_m)
     limits = _compose(requested, hard, "executor limits")
+    return apply_motion_restrictions(limits, constraints, uav_id, now, clock_id)
+
+
+def apply_motion_restrictions(limits: MotionLimits, constraints, uav_id: str,
+                              now: float, clock_id: str) -> MotionLimits:
+    """Tighten proposal limits using the restrictions on this UAV."""
     for constraint in sorted(constraints, key=lambda c: c.id):
         if constraint.kind not in (ConstraintKind.MAX_SPEED, ConstraintKind.ALTITUDE_BAND):
             continue
@@ -330,33 +345,53 @@ class RoleAssigner:
         """Choose roles for free UAVs, then run one scheduler round. Returns new attempt IDs."""
         uavs = list(uavs)
         routes = list(routes)
+        constraints = tuple(constraints)
         free = self.free_uavs(uavs, now)
         choices = choose_roles(self.rules, self.role_inputs(free, routes, now))
-        allowed, reasons, limits_for = {}, {}, {}
+        allowed, reasons = {}, {}
         for choice in choices:
             self.log(now, "role_choice", uav=choice.uav_id, mode=self.rules.mode,
                      role=choice.role.value if choice.role else None,
                      applied=_name(self.applied_role(choice.uav_id)), reason=choice.reason)
-            role = choice.role
-            if role is not None:
-                try:
-                    limits_for[(choice.uav_id, role)] = self.limits_for(role, choice.uav_id,
-                                                                        constraints, now)
-                except RoleError as refusal:
-                    self.log(now, "role_refused", uav=choice.uav_id, role=role.value,
-                             reason=str(refusal))
-                    role = None
-            allowed[choice.uav_id] = _allowed_with(role)
+            allowed[choice.uav_id] = _allowed_with(choice.role)
             reasons[choice.uav_id] = choice.reason
+        limits_for = self.eligible_work(free, routes, constraints, now, allowed)
         attempts = self.scheduler.schedule(uavs, routes, constraints, now, allowed, limits_for)
         for attempt_id in attempts:
             self._record_request(attempt_id, reasons, now)
         return attempts
 
-    def limits_for(self, role: RoleKind, uav_id: str, constraints, now: float) -> MotionLimits:
-        """The motion limits a UAV would get in this role now, or RoleError."""
-        behaviour = role_behaviour(role, self.profiles, self.behaviours, self.scheduler.routines)
-        return compose_role_limits(behaviour, self.hard_limits, constraints, uav_id, now,
+    def eligible_work(self, free, routes, constraints, now: float, allowed: dict) -> dict:
+        """Get checked motion limits for each task/UAV pair that can be offered."""
+        free_by_id = {uav.id: uav for uav in free}
+        limits = {}
+        for route in routes:
+            uav = free_by_id.get(route.uav_id)
+            entry = self.scheduler.tasks.get(route.task_id)
+            if uav is None or entry is None or entry.task.status not in WAITING:
+                continue
+            task = entry.task
+            role = ROLE_FOR_TASK.get(task.kind)
+            if role not in allowed[uav.id] or self.scheduler.task_problem(entry):
+                continue
+            if self.scheduler.pair_problem(task, uav, route, constraints, now):
+                continue
+            try:
+                limits[(task.id, uav.id)] = self.limits_for(task, role, uav, constraints, now)
+            except RoleError as refusal:
+                self.log(now, "role_refused", uav=uav.id, task=task.id, role=role.value,
+                         reason=str(refusal))
+        return limits
+
+    def limits_for(self, task, role: RoleKind, uav, constraints, now: float) -> MotionLimits:
+        if role == RoleKind.INVESTIGATOR:
+            return apply_motion_restrictions(self.hard_limits, constraints, uav.id, now,
+                                             self.scheduler.clock_id)
+        behaviour = role_behaviour(role, task.kind, self.profiles, self.behaviours, self.scheduler.routines)
+        missing = self.profiles[role].required_capabilities - uav.capabilities
+        if missing:
+            raise RoleError("role needs capabilities: " + ", ".join(sorted(c.value for c in missing)))
+        return compose_role_limits(behaviour, self.hard_limits, constraints, uav.id, now,
                                    self.scheduler.clock_id)
 
     def free_uavs(self, uavs, now: float) -> tuple:
