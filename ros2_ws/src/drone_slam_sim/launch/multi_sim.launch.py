@@ -12,6 +12,7 @@ Usage:
 
 import os
 import tempfile
+import xml.etree.ElementTree as ET
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
@@ -87,12 +88,13 @@ def _write_bridge_config(entries):
     return f.name
 
 
-def _drone_nodes(cfg, *, mission, loops, spin, publish_gt_tf, tum_dir, assigned_drone):
+def _drone_nodes(cfg, *, mission, loops, spin, publish_gt_tf, tum_dir, assigned_drone, world_name, spawn_pose=None):
     name = cfg['name']
     route = cfg['route']
     altitude = cfg['altitude']
     spawn_delay = cfg['spawn_delay']
     start_x, start_y = geo.ROOM_CENTERS[route[0]]
+    pose = spawn_pose or [start_x, start_y, SPAWN_HEIGHT, 0., 0., 0.]
     sim_time = {'use_sim_time': True}
 
     tum_file = os.path.join(tum_dir, f'gt_{name}.txt') if tum_dir else ''
@@ -103,13 +105,13 @@ def _drone_nodes(cfg, *, mission, loops, spin, publish_gt_tf, tum_dir, assigned_
         name=f'spawn_{name}',
         output='screen',
         arguments=[
-            '-world', WORLD_NAME,
+            '-world', world_name,
             '-name', name,
             '-string', drone_sdf(name),
-            '-x', str(start_x),
-            '-y', str(start_y),
-            '-z', str(SPAWN_HEIGHT),
-            '-Y', '0.0',
+            '-x', str(pose[0]),
+            '-y', str(pose[1]),
+            '-z', str(pose[2]),
+            '-Y', str(pose[5]),
         ],
     )
 
@@ -152,6 +154,11 @@ def _drone_nodes(cfg, *, mission, loops, spin, publish_gt_tf, tum_dir, assigned_
         ),
     ]
 
+    if spawn_pose is not None:
+        nodes.append(Node(package=PKG, executable='command_odometry',
+                          name=f'{name}_command_odometry', output='screen',
+                          parameters=[sim_time, {'drone_name': name,
+                                                 'spawn_pose': [float(v) for v in pose]}]))
     if mission:
         nodes.append(
             Node(
@@ -163,7 +170,8 @@ def _drone_nodes(cfg, *, mission, loops, spin, publish_gt_tf, tum_dir, assigned_
                     sim_time,
                     {
                         'drone_name': name,
-                        'assigned_mode': name == assigned_drone,
+                        'assigned_mode': spawn_pose is not None or name in assigned_drone.split(','),
+                        'pose_topic': f'/{name}/pose_estimate' if spawn_pose else f'/{name}/ground_truth/odom',
                         'route': route,
                         'altitude': altitude,
                         'loops': loops,
@@ -181,7 +189,20 @@ def _as_bool(context, name):
 
 def _launch_setup(context):
     share = get_package_share_directory(PKG)
-    world = os.path.join(share, 'worlds', f'{WORLD_NAME}.sdf')
+    custom_world = LaunchConfiguration('world').perform(context)
+    world = custom_world or os.path.join(share, 'worlds', f'{WORLD_NAME}.sdf')
+    sdf_world = ET.parse(world).getroot().find('world')
+    world_name = sdf_world.get('name')
+    spawns = []
+    if custom_world:
+        for i in range(3):
+            frame = sdf_world.find(f"frame[@name='drone_spawn_{i}']")
+            if frame is None:
+                raise ValueError(f'Missing drone_spawn_{i} in {world}')
+            pose = [float(v) for v in frame.findtext('pose').split()]
+            if len(pose) != 6 or frame.get('attached_to', 'world') != 'world':
+                raise ValueError('Spawn frames must be world-relative x y z roll pitch yaw')
+            spawns.append(pose)
 
     gz_args = f'-r {world}' if _as_bool(context, 'gui') \
         else f'-r -s --headless-rendering {world}'
@@ -208,7 +229,7 @@ def _launch_setup(context):
     tum_dir = LaunchConfiguration('tum_dir').perform(context)
 
     actions = [gazebo, bridge]
-    for cfg in DRONE_CONFIGS:
+    for i, cfg in enumerate(DRONE_CONFIGS):
         actions.extend(
             _drone_nodes(
                 cfg,
@@ -218,6 +239,8 @@ def _launch_setup(context):
                 publish_gt_tf=publish_gt_tf,
                 tum_dir=tum_dir,
                 assigned_drone=LaunchConfiguration('assigned_drone').perform(context),
+                world_name=world_name,
+                spawn_pose=spawns[i] if spawns else None,
             )
         )
 
@@ -236,6 +259,7 @@ def _launch_setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument('world', default_value='', description='SDF with three world-relative spawn frames'),
         DeclareLaunchArgument('assigned_drone', default_value=''),
         DeclareLaunchArgument('loops', default_value='1', description='0 = fly forever'),
         DeclareLaunchArgument('spin_in_rooms', default_value='true'),

@@ -136,7 +136,8 @@ class MissionNode(Node):
         self.pass_tol = float(p('pass_tolerance', 0.5).value)
 
         self.cmd_pub = self.create_publisher(Twist, f'/{self.drone}/cmd_vel', 10)
-        self.create_subscription(Odometry, f'/{self.drone}/ground_truth/odom', self._on_odom, 10)
+        pose_topic = p('pose_topic', f'/{self.drone}/ground_truth/odom').value
+        self.create_subscription(Odometry, pose_topic, self._on_odom, 10)
         self.timer = self.create_timer(1.0 / self.rate, self._on_timer)
 
         self.status_pub = self.create_publisher(String, f'/{self.drone}/assignment_status', 10)
@@ -157,7 +158,7 @@ class MissionNode(Node):
 
         self.get_logger().info(
             f'Mission for {self.drone}: route {" -> ".join(self.rooms)}, '
-            f'altitude {self.altitude} m, loops {self.loops or "inf"}. Waiting for ground truth...')
+            f'altitude {self.altitude} m, loops {self.loops or "inf"}. Waiting for configured pose source...')
 
     def _report_assignment(self, status):
         self.assignment_status = status
@@ -174,8 +175,12 @@ class MissionNode(Node):
             if (goal['drone'] != self.drone or goal['frame_id'] != 'world'
                     or not isinstance(goal['assignment_id'], str) or not goal['assignment_id']):
                 raise ValueError('invalid identity or frame')
-            xyz = [float(goal[k]) for k in ('x', 'y', 'z')]
-            if not all(math.isfinite(v) for v in xyz) or not 0.2 <= xyz[2] <= 3.0:
+            points = goal['waypoints'] if 'waypoints' in goal else [[goal[k] for k in ('x', 'y', 'z')]]
+            if not isinstance(points, list) or not 1 <= len(points) <= 16:
+                raise ValueError('invalid waypoint count')
+            points = [[float(v) for v in point] for point in points]
+            if any(len(point) != 3 or not all(math.isfinite(v) for v in point)
+                   or not .2 <= point[2] <= 3. for point in points):
                 raise ValueError('invalid waypoint')
         except (ValueError, KeyError, TypeError):
             self.get_logger().warning('Rejected malformed assignment')
@@ -185,7 +190,8 @@ class MissionNode(Node):
                 self._report_assignment(self.assignment_status)
             return  # one assignment for this milestone; never replace active work
         self.assignment = goal
-        self.route = [Waypoint(*xyz, stop=True, label=goal['assignment_id'])]
+        self.route = [Waypoint(*point, stop=True, label=f"{goal['assignment_id']}:{i}")
+                      for i, point in enumerate(points)]
         self.wp_index = 0
         self._report_assignment('ACCEPTED')
         self._set_phase(Phase.FLY)
@@ -236,6 +242,9 @@ class MissionNode(Node):
             if arrived:
                 self.get_logger().info(f'Reached {wp.label}')
                 if self.assignment is not None:
+                    if self.wp_index + 1 < len(self.route):
+                        self.wp_index += 1
+                        return
                     self.hold = target
                     self._report_assignment('ARRIVED')
                     self._set_phase(Phase.HOVER)
