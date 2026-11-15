@@ -204,6 +204,7 @@ class TaskScheduler:
         self.ledger: tuple = ()  # Kernel Execution records, one per attempt.
         self.events: list = []
         self.retry_after_stop: dict = {}  # Attempt ID -> True if the task may be retried.
+        self.excluded_uavs: dict = {}  # Task ID -> {UAV ID: reason}; see exclude_uav.
 
     def stamp(self, seconds: float) -> Stamp:
         return Stamp(seconds, self.clock_id)
@@ -282,6 +283,10 @@ class TaskScheduler:
             return f"no attempts left ({entry.attempts} of {task.max_attempts} used)"
         return None
 
+    def exclude_uav(self, task_id: str, uav_id: str, reason: str) -> None:
+        """Never offer this task to this UAV, for example a reporter verifying its own sighting."""
+        self.excluded_uavs.setdefault(task_id, {})[uav_id] = reason
+
     def needed_capabilities(self, task: Task) -> frozenset:
         extra = {c.capability for c in task.preconditions if c.kind == CheckKind.HAS_CAPABILITY}
         return task.required_capabilities | self.routines[task.kind].capabilities | extra
@@ -289,6 +294,9 @@ class TaskScheduler:
     def pair_problem(self, task: Task, uav, route: RouteResult | None,
                      constraints, now: float) -> str | None:
         """Why this UAV cannot take this task now, or None if the pair is eligible."""
+        excluded = self.excluded_uavs.get(task.id, {}).get(uav.id)
+        if excluded:
+            return excluded
         problem = self._uav_problem(task, uav, now) or self._pose_problem(task, uav, now)
         if problem:
             return problem
