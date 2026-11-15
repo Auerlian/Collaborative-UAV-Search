@@ -669,9 +669,8 @@ class Collaboration:
         """Reconcile the UAV's attempts first, then use any buffered results that are still valid.
 
         `running_attempt` is the attempt the UAV says it is still running
-        (None if it stopped). An attempt the UAV no longer runs, or whose
-        policy expired during the gap, is asked to stop and its buffered
-        results are not used. Returns one result string per buffered item.
+        (None if it stopped). Only an applied attempt with current offline
+        authority can continue. Returns one result string per buffered item.
         """
         gap = self.gaps.pop(uav_id, None)
         if gap is None:
@@ -705,6 +704,8 @@ class Collaboration:
             problem = "policy expired during the contact gap"
         elif prior != Phase.APPLIED:
             problem = f"attempt was {prior.value} when contact was lost; restart it cleanly"
+        elif execution.proposal.task_kind not in self.offline_tasks:
+            problem = f"the mock executor may not keep working on {execution.proposal.task_kind.value} offline"
         if problem is None:
             self.log(now, "attempt_reconciled", uav=uav_id, attempt=attempt_id, phase=prior.value)
             return True
@@ -733,15 +734,13 @@ class Collaboration:
 
     def _buffered_problem(self, uav_id: str, item: BufferedResult, gap: ContactGap,
                           usable: set) -> str | None:
-        """Why a buffered result may not be used: wrong attempt, no offline authority, or stale."""
+        """Check that the result belongs to a reconciled attempt and is still usable."""
         if item.attempt_id not in gap.prior_phases:
             return f"{item.attempt_id} was not running on {uav_id} when contact was lost"
         if item.attempt_id not in usable:
             return f"{item.attempt_id} could not be reconciled"
         execution = self.scheduler.ledger[self.scheduler.find_attempt(item.attempt_id)]
         proposal = execution.proposal
-        if proposal.task_kind not in self.offline_tasks:
-            return f"the mock executor may not keep working on {proposal.task_kind.value} offline"
         if item.sighting is not None and item.sighting.source_uav != uav_id:
             return "buffered sighting is from another UAV"
         taken = item.taken_at

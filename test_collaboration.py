@@ -489,13 +489,21 @@ class ContactGapTests(unittest.TestCase):
                 if s.update.fact.key.kind == FactKind.FRONTIER_DONE]
         self.assertEqual(held[0].captured_at, at(6.5))
 
-    def test_task_without_offline_authority_buffers_nothing(self):
+    def test_task_without_offline_authority_stops_on_reconnect(self):
         collab, executor, attempt = running_verification()
         collab.lose_contact("uav-2", 7.0)
         self.assertIn("buffer nothing", events(collab, "attempt_unreconciled")[0]["mock_executor"])
         late = BufferedResult(attempt, PERCEPTION, at(7.5), FactKind.TARGET_VERIFIED, BooleanValue(True))
         results = collab.reconnect("uav-2", 8.0, attempt, [late])
-        self.assertIn("may not keep working on verify_target offline", results[0])
+        self.assertIn("could not be reconciled", results[0])
+        self.assertIn("may not keep working on verify_target offline",
+                      events(collab, "attempt_reconciled")[0]["problem"])
+        owner = collab.scheduler.active_attempt(task_id="verify-target-1")
+        self.assertEqual(owner.phase, Phase.CANCEL_REQUESTED)
+        view = second_view(attempt, Verdict.CONFIRMED, captured=7.5)
+        self.assertIn("not running", collab.receive_second_view(view, 8.1))
+        executor.send(attempt, ReportKind.CANCELLED, 8.2, quiescent=True)
+        self.assertEqual(collab.scheduler.tasks["verify-target-1"].task.status, TaskStatus.PENDING)
 
     def test_repeated_contact_loss_and_unknown_reconnect_are_harmless(self):
         collab, executor, attempt = offline_survey()
