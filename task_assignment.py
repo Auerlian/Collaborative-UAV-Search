@@ -387,11 +387,15 @@ class TaskScheduler:
 
     # --- Choosing and proposing work (TASK-R3, TASK-R4) ---
 
-    def schedule(self, uavs, routes, constraints, now: float) -> list:
+    def schedule(self, uavs, routes, constraints, now: float, allowed_roles: dict = None,
+                 limits_for: dict = None) -> list:
         """Offer every waiting task to every UAV, rank the eligible pairs and propose the best.
 
         Returns the new attempt IDs. Each decision and each deferral is logged
-        with its reason.
+        with its reason. `allowed_roles` (UAV ID -> set of RoleKind) is optional;
+        role_assignment.py uses it so a UAV is only offered tasks for its role.
+        `limits_for` ((task ID, UAV ID) -> MotionLimits) lists pairs with checked
+        role and motion limits. Omit it to use the scheduler's own limits.
         """
         uav_by_id = _by_id(uavs, "UAV")
         route_by_pair = {}
@@ -414,7 +418,10 @@ class TaskScheduler:
             rejected[task_id] = {}
             for uav_id in sorted(uav_by_id):
                 route = route_by_pair.get((task_id, uav_id))
-                problem = self.pair_problem(entry.task, uav_by_id[uav_id], route, constraints, now)
+                problem = (self.pair_problem(entry.task, uav_by_id[uav_id], route, constraints, now)
+                           or _role_problem(entry.task, uav_id, allowed_roles))
+                if problem is None and limits_for is not None and (task_id, uav_id) not in limits_for:
+                    problem = "role or motion limits unavailable for this task"
                 if problem:
                     rejected[task_id][uav_id] = problem
                 else:
@@ -430,8 +437,9 @@ class TaskScheduler:
                      priority=pick.priority, travel_cost_s=pick.travel_cost_s,
                      ordering="priority, travel cost, task ID, UAV ID",
                      other_eligible=others, not_eligible=rejected[pick.task_id])
+            pair = (pick.task_id, pick.uav_id)
             attempt = self.dispatch(self.tasks[pick.task_id], uav_by_id[pick.uav_id],
-                                    route_by_pair[(pick.task_id, pick.uav_id)], now)
+                                    route_by_pair[pair], now, (limits_for or {}).get(pair))
             if attempt:
                 attempts.append(attempt)
         picked_tasks = {c.task_id for c in chosen}
@@ -484,8 +492,12 @@ class TaskScheduler:
         entry.reason = reason
         self.log(now, "task_deferred", task=entry.task.id, reason=reason, uavs=uav_reasons)
 
-    def dispatch(self, entry: TaskEntry, uav, route: RouteResult, now: float) -> str | None:
-        """Reserve a new attempt through the kernel and publish its start facts."""
+    def dispatch(self, entry: TaskEntry, uav, route: RouteResult, now: float,
+                 limits: MotionLimits = None) -> str | None:
+        """Reserve a new attempt through the kernel and publish its start facts.
+
+        `limits` replaces the scheduler's default motion limits for this attempt.
+        """
         task = entry.task
         routine = self.routines[task.kind]
         attempt_id = f"{task.id}/attempt-{entry.attempts + 1}"
@@ -499,7 +511,8 @@ class TaskScheduler:
         proposal = Proposal(key, ROLE_FOR_TASK[task.kind], task.kind, routine,
                             capability_rule, route_rule,
                             completion_rules(task, self.policy_duration_s), self.map_ref,
-                            self.limits, self.stamp(now), self.stamp(now + self.policy_duration_s))
+                            limits or self.limits, self.stamp(now),
+                            self.stamp(now + self.policy_duration_s))
         old_store = self.store
         try:
             ledger = reserve_execution(self.ledger, proposal)
@@ -689,6 +702,18 @@ def _by_id(records, name: str) -> dict:
             raise AssignmentError(f"Duplicate {name} ID {record.id}")
         result[record.id] = record
     return result
+
+
+def _role_problem(task: Task, uav_id: str, allowed_roles: dict | None) -> str | None:
+    """Why this UAV's requested role does not fit the task, or None (also when no roles are given)."""
+    if allowed_roles is None:
+        return None
+    allowed = allowed_roles.get(uav_id, frozenset())
+    needed = ROLE_FOR_TASK[task.kind]
+    if needed in allowed:
+        return None
+    names = ", ".join(sorted(role.value for role in allowed)) or "none"
+    return f"task needs role {needed.value}; roles allowed for this UAV now: {names}"
 
 
 def _keep_status(new: Task, old: Task) -> Task:

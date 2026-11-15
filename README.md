@@ -45,6 +45,9 @@ Run `python3 mapping_example.py` to replay mock poses, map updates and room acti
 ## Task assignment
 Run `python3 task_assignment_example.py` to assign two mock tasks to three mock UAVs, with one cancel and retry.
 [Task assignment](TASK_ASSIGNMENT.md) explains the eligibility, ordering and cancellation rules.
+## Role assignment
+Run `python3 role_assignment_example.py` to run one mock search with fixed roles and with the dynamic Explorer/Finder rule.
+[Role assignment](ROLE_ASSIGNMENT.md) explains the role rules, requested versus applied roles and the behaviour limits.
 
 ## The six files
 
