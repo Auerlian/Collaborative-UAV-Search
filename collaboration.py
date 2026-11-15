@@ -721,7 +721,7 @@ class Collaboration:
 
     def _use_buffered(self, uav_id: str, item: BufferedResult, gap: ContactGap,
                       usable: set, now: float) -> str:
-        problem = self._buffered_problem(uav_id, item, gap, usable)
+        problem = self._buffered_problem(uav_id, item, gap, usable, now)
         details = {"uav": uav_id, "attempt": item.attempt_id, "captured_at": item.taken_at.seconds}
         if problem:
             self.log(now, "buffered_result_refused", reason=problem, **details)
@@ -733,7 +733,7 @@ class Collaboration:
                                               item.producer, item.captured_at.seconds, now)
 
     def _buffered_problem(self, uav_id: str, item: BufferedResult, gap: ContactGap,
-                          usable: set) -> str | None:
+                          usable: set, now: float) -> str | None:
         """Check that the result belongs to a reconciled attempt and is still usable."""
         if item.attempt_id not in gap.prior_phases:
             return f"{item.attempt_id} was not running on {uav_id} when contact was lost"
@@ -746,6 +746,8 @@ class Collaboration:
         taken = item.taken_at
         if taken.clock_id != self.scheduler.clock_id:
             return f"capture time is on clock {taken.clock_id}"
+        if taken.seconds > now:
+            return "capture time is later than reconnect"
         if taken.seconds < execution.applied_at.seconds or taken.seconds >= proposal.valid_until.seconds:
             return "captured outside the attempt's policy time"
         if item.evidence_kind is not None:

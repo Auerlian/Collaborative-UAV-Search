@@ -443,8 +443,10 @@ class ContactGapTests(unittest.TestCase):
 
     def test_buffered_result_keeps_its_time_and_is_used_after_reconcile(self):
         collab, executor, attempt = offline_survey()
-        results = collab.reconnect("uav-1", 6.0, attempt, [buffered_frontier(attempt, 4.0)])
-        self.assertEqual(results, ["recorded"])
+        buffered = [buffered_frontier(attempt, 4.0), buffered_frontier(attempt, 8.0)]
+        results = collab.reconnect("uav-1", 6.0, attempt, buffered)
+        self.assertEqual(results, ["recorded", "refused: capture time is later than reconnect"])
+        self.assertEqual(len(events(collab, "buffered_result_used")), 1)
         recorded = events(collab, "evidence_recorded")[0]
         self.assertEqual((recorded["captured_at"], recorded["time_s"]), (4.0, 6.0))
         names = [e["event"] for e in collab.scheduler.events]
