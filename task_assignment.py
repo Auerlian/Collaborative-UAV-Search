@@ -506,7 +506,11 @@ class TaskScheduler:
         index = self.find_attempt(attempt_id)
         if index is None:
             return self._evidence_refused(now, attempt_id, kind, "unknown attempt")
-        proposal = self.ledger[index].proposal
+        execution = self.ledger[index]
+        if execution.phase in TERMINAL or execution.phase == Phase.RECONCILE:
+            return self._evidence_refused(now, attempt_id, kind,
+                                          f"attempt is {execution.phase.value}")
+        proposal = execution.proposal
         if self.evidence_producers.get(kind) != producer:
             return self._evidence_refused(now, attempt_id, kind, f"{producer} may not send {kind.value}")
         if kind not in {rule.key.kind for rule in proposal.completion}:
@@ -584,9 +588,9 @@ class TaskScheduler:
         """Decide what a stopped attempt means for its task. Never declares success."""
         attempt = execution.proposal.key.assignment
         phase = execution.phase.value
-        retry = execution.phase != Phase.CANCELLED or self.retry_after_stop.get(attempt, False)
+        retry = self.retry_after_stop.pop(attempt, execution.phase != Phase.CANCELLED)
         if not retry:
-            return TaskStatus.CANCELLED, f"{attempt} cancelled and not retried"
+            return TaskStatus.CANCELLED, f"{attempt} stopped ({phase}); no retry requested"
         used, limit = entry.attempts, entry.task.max_attempts
         if used < limit:
             return TaskStatus.PENDING, f"{attempt} {phase}; retry {used + 1} of {limit} may start"

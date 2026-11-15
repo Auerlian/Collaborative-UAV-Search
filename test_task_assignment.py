@@ -463,12 +463,27 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(new.phase, Phase.APPLIED)
         self.assertEqual(self.entry().task.status, TaskStatus.RUNNING)
 
-    def test_cancel_without_retry_closes_the_task(self):
+    def test_old_attempt_evidence_cannot_replace_retry_proof(self):
         first = self.run_until_applied(10.0)
-        self.scheduler.cancel(first, "operator stop", 11.0, retry=False)
+        self.scheduler.cancel(first, "replace", 11.0)
         send(self.scheduler, first, ReportKind.CANCELLED, 11.5, True)
-        self.assertEqual(self.entry().task.status, TaskStatus.CANCELLED)
-        self.assertEqual(self.schedule(12.0), [])
+        second = self.run_until_applied(12.0)
+        proof = ViewsValue(frozenset({"room-a-view"}))
+        self.scheduler.record_evidence(second, FactKind.VIEWS_DONE, proof, "mock-search", 12.4, 12.4)
+        late = self.scheduler.record_evidence(first, FactKind.VIEWS_DONE, proof, "mock-search", 10.8, 12.5)
+        self.assertTrue(late.startswith("refused"))
+        self.assertEqual(send(self.scheduler, second, ReportKind.SUCCEEDED, 12.6, True), "succeeded")
+
+    def test_cancel_without_retry_closes_the_task(self):
+        for kind in (ReportKind.CANCELLED, ReportKind.FAILED, ReportKind.REJECTED):
+            with self.subTest(kind=kind):
+                self.setUp()
+                first = (self.schedule(10.0)[0] if kind == ReportKind.REJECTED
+                         else self.run_until_applied(10.0))
+                self.scheduler.cancel(first, "operator stop", 11.0, retry=False)
+                self.assertEqual(send(self.scheduler, first, kind, 11.5, True), kind.value)
+                self.assertEqual(self.entry().task.status, TaskStatus.CANCELLED)
+                self.assertEqual(self.schedule(12.0), [])
 
     def test_refused_success_then_valid_stop_then_retry(self):
         first = self.run_until_applied(10.0)
