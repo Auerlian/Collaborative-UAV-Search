@@ -441,6 +441,28 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(self.entry().task.status, TaskStatus.PENDING)
         self.assertEqual(self.schedule(13.0), ["search-a/attempt-2"])
 
+    def test_blocked_active_route_prevents_success_and_holds_ownership(self):
+        first = self.run_until_applied(10.0)
+        pair = ("search-a", "uav-1")
+        self.scheduler.schedule(self.uavs, [route(*pair, valid=False, computed=11.0)], (), 11.0)
+        proof = ViewsValue(frozenset({"room-a-view"}))
+        self.scheduler.record_evidence(first, FactKind.VIEWS_DONE, proof, "mock-search", 11.2, 11.2)
+        self.assertIn("refused success", send(self.scheduler, first, ReportKind.SUCCEEDED, 11.3, True))
+        self.assertEqual(self.scheduler.active_attempt(task_id=pair[0]).phase, Phase.CANCEL_REQUESTED)
+        self.assertEqual(self.schedule(11.4), [])
+        self.assertEqual(send(self.scheduler, first, ReportKind.CANCELLED, 11.5, True), "cancelled")
+        self.assertEqual(self.schedule(12.0), ["search-a/attempt-2"])
+
+    def test_newer_valid_route_refreshes_the_running_attempt(self):
+        first = self.run_until_applied(10.0)
+        pair = ("search-a", "uav-1")
+        self.scheduler.schedule(self.uavs, [route(*pair, computed=19.0)], (), 19.0)
+        delayed = route(*pair, valid=False, computed=18.0)
+        self.scheduler.schedule(self.uavs, [delayed], (), 19.5)
+        proof = ViewsValue(frozenset({"room-a-view"}))
+        self.scheduler.record_evidence(first, FactKind.VIEWS_DONE, proof, "mock-search", 20.5, 20.5)
+        self.assertEqual(send(self.scheduler, first, ReportKind.SUCCEEDED, 21.0, True), "succeeded")
+
     def test_retries_stop_at_the_configured_limit(self):
         first = self.run_until_applied(10.0)
         send(self.scheduler, first, ReportKind.FAILED, 11.0, True)

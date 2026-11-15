@@ -400,6 +400,7 @@ class TaskScheduler:
             if pair in route_by_pair:
                 raise AssignmentError(f"Two route results for {pair}")
             route_by_pair[pair] = route
+        self._refresh_active_routes(route_by_pair, now)
         candidates, rejected = [], {}
         for task_id in sorted(self.tasks):
             entry = self.tasks[task_id]
@@ -441,6 +442,35 @@ class TaskScheduler:
                 reasons = dict(reasons, others="eligible UAVs went to higher-ranked tasks")
             self._defer(self.tasks[task_id], "no eligible UAV", reasons, now)
         return attempts
+
+    def _refresh_active_routes(self, routes: dict, now: float) -> None:
+        """Apply newer planner answers to the exact attempt that is using them."""
+        for execution in self.ledger:
+            if execution.phase not in (Phase.PROPOSED, Phase.ACCEPTED, Phase.APPLIED):
+                continue
+            proposal = execution.proposal
+            key = proposal.key
+            if proposal.map_ref != self.map_ref:
+                self.cancel(key.assignment, "map changed", now)
+                continue
+
+            route = routes.get((key.task, key.uav))
+            if route is None or route.producer != self.route_producer or route.map_ref != self.map_ref:
+                continue
+            route_age = age(self.stamp(now), route.computed_at)
+            if route_age is None or route_age > self.fact_max_age_s:
+                continue
+            fact_key = proposal.route_rule.key
+            current = next(item.update.fact for item in self.store.current
+                           if item.update.fact.key == fact_key)
+            elapsed = age(route.computed_at, current.captured_at)
+            if elapsed is None or (elapsed == 0 and route.valid is True):
+                continue
+
+            self.publish(fact_key, BooleanValue(route.valid is True), route.producer,
+                         route.computed_at, now, execution=key)
+            if route.valid is not True:
+                self.cancel(key.assignment, self._route_problem(route, now), now)
 
     def _log_stopping(self, entry: TaskEntry, now: float) -> None:
         """Make it visible that a task is held because its attempt has not confirmed a stop."""
