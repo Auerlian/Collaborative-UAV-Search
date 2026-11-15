@@ -24,7 +24,7 @@ def inputs(free=("uav-1", "uav-2", "uav-3"), applied=None, costs=None, frontiers
     if costs is None:
         costs = {uav_id: 2.0 for uav_id in free}
     return RoleInputs(tuple(free), dict(applied or {}), costs, frontiers, backlog,
-                      verifications, busy_explorers)
+                      verifications, busy_explorers, frozenset(free) if frontiers else frozenset())
 
 
 def roles(choices):
@@ -258,6 +258,40 @@ class ExplorerReserveTests(unittest.TestCase):
         self.add_work(assigner)
         found = attempts_by_role(assigner, assign(assigner, 10.0, self.pair))
         self.assertEqual((len(found[EXPLORER]), len(found[FINDER])), (1, 1))
+
+    def test_reserve_keeps_the_only_uav_that_can_take_the_frontier(self):
+        assigner = new_assigner(inspection_backlog=1)
+        self.add_work(assigner, rooms=("d",))
+        routes = [fx.route("frontier-a", "uav-1"),
+                  fx.route("search-d", "uav-1", cost=1),
+                  fx.route("search-d", "uav-2", cost=5)]
+        attempts = assigner.assign([fx.uav(u) for u in self.pair], routes, (), 10.0)
+        owners = {e.proposal.key.task: e.proposal.key.uav for e in assigner.scheduler.ledger}
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(owners, {"frontier-a": "uav-1", "search-d": "uav-2"})
+
+    def test_keep_out_frontier_does_not_hold_back_last_inspection(self):
+        assigner = new_assigner(inspection_backlog=2)
+        self.add_work(assigner, rooms=("d",))
+        routes = [fx.route("frontier-a", "uav-1"), fx.route("search-d", "uav-2")]
+        keep_out = restriction("closed", ConstraintKind.KEEP_OUT, region="room-a")
+        attempts = assigner.assign([fx.uav(u) for u in self.pair], routes, (keep_out,), 10.0)
+        self.assertEqual(attempts, ["search-d/attempt-1"])
+
+    def test_below_threshold_finder_only_gets_verification(self):
+        assigner = new_assigner(inspection_backlog=2, reserve_explorer=False)
+        self.add_work(assigner, rooms=())
+        assigner.scheduler.add_task(fx.search_task("search-d", "room-d", priority=0), 10.0)
+        verify = fx.search_task("verify-e", "room-e", priority=1, kind=TaskKind.VERIFY_TARGET)
+        assigner.scheduler.add_task(verify, 10.0)
+        routes = [fx.route("frontier-a", "uav-1"),
+                  fx.route("search-d", "uav-1", cost=1),
+                  fx.route("search-d", "uav-2", cost=1),
+                  fx.route("verify-e", "uav-2", cost=8)]
+        attempts = assigner.assign([fx.uav(u) for u in self.pair], routes, (), 10.0)
+        owners = {e.proposal.key.task: e.proposal.key.uav for e in assigner.scheduler.ledger}
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(owners, {"frontier-a": "uav-1", "verify-e": "uav-2"})
 
     def test_without_the_reserve_both_uavs_inspect(self):
         assigner = new_assigner(inspection_backlog=2, reserve_explorer=False)

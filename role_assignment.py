@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from math import isfinite
 
-from coordination_kernel import TERMINAL, MotionLimits, Refused, compose_limits
+from coordination_kernel import TERMINAL, MotionLimits, Phase, Refused, compose_limits
 from mission_models import (
     AltitudeBand, BehaviourProfile, Capability, ConstraintKind, EvidenceOrigin, ExecutionState,
     HealthStatus, RoleKind, RoleProfile, TaskKind,
@@ -99,7 +99,7 @@ class RoleInputs:
 
     `finder_cost_s` holds, for each free UAV that can reach a waiting Finder task,
     its lowest planner travel cost to one (seconds). `reachable_frontiers` counts
-    waiting frontier tasks with a valid route for at least one UAV.
+    waiting frontier tasks eligible for at least one free UAV.
     """
     free_uavs: tuple
     applied_roles: dict  # UAV ID -> RoleKind last applied by the executor.
@@ -107,7 +107,8 @@ class RoleInputs:
     reachable_frontiers: int
     inspection_backlog: int
     verifications: int
-    busy_explorers: int  # Unresolved Explorer attempts.
+    busy_explorers: int  # Explorer attempts that are proposed, accepted or running.
+    frontier_uavs: frozenset[str]  # Free UAVs that can take at least one frontier.
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,10 @@ def choose_fixed_roles(rules: RoleRules, inputs: RoleInputs) -> list:
         else:
             choices.append(RoleChoice(uav_id, role, f"fixed role {role.value} from configuration"))
     return choices
+
+
+def inspections_enabled(rules: RoleRules, backlog: int, reachable_frontiers: int) -> bool:
+    return rules.mode == "fixed" or backlog >= rules.inspection_backlog or not reachable_frontiers
 
 
 def finder_work(rules: RoleRules, inputs: RoleInputs) -> tuple:
@@ -186,12 +191,21 @@ def choose_dynamic_roles(rules: RoleRules, inputs: RoleInputs) -> list:
     wanted, work_reason = finder_work(rules, inputs)
     keep = explorers_to_keep(rules, inputs)
     limit = max(0, len(inputs.free_uavs) - keep)
-    finders = finder_order(rules, inputs)[:min(wanted, limit)]
+    finders = []
+    available_explorers = set(inputs.frontier_uavs)
+    for uav_id in finder_order(rules, inputs):
+        if len(finders) >= min(wanted, limit):
+            break
+        if keep and available_explorers == {uav_id}:
+            continue
+        finders.append(uav_id)
+        available_explorers.discard(uav_id)
     choices = []
     for uav_id in sorted(inputs.free_uavs):
         if uav_id in finders:
             choices.append(RoleChoice(uav_id, RoleKind.FINDER, work_reason))
-        elif wanted and len(finders) < wanted and keep and uav_id in inputs.finder_cost_s:
+        elif (wanted and keep and uav_id in inputs.finder_cost_s
+              and available_explorers == {uav_id}):
             choices.append(RoleChoice(uav_id, RoleKind.EXPLORER,
                                       "kept as Explorer: a reachable frontier is left and no other UAV is exploring"))
         elif inputs.reachable_frontiers:
@@ -347,7 +361,10 @@ class RoleAssigner:
         routes = list(routes)
         constraints = tuple(constraints)
         free = self.free_uavs(uavs, now)
-        choices = choose_roles(self.rules, self.role_inputs(free, routes, now))
+        limits_for = self.eligible_work(free, routes, constraints, now)
+        eligible_routes = [r for r in routes if (r.task_id, r.uav_id) in limits_for]
+        inputs = self.role_inputs(free, eligible_routes)
+        choices = choose_roles(self.rules, inputs)
         allowed, reasons = {}, {}
         for choice in choices:
             self.log(now, "role_choice", uav=choice.uav_id, mode=self.rules.mode,
@@ -355,13 +372,15 @@ class RoleAssigner:
                      applied=_name(self.applied_role(choice.uav_id)), reason=choice.reason)
             allowed[choice.uav_id] = _allowed_with(choice.role)
             reasons[choice.uav_id] = choice.reason
-        limits_for = self.eligible_work(free, routes, constraints, now, allowed)
+        if not inspections_enabled(self.rules, inputs.inspection_backlog, inputs.reachable_frontiers):
+            limits_for = {pair: limits for pair, limits in limits_for.items()
+                          if self.scheduler.tasks[pair[0]].task.kind != TaskKind.SEARCH_ROOM}
         attempts = self.scheduler.schedule(uavs, routes, constraints, now, allowed, limits_for)
         for attempt_id in attempts:
             self._record_request(attempt_id, reasons, now)
         return attempts
 
-    def eligible_work(self, free, routes, constraints, now: float, allowed: dict) -> dict:
+    def eligible_work(self, free, routes, constraints, now: float) -> dict:
         """Get checked motion limits for each task/UAV pair that can be offered."""
         free_by_id = {uav.id: uav for uav in free}
         limits = {}
@@ -371,8 +390,11 @@ class RoleAssigner:
             if uav is None or entry is None or entry.task.status not in WAITING:
                 continue
             task = entry.task
-            role = ROLE_FOR_TASK.get(task.kind)
-            if role not in allowed[uav.id] or self.scheduler.task_problem(entry):
+            if self.scheduler.task_problem(entry):
+                continue
+            role = ROLE_FOR_TASK[task.kind]
+            if (self.rules.mode == "fixed" and role != RoleKind.INVESTIGATOR
+                    and role != self.rules.fixed_roles.get(uav.id)):
                 continue
             if self.scheduler.pair_problem(task, uav, route, constraints, now):
                 continue
@@ -414,36 +436,40 @@ class RoleAssigner:
                      reason="role changes wait until this attempt is finished or confirmed stopped")
         return tuple(free)
 
-    def role_inputs(self, free, routes, now: float) -> RoleInputs:
-        """Count the waiting work the role rule needs, using the scheduler's own checks."""
-        scheduler = self.scheduler
-        good_routes = [r for r in routes if scheduler._route_problem(r, now) is None]
-        waiting = [entry.task for entry in scheduler.tasks.values()
-                   if entry.task.status in WAITING and scheduler.task_problem(entry) is None]
-        frontier_ids = {t.id for t in waiting if t.kind in EXPLORER_TASKS}
-        reachable = {r.task_id for r in good_routes if r.task_id in frontier_ids}
-        finder_tasks = {t.id: t for t in waiting if t.kind in FINDER_TASKS}
+    def role_inputs(self, free, eligible_routes) -> RoleInputs:
+        """Count reachable work using the pairs that passed the scheduler and profile checks."""
+        frontier_tasks, frontier_uavs, inspections, verifications = set(), set(), set(), set()
+        for route in eligible_routes:
+            kind = self.scheduler.tasks[route.task_id].task.kind
+            if kind == TaskKind.EXPLORE_FRONTIER:
+                frontier_tasks.add(route.task_id)
+                frontier_uavs.add(route.uav_id)
+            elif kind == TaskKind.SEARCH_ROOM:
+                inspections.add(route.task_id)
+            elif kind == TaskKind.VERIFY_TARGET:
+                verifications.add(route.task_id)
+
+        finder_tasks = verifications
+        if inspections_enabled(self.rules, len(inspections), len(frontier_tasks)):
+            finder_tasks = inspections | verifications
         costs = {}
-        for uav in free:
-            for route in good_routes:
-                task = finder_tasks.get(route.task_id)
-                if route.uav_id != uav.id or task is None:
-                    continue
-                if not scheduler.needed_capabilities(task) <= uav.capabilities:
-                    continue
-                best = costs.get(uav.id)
-                if best is None or route.travel_cost_s < best:
-                    costs[uav.id] = route.travel_cost_s
-        busy_explorers = sum(1 for e in scheduler.ledger
-                             if e.phase not in TERMINAL and e.proposal.role == RoleKind.EXPLORER)
+        for route in eligible_routes:
+            if route.task_id in finder_tasks:
+                best = costs.get(route.uav_id, route.travel_cost_s)
+                costs[route.uav_id] = min(best, route.travel_cost_s)
+
+        busy_explorers = sum(1 for e in self.scheduler.ledger
+                             if e.phase in (Phase.PROPOSED, Phase.ACCEPTED, Phase.APPLIED)
+                             and e.proposal.role == RoleKind.EXPLORER)
         return RoleInputs(
             free_uavs=tuple(u.id for u in free),
             applied_roles={uav_id: entry.role for uav_id, entry in self.applied.items()},
             finder_cost_s=costs,
-            reachable_frontiers=len(reachable),
-            inspection_backlog=sum(1 for t in finder_tasks.values() if t.kind == TaskKind.SEARCH_ROOM),
-            verifications=sum(1 for t in finder_tasks.values() if t.kind == TaskKind.VERIFY_TARGET),
+            reachable_frontiers=len(frontier_tasks),
+            inspection_backlog=len(inspections),
+            verifications=len(verifications),
             busy_explorers=busy_explorers,
+            frontier_uavs=frozenset(frontier_uavs),
         )
 
     def _record_request(self, attempt_id: str, reasons: dict, now: float) -> None:
