@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from coordination_kernel import (
-    TERMINAL, BooleanValue, FactKey, FactKind, Phase, Report, ViewsValue, lose_contact,
+    TERMINAL, BooleanValue, FactKey, FactKind, Phase, Report, ReportKind, ViewsValue, lose_contact,
 )
 from mission_models import (
     Capability, CheckKind, Condition, CoverageEstimate, EvidenceOrigin, Goal, Mission,
@@ -183,9 +183,15 @@ class Inbox:
         return self.coverage.pop(key)
 
     def take(self, budget: int) -> list:
-        """Every control message, then up to `budget` optional ones (findings first)."""
-        messages = list(self.control)
-        self.control.clear()
+        """Control and its required evidence, then up to `budget` optional messages."""
+        messages = []
+        while self.control:
+            message = self.control.popleft()
+            report = message.payload
+            if (isinstance(report, Report) and report.kind == ReportKind.SUCCEEDED
+                    and report.key.uav == message.source_uav):
+                messages.extend(self._take_second_views(report))
+            messages.append(message)
         while budget > 0 and (self.findings or self.coverage):
             if self.findings:
                 messages.append(self.findings.popleft())
@@ -193,6 +199,23 @@ class Inbox:
                 messages.append(self._pop_oldest_coverage())
             budget -= 1
         return messages
+
+    def _take_second_views(self, report: Report) -> list:
+        """Take queued views the success report could use, leaving other findings in order."""
+        key = report.key
+        matching = []
+        remaining = deque()
+        for message in self.findings:
+            view = message.payload
+            if (isinstance(view, SecondView) and message.source_uav == key.uav
+                    and view.observation.source_uav_id == key.uav
+                    and view.task_id == key.task and view.attempt_id == key.assignment
+                    and view.observation.provenance.observed_at.seconds <= report.at.seconds):
+                matching.append(message)
+            else:
+                remaining.append(message)
+        self.findings = remaining
+        return matching
 
 
 @dataclass(frozen=True)
@@ -566,7 +589,7 @@ class Collaboration:
         return outcome
 
     def deliver(self, now: float, budget: int = 1) -> list:
-        """Handle every control message, then up to `budget` optional ones. Returns the results."""
+        """Handle control and its required evidence, then up to `budget` optional messages."""
         results = []
         for message in self.inbox.take(budget):
             results.append(self._handle(message, now))

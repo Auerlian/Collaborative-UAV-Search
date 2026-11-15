@@ -375,12 +375,17 @@ class MessageQueueTests(unittest.TestCase):
         collab, executor, attempt = running_verification()
         for sequence in range(1, 50):
             collab.send(coverage_message("uav-3", sequence, f"room-{sequence}"), 7.0)
-        collab.receive_second_view(second_view(attempt, Verdict.CONFIRMED), 7.5)
+        collab.send(Message(MessageKind.FINDING, "uav-3", 1,
+                            sighting("obs-other", "uav-3", candidate="target-2")), 7.2)
+        view = second_view(attempt, Verdict.CONFIRMED)
+        collab.send(Message(MessageKind.FINDING, "uav-2", 1, view), 7.5)
         key = collab.scheduler.ledger[collab.scheduler.find_attempt(attempt)].proposal.key
         report = Report(key, 3, ReportKind.SUCCEEDED, at(8.0), True)
         collab.send(Message(MessageKind.CONTROL, "uav-2", 1, report), 8.0)
-        self.assertEqual(collab.deliver(8.0, budget=0), ["succeeded"])
+        self.assertEqual(collab.deliver(8.0, budget=0), ["confirmed", "succeeded"])
         self.assertEqual(collab.candidates["target-1"].status, "confirmed")
+        self.assertNotIn("target-2", collab.candidates)
+        self.assertEqual(collab.deliver(8.1, budget=1), ["reported"])
         self.assertLessEqual(collab.inbox.optional_count(), 8)
 
     def test_message_from_another_sender_is_refused(self):

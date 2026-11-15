@@ -122,9 +122,8 @@ def handoff_run() -> MockRun:
     view = SecondView("target-1", "verify-target-1", attempt, "alcove-far-side", Verdict.CONFIRMED,
                       mock.observation("view-1", "uav-2", 5.8))
     mock.send(MessageKind.FINDING, "uav-2", view, 6.0)
-    collab.deliver(6.0)
     mock.report(attempt, ReportKind.SUCCEEDED, 6.5, quiescent=True)
-    collab.deliver(6.5, budget=3)  # The report first, then the coalesced coverage summaries.
+    collab.deliver(6.5, budget=3)  # The matching view, its report, then the coverage summaries.
     # t=7: the objective is met; Complete closes the fleet once every UAV acknowledges.
     collab.send_signal(Signal.COMPLETE, 7.0)
     collab.send_signal(Signal.COMPLETE, 7.1)  # A repeat has no effect.
