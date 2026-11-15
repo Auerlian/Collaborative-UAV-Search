@@ -2,14 +2,17 @@
 import unittest
 from dataclasses import replace
 
+import collaboration_example
+
 from collaboration import (
-    BufferedResult, Collaboration, CollaborationError, CoverageSummary, Inbox, Message, MessageKind,
-    SecondView, Sighting, Verdict,
+    Ack, BufferedResult, Collaboration, CollaborationError, CoverageSummary, Inbox, Message,
+    MessageKind, SecondView, Sighting, Signal, Verdict,
 )
 from coordination_kernel import BooleanValue, FactKind, MapRef, MotionLimits, Phase, Report, ReportKind
 from mission_models import (
-    AltitudeBand, Capability, CheckKind, Condition, CoverageEstimate, EvidenceOrigin, ExecutionState, Goal, HealthStatus, Observation, Point3,
-    PoseEstimate, Provenance, Stamp, Task, TaskKind, TaskStatus, UAV,
+    AltitudeBand, Capability, CheckKind, Condition, CoverageEstimate, EvidenceOrigin, ExecutionState,
+    Goal, HealthStatus, MissionStatus, Observation, Point3, PoseEstimate, Provenance, Stamp, Task, TaskKind,
+    TaskStatus, UAV,
 )
 from role_assignment import RoleAssigner, RoleRules
 from task_assignment import LAB_ROUTINES, RouteResult, TaskScheduler
@@ -58,10 +61,20 @@ def sighting(obs_id="obs-1", source="uav-1", captured=4.0, candidate="target-1",
                     "alcove-far-side")
 
 
-def make_collaboration(assigner_rules=None, capacity=8):
+def make_collaboration(assigner_rules=None, capacity=8, started=True):
+    """A collaboration for the mock fleet. By default Start is sent and acknowledged at t=0."""
     scheduler = TaskScheduler(RUN, MAP, LAB_ROUTINES, LIMITS, PLANNER, EVIDENCE)
     assigner = RoleAssigner(scheduler, assigner_rules) if assigner_rules else None
-    return Collaboration(scheduler, FLEET, assigner, inbox=Inbox(capacity))
+    collab = Collaboration(scheduler, FLEET, assigner, inbox=Inbox(capacity))
+    if started:
+        collab.send_signal(Signal.START, 0.0)
+        acknowledge(collab, Signal.START, FLEET, 0.0)
+    return collab
+
+
+def acknowledge(collab, signal, uav_ids, seconds):
+    command = f"{RUN}/{signal.value}"
+    return [collab.receive_ack(Ack(RUN, command, uav_id, at(seconds)), seconds) for uav_id in uav_ids]
 
 
 def coverage_message(source, sequence, room, fraction=0.5):
@@ -405,6 +418,7 @@ class ContactGapTests(unittest.TestCase):
         execution = collab.scheduler.ledger[collab.scheduler.find_attempt(attempt)]
         self.assertEqual(execution.phase, Phase.RECONCILE)
         self.assertEqual(collab.scheduler.tasks["frontier-workshop"].task.status, TaskStatus.RUNNING)
+        self.assertEqual(events(collab, "work_held_for_contact")[0]["attempts"], [attempt])
         self.assertIn("note", events(collab, "contact_lost")[0])
         self.assertIn("buffer results", events(collab, "attempt_unreconciled")[0]["mock_executor"])
         self.assertTrue(collab.scheduler.record_evidence(attempt, FactKind.FRONTIER_DONE, BooleanValue(True),
@@ -471,6 +485,139 @@ class ContactGapTests(unittest.TestCase):
         self.assertEqual(collab.lose_contact("uav-1", 3.5), "ignored: already out of contact")
         self.assertEqual(collab.reconnect("uav-2", 4.0, None), [])
         self.assertEqual(events(collab, "reconnect_refused")[0]["uav"], "uav-2")
+
+
+class MissionSignalTests(unittest.TestCase):
+    """COLLAB-R6, COLLAB-R7: run-scoped commands, acknowledgements and closeout."""
+
+    def test_nothing_is_dispatched_before_start(self):
+        collab = make_collaboration(started=False)
+        collab.scheduler.add_task(frontier_task(), 0.0)
+        routes = [route("frontier-workshop", "uav-1", 1.0, 1.0)]
+        self.assertEqual(collab.schedule(fleet(1.0), routes, (), 1.0), [])
+        self.assertEqual(events(collab, "dispatch_blocked")[0]["reason"], "mission not started")
+
+    def test_only_uavs_that_acknowledged_start_get_work(self):
+        collab = make_collaboration(started=False)
+        self.assertEqual(collab.send_signal(Signal.START, 0.0), "sent")
+        self.assertEqual(collab.send_signal(Signal.START, 0.5), "ignored: already sent")
+        acknowledge(collab, Signal.START, ["uav-2"], 0.5)
+        self.assertEqual(acknowledge(collab, Signal.START, ["uav-2"], 0.6), ["ignored: duplicate"])
+        collab.scheduler.add_task(frontier_task(), 0.0)
+        routes = [route("frontier-workshop", uav_id, cost, 1.0)
+                  for uav_id, cost in (("uav-1", 1.0), ("uav-2", 3.0))]
+        collab.schedule(fleet(1.0), routes, (), 1.0)
+        owner = collab.scheduler.active_attempt(task_id="frontier-workshop")
+        self.assertEqual(owner.proposal.key.uav, "uav-2")
+        self.assertEqual(events(collab, "start_not_acknowledged")[0]["uavs"], ["uav-1", "uav-3"])
+        self.assertEqual(len(events(collab, "signal_sent")), 1)
+
+    def test_wrong_acknowledgements_are_refused(self):
+        collab = make_collaboration(started=False)
+        collab.send_signal(Signal.START, 0.0)
+        cases = {"run other-run": Ack("other-run", f"{RUN}/start", "uav-1", at(0.1)),
+                 "unknown command": Ack(RUN, f"{RUN}/abort", "uav-1", at(0.1)),
+                 "not in this run": Ack(RUN, f"{RUN}/start", "uav-9", at(0.1))}
+        for expected, ack in cases.items():
+            with self.subTest(expected):
+                self.assertIn(expected, collab.receive_ack(ack, 0.1))
+        message = Message(MessageKind.CONTROL, "uav-2", 1, Ack(RUN, f"{RUN}/start", "uav-1", at(0.1)))
+        collab.send(message, 0.1)
+        self.assertEqual(collab.deliver(0.2), ["refused: acknowledgement is for another UAV"])
+        self.assertEqual(collab.commands[Signal.START].acks, {})
+
+    def test_abort_stops_work_and_blocks_new_dispatch(self):
+        collab, executor, attempt = running_verification()
+        collab.scheduler.add_task(frontier_task(), 0.0)
+        self.assertEqual(collab.send_signal(Signal.ABORT, 7.0, "operator stop"), "sent")
+        self.assertEqual(collab.send_signal(Signal.ABORT, 7.1), "ignored: already sent")
+        cancels = events(collab, "cancellation_requested")
+        self.assertEqual([(c["attempt"], c["retry"]) for c in cancels], [(attempt, False)])
+        self.assertIn("motors are not disabled", events(collab, "dispatch_stopped")[0]["note"])
+        routes = [route("frontier-workshop", uav_id, 1.0, 7.5) for uav_id in FLEET]
+        self.assertEqual(collab.schedule(fleet(7.5), routes, (), 7.5), [])
+        collab.receive_sighting(sighting("obs-7", "uav-3", 7.0, candidate="target-2"), 7.5)
+        self.assertNotIn("verify-target-2", collab.scheduler.tasks)
+        abort_index = collab.scheduler.events.index(events(collab, "signal_sent")[-1])
+        self.assertFalse(any(e["event"] == "assignment_proposed"
+                             for e in collab.scheduler.events[abort_index:]))
+        self.assertIn("in progress", collab.send_signal(Signal.COMPLETE, 7.6))
+
+    def test_abort_closes_once_all_acknowledge_and_work_is_quiet(self):
+        collab, executor, attempt = running_verification()
+        collab.send_signal(Signal.ABORT, 7.0)
+        acknowledge(collab, Signal.ABORT, FLEET, 7.2)
+        self.assertEqual(collab.check_closeout(7.3), "waiting")
+        executor.send(attempt, ReportKind.CANCELLED, 7.5, quiescent=True)
+        self.assertEqual(collab.check_closeout(7.6), "closed")
+        self.assertEqual(collab.mission.status, MissionStatus.ABORTED)
+        self.assertEqual(collab.candidates["target-1"].status, "unresolved")
+        self.assertEqual(len(events(collab, "mission_closed")), 1)
+        self.assertEqual(acknowledge(collab, Signal.ABORT, ["uav-1"], 8.0), ["ignored: duplicate"])
+        self.assertEqual(collab.check_closeout(9.0), "closed")
+        self.assertEqual(len(events(collab, "mission_closed")), 1)
+
+    def test_closeout_timeout_lists_missing_acks_and_unresolved_incidents(self):
+        collab, executor, attempt = offline_survey()
+        collab.send_signal(Signal.ABORT, 4.0)
+        self.assertEqual(events(collab, "stop_waiting_for_contact")[0]["attempt"], attempt)
+        acknowledge(collab, Signal.ABORT, ["uav-2"], 4.2)
+        self.assertEqual(collab.check_closeout(8.9), "waiting")
+        self.assertEqual(collab.check_closeout(9.0), "timed out")
+        timeout = events(collab, "closeout_timed_out")[0]
+        self.assertEqual(timeout["missing_acks"], ["uav-1", "uav-3"])
+        self.assertEqual(timeout["unresolved_attempts"], [f"{attempt} (reconcile)"])
+        self.assertEqual(timeout["contact_lost"], ["uav-1"])
+        self.assertEqual(collab.mission.status, MissionStatus.ABORTED)
+        self.assertFalse(collab.fleet_closed)
+
+    def test_reconnect_after_abort_stops_the_attempt_without_retry(self):
+        collab, executor, attempt = offline_survey()
+        collab.send_signal(Signal.ABORT, 4.0)
+        results = collab.reconnect("uav-1", 5.0, attempt, [buffered_frontier(attempt, 4.5)])
+        self.assertIn("could not be reconciled", results[0])
+        executor.send(attempt, ReportKind.CANCELLED, 5.5, quiescent=True)
+        self.assertEqual(collab.scheduler.tasks["frontier-workshop"].task.status, TaskStatus.CANCELLED)
+
+    def test_complete_needs_the_objective_and_is_separate_from_closeout(self):
+        collab, executor, attempt = running_verification()
+        self.assertIn("objective is not met", collab.send_signal(Signal.COMPLETE, 7.0))
+        collab.receive_second_view(second_view(attempt, Verdict.CONFIRMED), 7.5)
+        executor.send(attempt, ReportKind.SUCCEEDED, 8.0, quiescent=True)
+        self.assertEqual(collab.objective_met_by, "target-1")
+        self.assertEqual(collab.mission.status, MissionStatus.RUNNING)
+        self.assertEqual(collab.send_signal(Signal.COMPLETE, 8.5), "sent")
+        self.assertEqual(collab.send_signal(Signal.COMPLETE, 8.6), "ignored: already sent")
+        self.assertIn("in progress", collab.send_signal(Signal.ABORT, 8.7))
+        acknowledge(collab, Signal.COMPLETE, ["uav-1", "uav-2"], 9.0)
+        self.assertEqual(collab.check_closeout(9.0), "waiting")
+        acknowledge(collab, Signal.COMPLETE, ["uav-3"], 9.2)
+        self.assertEqual(collab.mission.status, MissionStatus.COMPLETED)
+        self.assertTrue(collab.fleet_closed)
+
+
+class ExampleTests(unittest.TestCase):
+    """The design's example flow, checked on collaboration_example.py."""
+
+    def test_handoff_run(self):
+        mock = collaboration_example.handoff_run()
+        log = mock.scheduler.events
+        self.assertEqual(len([e for e in log if e["event"] == "verification_requested"]), 1)
+        self.assertEqual([e["uav"] for e in log if e["event"] == "assignment_proposed"], ["uav-2"])
+        self.assertEqual(mock.collab.mission.status, MissionStatus.COMPLETED)
+        self.assertTrue(mock.collab.fleet_closed)
+        self.assertLessEqual(mock.collab.inbox.optional_count(), mock.collab.inbox.optional_capacity)
+
+    def test_offline_run(self):
+        mock = collaboration_example.offline_run()
+        log = mock.scheduler.events
+        reported = next(e for e in log if e["event"] == "sighting_reported")
+        self.assertEqual((reported["captured_at"], reported["received_at"]), (4.5, 6.0))
+        abort = next(i for i, e in enumerate(log) if e["event"] == "signal_sent" and e["signal"] == "abort")
+        self.assertFalse(any(e["event"] == "assignment_proposed" for e in log[abort:]))
+        self.assertEqual(log[-1]["event"], "closeout_timed_out")
+        self.assertEqual(log[-1]["missing_acks"], ["uav-3"])
+        self.assertEqual(mock.collab.mission.status, MissionStatus.ABORTED)
 
 
 if __name__ == "__main__":

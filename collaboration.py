@@ -16,8 +16,8 @@ from coordination_kernel import (
     TERMINAL, BooleanValue, FactKey, FactKind, Phase, Report, ViewsValue, lose_contact,
 )
 from mission_models import (
-    Capability, CheckKind, Condition, CoverageEstimate, EvidenceOrigin, Goal, Observation,
-    Provenance, Stamp, Task, TaskKind, TaskStatus,
+    Capability, CheckKind, Condition, CoverageEstimate, EvidenceOrigin, Goal, Mission,
+    MissionStatus, Observation, Provenance, Stamp, Task, TaskKind, TaskStatus,
 )
 
 
@@ -230,6 +230,33 @@ class ContactGap:
     prior_phases: dict  # Attempt ID -> kernel Phase before lose_contact.
 
 
+class Signal(str, Enum):
+    START = "start"
+    ABORT = "abort"
+    COMPLETE = "complete"
+
+
+@dataclass(frozen=True)
+class Ack:
+    """A UAV's acknowledgement of one run-scoped mission command."""
+    run: str
+    command_id: str
+    uav_id: str
+    at: Stamp
+
+
+@dataclass
+class Command:
+    """One mission-wide command and the acknowledgements received for it."""
+    signal: Signal
+    command_id: str
+    sent_at_s: float
+    acks: dict = field(default_factory=dict)  # UAV ID -> receipt time in seconds.
+
+
+CLOSEOUT_STATUS = {Signal.ABORT: MissionStatus.ABORTED, Signal.COMPLETE: MissionStatus.COMPLETED}
+
+
 # The lab's mock executor keeps going offline only with an applied frontier
 # survey, and only until the attempt's policy expires. Everything else stops.
 LAB_OFFLINE_TASKS = frozenset({TaskKind.EXPLORE_FRONTIER})
@@ -269,7 +296,8 @@ class Collaboration:
 
     def __init__(self, scheduler, fleet, assigner=None, verify_priority: int = 0,
                  verify_attempts: int = 2, inbox: Inbox = None,
-                 offline_tasks: frozenset = LAB_OFFLINE_TASKS) -> None:
+                 offline_tasks: frozenset = LAB_OFFLINE_TASKS, closeout_timeout_s: float = 5.0,
+                 objective: str = "verify one target candidate with a teammate") -> None:
         if not fleet or len(set(fleet)) != len(fleet):
             raise CollaborationError("The fleet needs at least one UAV and no repeated IDs")
         self.scheduler = scheduler
@@ -285,6 +313,12 @@ class Collaboration:
         self.offline_tasks = frozenset(offline_tasks)
         self.gaps: dict = {}  # UAV ID -> ContactGap while out of contact.
         self.coverage: dict = {}  # (UAV ID, room ID) -> latest delivered CoverageSummary.
+        self.closeout_timeout_s = closeout_timeout_s
+        self.objective = objective
+        self.commands: dict = {}  # Signal -> Command.
+        self.closeout: Signal | None = None  # ABORT or COMPLETE once sent.
+        self.mission: Mission | None = None  # Created by Start.
+        self.fleet_closed: bool | None = None  # True: all acked and quiet. False: timed out.
 
     @property
     def run(self) -> str:
@@ -356,6 +390,12 @@ class Collaboration:
 
     def request_verification(self, candidate: CandidateState, now: float) -> None:
         """Add one VERIFY_TARGET task and keep the reporter off it."""
+        if self.closeout is not None:
+            candidate.status = "unresolved"
+            candidate.reason = f"mission {self.closeout.value} sent; no new verification"
+            self.log(now, "verification_not_requested", candidate=candidate.candidate_id,
+                     reason=candidate.reason)
+            return
         task = verification_task(candidate, self.scheduler.stamp(now), self.verify_priority,
                                  self.verify_attempts)
         candidate.task_id = task.id
@@ -476,6 +516,8 @@ class Collaboration:
         candidate = self._candidate_for_task(report.key.task)
         if candidate is not None:
             self._follow_verification(candidate, now)
+        if self.closeout is not None:
+            self.check_closeout(now)
         return result
 
     def _candidate_for_task(self, task_id: str) -> CandidateState | None:
@@ -553,6 +595,10 @@ class Collaboration:
             if message.payload.key.uav != message.source_uav:
                 return self._refuse_message(message, now, "report is for another UAV")
             return self.receive_report(message.payload, now)
+        if isinstance(message.payload, Ack):
+            if message.payload.uav_id != message.source_uav:
+                return self._refuse_message(message, now, "acknowledgement is for another UAV")
+            return self.receive_ack(message.payload, now)
         return self._refuse_message(message, now, "unsupported control message")
 
     def _refuse_message(self, message: Message, now: float, reason: str) -> str:
@@ -628,7 +674,9 @@ class Collaboration:
             return False
         self._set_attempt(index, replace(execution, phase=prior))
         problem = None
-        if running_attempt != attempt_id:
+        if self.closeout is not None:
+            problem = f"mission {self.closeout.value} sent during the contact gap"
+        elif running_attempt != attempt_id:
             problem = f"{uav_id} reports {running_attempt or 'no attempt'}, not {attempt_id}"
         elif now >= execution.proposal.valid_until.seconds:
             problem = "policy expired during the contact gap"
@@ -644,8 +692,8 @@ class Collaboration:
         return False
 
     def may_retry(self) -> bool:
-        """Whether stopped work may be offered again. Mission signals change this."""
-        return True
+        """Stopped work may be offered again only while no Abort or Complete has been sent."""
+        return self.closeout is None
 
     def _use_buffered(self, uav_id: str, item: BufferedResult, gap: ContactGap,
                       usable: set, now: float) -> str:
@@ -695,14 +743,143 @@ class Collaboration:
         ledger = self.scheduler.ledger
         self.scheduler.ledger = ledger[:index] + (execution,) + ledger[index + 1:]
 
+    # --- Mission signals (COLLAB-R6, COLLAB-R7) ---
+
+    def send_signal(self, signal: Signal, now: float, reason: str = "") -> str:
+        """Send Start, Abort or Complete to the whole fleet once per run.
+
+        A repeat of the same signal is ignored. Abort and Complete stop new
+        dispatch and ask the executor to stop every unresolved attempt through
+        the scheduler's cancel. They do not disable motors. Complete is only
+        accepted once the objective is met. Only one of Abort or Complete is
+        used per run.
+        """
+        if not isinstance(signal, Signal):
+            raise CollaborationError("send_signal needs a Signal")
+        if signal in self.commands:
+            self.log(now, "signal_repeated", signal=signal.value,
+                     command=self.commands[signal].command_id)
+            return "ignored: already sent"
+        problem = self._signal_problem(signal)
+        if problem:
+            self.log(now, "signal_refused", signal=signal.value, reason=problem)
+            return "refused: " + problem
+        command = Command(signal, f"{self.run}/{signal.value}", now)
+        self.commands[signal] = command
+        self.log(now, "signal_sent", signal=signal.value, command=command.command_id,
+                 expected=list(self.fleet), reason=reason)
+        if signal == Signal.START:
+            criteria = (Condition("objective", CheckKind.TARGET_VERIFIED, self.run),)
+            self.mission = Mission(self.run, self.objective, MissionStatus.RUNNING,
+                                   self.scheduler.stamp(now), criteria)
+            return "sent"
+        self.closeout = signal
+        if signal == Signal.ABORT:
+            self.mission = replace(self.mission, abort_reason=reason or "operator abort")
+        self._stop_all_work(signal, now)
+        return "sent"
+
+    def _signal_problem(self, signal: Signal) -> str | None:
+        if signal == Signal.START:
+            return None
+        if Signal.START not in self.commands:
+            return "mission has not been started"
+        if self.closeout is not None:
+            return f"{self.closeout.value} is already in progress"
+        if signal == Signal.COMPLETE and self.objective_met_by is None:
+            return "objective is not met; use Abort to stop early"
+        return None
+
+    def _stop_all_work(self, signal: Signal, now: float) -> None:
+        """Ask every unresolved attempt to stop, without retry. Out-of-contact attempts wait."""
+        for execution in self.scheduler.ledger:
+            key = execution.proposal.key
+            if execution.phase in TERMINAL or execution.phase == Phase.CANCEL_REQUESTED:
+                continue
+            if execution.phase == Phase.RECONCILE:
+                self.log(now, "stop_waiting_for_contact", attempt=key.assignment, uav=key.uav,
+                         signal=signal.value)
+                continue
+            self.scheduler.cancel(key.assignment, f"mission {signal.value}", now, retry=False)
+        self.log(now, "dispatch_stopped", signal=signal.value,
+                 note="routines are asked to stop; motors are not disabled by mission control")
+
+    def receive_ack(self, ack: Ack, now: float) -> str:
+        """Record one UAV's acknowledgement. Wrong run or command is refused; repeats are ignored."""
+        if not isinstance(ack, Ack):
+            raise CollaborationError("receive_ack needs an Ack")
+        command = next((c for c in self.commands.values() if c.command_id == ack.command_id), None)
+        problem = None
+        if ack.run != self.run:
+            problem = f"acknowledgement is for run {ack.run}"
+        elif command is None:
+            problem = f"unknown command {ack.command_id}"
+        elif ack.uav_id not in self.fleet:
+            problem = f"{ack.uav_id} is not in this run's fleet"
+        if problem:
+            self.log(now, "ack_refused", uav=ack.uav_id, command=ack.command_id, reason=problem)
+            return "refused: " + problem
+        if ack.uav_id in command.acks:
+            self.log(now, "ack_duplicate", uav=ack.uav_id, command=ack.command_id)
+            return "ignored: duplicate"
+        command.acks[ack.uav_id] = now
+        self.log(now, "signal_acknowledged", signal=command.signal.value, command=command.command_id,
+                 uav=ack.uav_id, acked_at=ack.at.seconds)
+        if command.signal != Signal.START:
+            self.check_closeout(now)
+        return "acknowledged"
+
+    def check_closeout(self, now: float) -> str:
+        """Close the fleet when every UAV acknowledged and no attempt or contact gap is left.
+
+        After `closeout_timeout_s` the closeout ends anyway and lists the
+        missing acknowledgements and unresolved incidents. Returns the state.
+        """
+        if self.closeout is None:
+            return "no closeout"
+        if self.fleet_closed is not None:
+            return "closed" if self.fleet_closed else "timed out"
+        command = self.commands[self.closeout]
+        missing = [uav_id for uav_id in self.fleet if uav_id not in command.acks]
+        unresolved = [f"{e.proposal.key.assignment} ({e.phase.value})" for e in self.scheduler.ledger
+                      if e.phase not in TERMINAL]
+        out_of_contact = sorted(self.gaps)
+        timed_out = now >= command.sent_at_s + self.closeout_timeout_s
+        if (missing or unresolved or out_of_contact) and not timed_out:
+            return "waiting"
+        self.fleet_closed = not (missing or unresolved or out_of_contact)
+        self.mission = replace(self.mission, status=CLOSEOUT_STATUS[self.closeout])
+        event = "mission_closed" if self.fleet_closed else "closeout_timed_out"
+        self.log(now, event, signal=self.closeout.value, status=self.mission.status.value,
+                 objective_met_by=self.objective_met_by, missing_acks=missing,
+                 unresolved_attempts=unresolved, contact_lost=out_of_contact)
+        return "closed" if self.fleet_closed else "timed out"
+
     # --- Scheduling ---
 
     def schedule(self, uavs, routes, constraints, now: float) -> list:
         """Run one scheduling round through the role assigner (if any) or the scheduler.
 
-        Afterwards every verification that is still waiting is logged with the
-        scheduler's reason, so a missing teammate is visible.
+        Nothing is dispatched before Start or after Abort/Complete, and only
+        UAVs that acknowledged Start are offered work. Afterwards every
+        verification that is still waiting is logged with the scheduler's
+        reason, so a missing teammate is visible.
         """
+        start = self.commands.get(Signal.START)
+        if start is None or self.closeout is not None:
+            reason = "mission not started" if start is None else f"mission {self.closeout.value} sent"
+            self.log(now, "dispatch_blocked", reason=reason)
+            return []
+        ready = [uav for uav in uavs if uav.id in start.acks]
+        waiting = sorted(uav.id for uav in uavs if uav.id not in start.acks)
+        if waiting:
+            self.log(now, "start_not_acknowledged", uavs=waiting,
+                     reason="no work until the UAV acknowledges Start")
+        uavs = ready
+        for uav_id in sorted(self.gaps):
+            self.log(now, "work_held_for_contact", uav=uav_id,
+                     attempts=sorted(self.gaps[uav_id].prior_phases),
+                     reason="unresolved attempts stay with this UAV until it reconnects")
         if self.assigner is not None:
             attempts = self.assigner.assign(uavs, routes, constraints, now)
         else:
@@ -723,8 +900,12 @@ class Collaboration:
                      reason=entry.reason)
 
     def summary(self) -> list:
-        """Plain text lines for every candidate."""
+        """Plain text lines for the mission and every candidate."""
         lines = []
+        if self.mission is not None:
+            fleet = {None: "fleet still active", True: "fleet closed", False: "fleet closeout timed out"}
+            lines.append(f"mission {self.mission.id}: {self.mission.status.value}, objective met by "
+                         f"{self.objective_met_by or 'nothing'}, {fleet[self.fleet_closed]}")
         for candidate_id in sorted(self.candidates):
             candidate = self.candidates[candidate_id]
             lines.append(f"candidate {candidate_id}: {candidate.status}, reported by "
