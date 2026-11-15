@@ -342,6 +342,7 @@ class MessageQueueTests(unittest.TestCase):
         for sequence, room in enumerate(("hall", "office", "store"), start=1):
             collab.send(coverage_message("uav-2", sequence, room), 1.0)
         self.assertEqual(collab.inbox.optional_count(), 2)
+        self.assertEqual(len(collab.inbox.newest_coverage), 2)
         dropped = events(collab, "message_dropped")
         self.assertEqual(len(dropped), 1)
         self.assertEqual((dropped[0]["kind"], dropped[0]["sequence"]), ("coverage", 1))
@@ -387,6 +388,23 @@ class MessageQueueTests(unittest.TestCase):
         self.assertNotIn("target-2", collab.candidates)
         self.assertEqual(collab.deliver(8.1, budget=1), ["reported"])
         self.assertLessEqual(collab.inbox.optional_count(), 8)
+
+    def test_full_control_queue_refuses_new_message_for_retry(self):
+        collab = make_collaboration(started=False)
+        collab.inbox = Inbox(control_capacity=2)
+        collab.send_signal(Signal.START, 0.0)
+        messages = [Message(MessageKind.CONTROL, uav, 1, Ack(RUN, f"{RUN}/start", uav, at(1.0)))
+                    for uav in FLEET]
+        self.assertEqual(collab.send(messages[0], 1.0), "queued")
+        self.assertEqual(collab.send(replace(messages[0], sequence=2), 1.0),
+                         "ignored: duplicate control message")
+        self.assertEqual(collab.send(messages[1], 1.0), "queued")
+        self.assertEqual(collab.send(messages[2], 1.0),
+                         "refused: control queue full; retry after delivery")
+        self.assertEqual(events(collab, "control_queue_full")[0]["source"], "uav-3")
+        self.assertEqual(collab.deliver(1.1, budget=0), ["acknowledged", "acknowledged"])
+        self.assertEqual(collab.send(messages[2], 1.2), "queued")
+        self.assertEqual(collab.deliver(1.3, budget=0), ["acknowledged"])
 
     def test_message_from_another_sender_is_refused(self):
         collab = make_collaboration()

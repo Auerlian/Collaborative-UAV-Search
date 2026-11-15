@@ -126,28 +126,37 @@ class Inbox:
     """Incoming messages, split by priority.
 
     Control messages have their own queue and are all handled every round.
+    If it is full, the sender can retry after delivery.
     Findings and coverage summaries share `optional_capacity` places.
     A coverage summary for the same UAV and room replaces the queued one.
     When the optional places are full, the oldest coverage summary is dropped
     first; a finding is dropped only when every place holds a finding.
     """
 
-    def __init__(self, optional_capacity: int = 8) -> None:
+    def __init__(self, optional_capacity: int = 8, control_capacity: int = 32) -> None:
         if isinstance(optional_capacity, bool) or not isinstance(optional_capacity, int) or optional_capacity < 1:
             raise CollaborationError("optional_capacity must be a whole number of at least 1")
+        if isinstance(control_capacity, bool) or not isinstance(control_capacity, int) or control_capacity < 1:
+            raise CollaborationError("control_capacity must be a whole number of at least 1")
         self.optional_capacity = optional_capacity
+        self.control_capacity = control_capacity
         self.control = deque()
         self.findings = deque()
         self.coverage: dict = {}  # (UAV ID, room ID) -> Message, oldest first.
-        self.newest_coverage: dict = {}  # (UAV ID, room ID) -> highest sequence seen.
+        self.newest_coverage: dict = {}  # Recent (UAV ID, room ID) -> newest queued sequence.
         self.coalesced = 0
 
     def optional_count(self) -> int:
         return len(self.findings) + len(self.coverage)
 
     def put(self, message: Message) -> tuple:
-        """Queue one message. Returns (outcome, dropped message or None)."""
+        """Queue one message. Returns (outcome, dropped or refused message if any)."""
         if message.kind == MessageKind.CONTROL:
+            if any(old.source_uav == message.source_uav and old.payload == message.payload
+                   for old in self.control):
+                return "ignored: duplicate control message", None
+            if len(self.control) >= self.control_capacity:
+                return "refused: control queue full; retry after delivery", message
             self.control.append(message)
             return "queued", None
         if message.kind == MessageKind.COVERAGE:
@@ -164,19 +173,22 @@ class Inbox:
         key = (message.source_uav, message.payload.room_id)
         if message.sequence <= self.newest_coverage.get(key, 0):
             return "ignored: older coverage summary", None
-        self.newest_coverage[key] = message.sequence
+        outcome = "queued"
+        dropped = None
         if key in self.coverage:
             del self.coverage[key]
-            self.coverage[key] = message
             self.coalesced += 1
-            return "coalesced", None
-        dropped = None
-        if self.optional_count() >= self.optional_capacity:
+            outcome = "coalesced"
+        elif self.optional_count() >= self.optional_capacity:
             if not self.coverage:
                 return "dropped: optional queue is full of findings", message
             dropped = self._pop_oldest_coverage()
         self.coverage[key] = message
-        return "queued", dropped
+        self.newest_coverage.pop(key, None)
+        self.newest_coverage[key] = message.sequence
+        if len(self.newest_coverage) > self.optional_capacity:
+            del self.newest_coverage[next(iter(self.newest_coverage))]
+        return outcome, dropped
 
     def _pop_oldest_coverage(self) -> Message:
         key = next(iter(self.coverage))
@@ -583,7 +595,10 @@ class Collaboration:
                      reason="source is not in this run's fleet")
             return "refused: unknown source"
         outcome, dropped = self.inbox.put(message)
-        if dropped is not None:
+        if dropped is not None and dropped.kind == MessageKind.CONTROL:
+            self.log(now, "control_queue_full", source=dropped.source_uav, sequence=dropped.sequence,
+                     control_capacity=self.inbox.control_capacity)
+        elif dropped is not None:
             self.log(now, "message_dropped", source=dropped.source_uav, kind=dropped.kind.value,
                      sequence=dropped.sequence, reason="optional queue full",
                      optional_capacity=self.inbox.optional_capacity)
