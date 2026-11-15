@@ -11,6 +11,7 @@ from collaboration_example import MockRun
 from coordination_kernel import ReportKind
 
 DOOR_X = 7.444
+VERIFY_TASK = 'verify-seed7-candidate'
 ROUTES = {
     'drone1': [[5.85, -3.9, 1.0], [DOOR_X, -3.9, 1.0], [DOOR_X, -1.8, 1.0]],
     'drone2': [[9.1, -3.9, 1.0], [DOOR_X, -3.9, 1.0], [DOOR_X, -2.6, 1.0]],
@@ -44,6 +45,9 @@ class Handoff(Node):
         self.accepted = False
         self.get_logger().info(f'ASSIGN {json.dumps(self.goal)} sim_time={self.seconds():.3f}')
 
+    def verification_routes(self, now):
+        return self.mock.routes(VERIFY_TASK, {'uav-1': 1., 'uav-2': 2.}, now)
+
     def tick(self):
         now = self.seconds()
         if now < 12. or self.done:
@@ -54,6 +58,9 @@ class Handoff(Node):
             self.mock.ack(Signal.START, ('uav-1', 'uav-2', 'uav-3'), now)
             self.mock.collab.deliver(now)
             self.assign('drone1', 'seed7-door-001')
+        if self.attempt:
+            # The checked demo route is still available. Refresh it without offering new work.
+            self.mock.collab.schedule((), self.verification_routes(now), (), now)
         if not self.accepted:
             self.pubs[self.goal['drone']].publish(String(data=json.dumps(self.goal)))
 
@@ -82,8 +89,7 @@ class Handoff(Node):
                 self.mock.collab.deliver(now)
                 # Explicit mock fleet, inspection capability, route feasibility and costs.
                 self.get_logger().warning('MOCK fleet health/capabilities/poses and checked-route costs')
-                routes = self.mock.routes('verify-seed7-candidate', {'uav-1': 1., 'uav-2': 2.}, now)
-                attempts = self.mock.collab.schedule(self.mock.fleet(now), routes, (), now)
+                attempts = self.mock.collab.schedule(self.mock.fleet(now), self.verification_routes(now), (), now)
                 if len(attempts) != 1:
                     raise RuntimeError(f'Expected one verification attempt: {self.mock.scheduler.summary()}')
                 self.attempt = attempts[0]
@@ -95,15 +101,15 @@ class Handoff(Node):
                 self.assign('drone2', self.attempt)
             else:
                 self.get_logger().warning('MOCK SECOND-VIEW CONFIRMATION after live drone2 arrival')
-                view = SecondView('seed7-candidate', 'verify-seed7-candidate', self.attempt,
+                view = SecondView('seed7-candidate', VERIFY_TASK, self.attempt,
                                   'room11-door', Verdict.CONFIRMED,
                                   self.mock.observation('mock-seed7-second', 'uav-2', now))
                 self.mock.send(MessageKind.FINDING, 'uav-2', view, now)
                 self.mock.report(self.attempt, ReportKind.SUCCEEDED, now, quiescent=True)
-                self.mock.collab.deliver(now, budget=3)
+                results = self.mock.collab.deliver(now, budget=3)
                 candidate = self.mock.collab.candidates['seed7-candidate']
                 if candidate.status != 'confirmed':
-                    raise RuntimeError(f'Candidate did not verify: {candidate}')
+                    raise RuntimeError(f'Candidate did not verify: {candidate.status}. Delivery results: {results}')
                 self.get_logger().info('LIVE HANDOFF COMPLETE; candidate confirmed through collaboration/kernel')
                 self.done = True
         for entry in self.mock.scheduler.events[self.event_index:]:

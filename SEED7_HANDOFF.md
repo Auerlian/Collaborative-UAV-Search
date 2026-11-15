@@ -134,6 +134,8 @@ Mocked: checked waypoint lists and route costs (no search planner); fleet poses,
 health and inspection capabilities; Start acknowledgements; the first sighting,
 second-view confirmation and image evidence references. No real target was
 detected. Seed 7's generated target location is not used by mission control.
+The demo refreshes its checked route fixture each simulation second during
+verification. The scheduler still checks freshness when the Finder reports success.
 
 Localisation is explicitly **MOCK command odometry**, initialised from known
 spawn frames and integrating body commands with simulation time. `kiss_icp` was
