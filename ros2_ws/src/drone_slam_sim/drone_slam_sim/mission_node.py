@@ -204,7 +204,8 @@ class MissionNode(Node):
                 self._set_phase(Phase.WAIT_TO_START)
             self.get_logger().info(
                 f'Got pose ({p.x:.2f}, {p.y:.2f}, {p.z:.2f}). '
-                f'Taking off in {self.start_delay:.1f} s.')
+                + ('Waiting for assignment.' if self.assigned_mode else
+                 f'Taking off in {self.start_delay:.1f} s.'))
 
     def _on_timer(self):
         if self.pose is None:
