@@ -13,6 +13,7 @@ from role_assignment import (
     choose_roles, role_behaviour,
 )
 from task_assignment import LAB_ROUTINES
+import role_assignment_example as example
 
 EXPLORER, FINDER = RoleKind.EXPLORER, RoleKind.FINDER
 FLEET = ("uav-1", "uav-2", "uav-3")
@@ -380,6 +381,59 @@ class BehaviourLimitTests(unittest.TestCase):
         for execution in assigner.scheduler.ledger:
             self.assertEqual(execution.proposal.issued_at, fx.at(10.0))
             self.assertEqual(execution.proposal.valid_until, fx.at(30.0))
+
+
+class TraceTests(unittest.TestCase):
+    """ROLE-R7: the same fixture with fixed and dynamic roles, explained by the trace alone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.runs = {mode: example.MockMission(mode).run() for mode in ("fixed", "dynamic")}
+
+    def role_events(self, mode):
+        return [e for e in self.runs[mode].scheduler.events if e["event"].startswith("role_")]
+
+    def test_both_modes_inspect_every_room(self):
+        for mode, mission in self.runs.items():
+            with self.subTest(mode=mode):
+                self.assertIsNotNone(mission.finished_at)
+                self.assertTrue(mission.all_inspected())
+
+    def test_every_role_event_names_uav_reason_and_time(self):
+        for mode in self.runs:
+            for event in self.role_events(mode):
+                with self.subTest(mode=mode, event=event["event"]):
+                    self.assertTrue(event["uav"])
+                    self.assertTrue(event["reason"])
+                    self.assertIsInstance(event["time_s"], float)
+                    if event["event"] in ("role_requested", "role_applied", "role_request_closed"):
+                        self.assertTrue(event["task"])
+
+    def test_each_applied_role_follows_its_own_request(self):
+        for mode in self.runs:
+            requested = {}
+            for event in self.role_events(mode):
+                if event["event"] == "role_requested":
+                    requested[event["attempt"]] = event
+                if event["event"] == "role_applied":
+                    request = requested[event["attempt"]]
+                    self.assertEqual(request["role"], event["role"])
+                    self.assertLessEqual(request["time_s"], event["time_s"])
+
+    def test_rejected_request_leaves_applied_role(self):
+        closed = [e for e in self.role_events("dynamic") if e["event"] == "role_request_closed"]
+        self.assertEqual([(e["attempt"], e["requested"], e["applied"]) for e in closed],
+                         [(example.REJECT_ONCE, "finder", "explorer")])
+
+    def test_fixed_roles_never_change_and_dynamic_roles_do(self):
+        fixed = example.summary(self.runs["fixed"])
+        dynamic = example.summary(self.runs["dynamic"])
+        self.assertEqual(fixed["role_changes_applied"], 0)
+        self.assertGreater(dynamic["role_changes_applied"], 0)
+
+    def test_last_inspection_is_staffed_after_exploration_ends(self):
+        reasons = [e["reason"] for e in self.role_events("dynamic") if e["event"] == "role_requested"]
+        self.assertTrue(any("no reachable frontier left" in r for r in reasons))
 
 
 if __name__ == "__main__":
