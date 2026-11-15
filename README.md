@@ -49,6 +49,11 @@ Run `python3 task_assignment_example.py` to assign two mock tasks to three mock 
 Run `python3 role_assignment_example.py` to run one mock search with fixed roles and with the dynamic Explorer/Finder rule.
 [Role assignment](ROLE_ASSIGNMENT.md) explains the role rules, requested versus applied roles and the behaviour limits.
 
+## Multi-agent collaboration
+
+Run `python3 collaboration_example.py` to play a mock teammate handoff and a mock contact gap followed by an abort.
+[Multi-agent collaboration](COLLABORATION.md) explains sightings, teammate verification, message priority, reconnects and the Start/Abort/Complete signals.
+
 ## The six files
 
 | File | Purpose |
