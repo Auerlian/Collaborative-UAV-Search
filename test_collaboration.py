@@ -2,8 +2,8 @@
 import unittest
 from dataclasses import replace
 
-from collaboration import Collaboration, CollaborationError, Sighting
-from coordination_kernel import FactKind, MapRef, MotionLimits, Phase
+from collaboration import Collaboration, CollaborationError, SecondView, Sighting, Verdict
+from coordination_kernel import FactKind, MapRef, MotionLimits, Phase, Report, ReportKind
 from mission_models import (
     AltitudeBand, Capability, EvidenceOrigin, ExecutionState, HealthStatus, Observation, Point3,
     PoseEstimate, Provenance, Stamp, TaskStatus, UAV,
@@ -68,6 +68,41 @@ def verify_routes(computed, costs=None):
 
 def events(collab, name):
     return [event for event in collab.scheduler.events if event["event"] == name]
+
+
+class MockExecutor:
+    """Stands in for the flight executor. It numbers its reports per attempt."""
+
+    def __init__(self, collab):
+        self.collab = collab
+        self.sent = {}
+
+    def send(self, attempt_id, kind, seconds, quiescent=False):
+        scheduler = self.collab.scheduler
+        execution = scheduler.ledger[scheduler.find_attempt(attempt_id)]
+        self.sent[attempt_id] = self.sent.get(attempt_id, 0) + 1
+        report = Report(execution.proposal.key, self.sent[attempt_id], kind, at(seconds), quiescent)
+        return self.collab.receive_report(report, seconds)
+
+    def start(self, attempt_id, seconds):
+        self.send(attempt_id, ReportKind.ACCEPTED, seconds)
+        self.send(attempt_id, ReportKind.APPLIED, seconds + 0.1)
+
+
+def running_verification(costs=None):
+    """A collaboration with uav-1's sighting and the verification running on uav-2 from t=6.1."""
+    collab = make_collaboration()
+    executor = MockExecutor(collab)
+    collab.receive_sighting(sighting(), 5.0)
+    attempts = collab.schedule(fleet(6.0), verify_routes(6.0, costs), (), 6.0)
+    executor.start(attempts[0], 6.0)
+    return collab, executor, attempts[0]
+
+
+def second_view(attempt, verdict, obs_id="view-1", source="uav-2", captured=7.0,
+                viewpoint="alcove-far-side", candidate="target-1"):
+    return SecondView(candidate, "verify-target-1", attempt, viewpoint, verdict,
+                      observation(obs_id, source, captured))
 
 
 class SharedSightingTests(unittest.TestCase):
@@ -160,6 +195,102 @@ class TeammateChoiceTests(unittest.TestCase):
         self.assertEqual(owner.proposal.key.uav, "uav-2")
         self.assertEqual(owner.phase, Phase.PROPOSED)
         self.assertEqual(events(collab, "role_requested")[0]["uav"], "uav-2")
+
+
+class TeammateEvidenceTests(unittest.TestCase):
+    """COLLAB-R3: confirmed, rejected and inconclusive are kept apart and tied to one attempt."""
+
+    def test_confirmation_completes_only_after_the_success_report(self):
+        collab, executor, attempt = running_verification()
+        self.assertEqual(collab.receive_second_view(second_view(attempt, Verdict.CONFIRMED), 7.5),
+                         "confirmed")
+        self.assertEqual(collab.candidates["target-1"].status, "awaiting_success")
+        self.assertIsNone(collab.objective_met_by)
+        self.assertEqual(executor.send(attempt, ReportKind.SUCCEEDED, 8.0, quiescent=True), "succeeded")
+        self.assertEqual(collab.candidates["target-1"].status, "confirmed")
+        self.assertEqual(collab.objective_met_by, "target-1")
+        execution = collab.scheduler.ledger[collab.scheduler.find_attempt(attempt)]
+        self.assertTrue(all(evidence.fact.execution == execution.proposal.key
+                            for proof in execution.proof for evidence in proof.evidence))
+
+    def test_rejection_stops_the_attempt_and_cannot_complete(self):
+        collab, executor, attempt = running_verification()
+        self.assertEqual(collab.receive_second_view(second_view(attempt, Verdict.REJECTED), 7.5),
+                         "rejected")
+        self.assertEqual(collab.candidates["target-1"].status, "rejected")
+        result = executor.send(attempt, ReportKind.SUCCEEDED, 8.0, quiescent=True)
+        self.assertTrue(result.startswith("refused success"))
+        executor.send(attempt, ReportKind.CANCELLED, 8.5, quiescent=True)
+        self.assertEqual(collab.scheduler.tasks["verify-target-1"].task.status, TaskStatus.CANCELLED)
+        self.assertEqual(collab.candidates["target-1"].status, "rejected")
+        self.assertIsNone(collab.objective_met_by)
+
+    def test_inconclusive_view_records_nothing_and_allows_a_retry(self):
+        collab, executor, attempt = running_verification()
+        self.assertEqual(collab.receive_second_view(second_view(attempt, Verdict.INCONCLUSIVE), 7.5),
+                         "inconclusive")
+        self.assertFalse(any(e["kind"] == "target_verified" for e in events(collab, "evidence_recorded")))
+        self.assertTrue(executor.send(attempt, ReportKind.SUCCEEDED, 8.0, quiescent=True)
+                        .startswith("refused success"))
+        executor.send(attempt, ReportKind.CANCELLED, 8.5, quiescent=True)
+        self.assertEqual(collab.scheduler.tasks["verify-target-1"].task.status, TaskStatus.PENDING)
+        self.assertEqual(collab.candidates["target-1"].status, "pending")
+
+    def test_evidence_from_an_old_attempt_cannot_complete_the_new_one(self):
+        collab, executor, first = running_verification()
+        collab.receive_second_view(second_view(first, Verdict.INCONCLUSIVE), 7.5)
+        executor.send(first, ReportKind.CANCELLED, 8.0, quiescent=True)
+        second = collab.schedule(fleet(9.0), verify_routes(9.0), (), 9.0)[0]
+        executor.start(second, 9.0)
+        late = second_view(first, Verdict.CONFIRMED, obs_id="view-late", captured=9.5)
+        self.assertIn("not the current attempt", collab.receive_second_view(late, 9.6))
+        self.assertTrue(executor.send(second, ReportKind.SUCCEEDED, 10.0, quiescent=True)
+                        .startswith("refused success"))
+        self.assertEqual(collab.candidates["target-1"].status, "pending")
+
+    def test_mismatched_second_views_are_refused(self):
+        cases = {
+            "other UAV": dict(source="uav-3"),
+            "reporter": dict(source="uav-1"),
+            "wrong viewpoint": dict(viewpoint="alcove-door"),
+            "before running": dict(captured=6.05),
+            "unknown candidate": dict(candidate="target-9"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                collab, executor, attempt = running_verification()
+                result = collab.receive_second_view(second_view(attempt, Verdict.CONFIRMED, **change), 7.5)
+                self.assertTrue(result.startswith("refused"), result)
+                self.assertEqual(collab.candidates["target-1"].status, "pending")
+                self.assertTrue(executor.send(attempt, ReportKind.SUCCEEDED, 8.0, quiescent=True)
+                                .startswith("refused success"))
+
+    def test_view_before_the_attempt_is_applied_is_refused(self):
+        collab = make_collaboration()
+        collab.receive_sighting(sighting(), 5.0)
+        attempt = collab.schedule(fleet(6.0), verify_routes(6.0), (), 6.0)[0]
+        result = collab.receive_second_view(second_view(attempt, Verdict.CONFIRMED), 7.0)
+        self.assertIn("attempt is proposed", result)
+
+    def test_repeated_second_view_has_one_effect(self):
+        collab, executor, attempt = running_verification()
+        view = second_view(attempt, Verdict.CONFIRMED)
+        collab.receive_second_view(view, 7.5)
+        self.assertEqual(collab.receive_second_view(view, 7.6), "ignored: duplicate")
+        self.assertEqual(len(events(collab, "second_view_confirmed")), 1)
+
+    def test_last_inconclusive_attempt_leaves_candidate_unresolved(self):
+        collab, executor, first = running_verification()
+        collab.receive_second_view(second_view(first, Verdict.INCONCLUSIVE), 7.5)
+        executor.send(first, ReportKind.CANCELLED, 8.0, quiescent=True)
+        second = collab.schedule(fleet(9.0), verify_routes(9.0), (), 9.0)[0]
+        executor.start(second, 9.0)
+        collab.receive_second_view(second_view(second, Verdict.INCONCLUSIVE, obs_id="view-2",
+                                               captured=9.5), 9.6)
+        executor.send(second, ReportKind.CANCELLED, 10.0, quiescent=True)
+        self.assertEqual(collab.scheduler.tasks["verify-target-1"].task.status, TaskStatus.FAILED)
+        self.assertEqual(collab.candidates["target-1"].status, "unresolved")
+        self.assertEqual(len(events(collab, "verification_unresolved")), 1)
 
 
 if __name__ == "__main__":
