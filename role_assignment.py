@@ -6,11 +6,14 @@ should be offered next (Explorer or Finder), and why. See ROLE_ASSIGNMENT.md.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import isfinite
 
-from coordination_kernel import TERMINAL
-from mission_models import ExecutionState, HealthStatus, RoleKind, TaskKind
+from coordination_kernel import TERMINAL, MotionLimits, Refused, compose_limits
+from mission_models import (
+    AltitudeBand, BehaviourProfile, Capability, ConstraintKind, EvidenceOrigin, ExecutionState,
+    HealthStatus, RoleKind, RoleProfile, TaskKind,
+)
 from task_assignment import WAITING
 
 
@@ -24,6 +27,27 @@ SUPPORTED_ROLES = frozenset({RoleKind.EXPLORER, RoleKind.FINDER})
 EXPLORER_TASKS = frozenset({TaskKind.EXPLORE_FRONTIER})
 FINDER_TASKS = frozenset({TaskKind.SEARCH_ROOM, TaskKind.VERIFY_TARGET})
 MODES = ("fixed", "dynamic")
+
+# Lab fixture values (phase1_sim.BEHAVIOUR_LIMITS), not flight tuning. Only the
+# speed, altitude band and clearance reach the executor through MotionLimits;
+# dwell, pose age and position spread are stored but not applied here.
+_LAB_ALTITUDE = AltitudeBand(0.5, 1.5, "map")
+LAB_BEHAVIOURS = {
+    "explorer-survey": BehaviourProfile("explorer-survey", "frontier-survey", 0.6, _LAB_ALTITUDE,
+                                        0.4, 0.0, 1.0, 0.5),
+    "finder-inspection": BehaviourProfile("finder-inspection", "room-inspection", 0.3,
+                                          _LAB_ALTITUDE, 0.4, 1.0, 1.0, 0.5),
+}
+LAB_ROLE_PROFILES = {
+    RoleKind.EXPLORER: RoleProfile("explorer", RoleKind.EXPLORER, "survey reachable frontiers",
+                                   frozenset({Capability.WAYPOINT_FLIGHT}), EXPLORER_TASKS,
+                                   "explorer-survey"),
+    RoleKind.FINDER: RoleProfile("finder", RoleKind.FINDER,
+                                 "inspect surveyed rooms and verify supplied leads",
+                                 frozenset({Capability.WAYPOINT_FLIGHT, Capability.RGB_INSPECTION,
+                                            Capability.TARGET_DETECTION}),
+                                 FINDER_TASKS, "finder-inspection"),
+}
 
 
 @dataclass(frozen=True)
@@ -178,6 +202,70 @@ def choose_dynamic_roles(rules: RoleRules, inputs: RoleInputs) -> list:
     return choices
 
 
+def role_behaviour(role: RoleKind, profiles: dict, behaviours: dict, routines: dict) -> BehaviourProfile:
+    """The behaviour profile for a role, if that role and its routine are supported."""
+    if role not in SUPPORTED_ROLES or role not in profiles:
+        raise RoleError(f"role {role.value} has no supported routine in this branch")
+    profile = profiles[role]
+    behaviour = behaviours.get(profile.default_behaviour_profile_id)
+    if behaviour is None:
+        raise RoleError(f"role {role.value} names unknown behaviour {profile.default_behaviour_profile_id}")
+    registered = {routines[kind].id for kind in profile.allowed_task_types if kind in routines}
+    if behaviour.routine_id not in registered:
+        raise RoleError(f"behaviour {behaviour.id} uses routine {behaviour.routine_id}, "
+                        f"which is not registered for role {role.value}")
+    return behaviour
+
+
+def compose_role_limits(behaviour: BehaviourProfile, hard: MotionLimits, constraints,
+                        uav_id: str, now, clock_id: str) -> MotionLimits:
+    """Combine a behaviour with executor limits and active speed/altitude restrictions.
+
+    Uses the kernel's compose_limits: the lower speed, the overlap of the
+    altitude bands and the larger clearance. Regional speed or altitude
+    limits, another clock or an empty overlap are refused, not guessed.
+    Keep-out and reservation restrictions are checked by the scheduler.
+    """
+    requested = MotionLimits(behaviour.max_speed_mps, behaviour.altitude_band,
+                             behaviour.obstacle_clearance_m)
+    limits = _compose(requested, hard, "executor limits")
+    for constraint in sorted(constraints, key=lambda c: c.id):
+        if constraint.kind not in (ConstraintKind.MAX_SPEED, ConstraintKind.ALTITUDE_BAND):
+            continue
+        if constraint.applies_to_uav_ids and uav_id not in constraint.applies_to_uav_ids:
+            continue
+        if not _constraint_active(constraint, now, clock_id):
+            continue
+        if constraint.region_id is not None:
+            raise RoleError(f"restriction {constraint.id} is regional; "
+                            "regional speed/altitude limits are not supported")
+        if constraint.kind == ConstraintKind.MAX_SPEED:
+            limits = replace(limits, max_speed_mps=min(limits.max_speed_mps, constraint.max_speed_mps))
+        else:
+            band = MotionLimits(limits.max_speed_mps, constraint.altitude_band,
+                                limits.minimum_clearance_m)
+            limits = _compose(limits, band, f"restriction {constraint.id}")
+    return limits
+
+
+def _compose(request: MotionLimits, hard: MotionLimits, source: str) -> MotionLimits:
+    try:
+        return compose_limits(request, hard)
+    except Refused as refusal:
+        raise RoleError(f"behaviour conflicts with {source}: {refusal}") from refusal
+
+
+def _constraint_active(constraint, now: float, clock_id: str) -> bool:
+    """True if the restriction applies now. Another clock or non-live origin is refused."""
+    if constraint.provenance.origin != EvidenceOrigin.OPERATIONAL:
+        raise RoleError(f"restriction {constraint.id} is evaluation-only data")
+    if constraint.valid_from.clock_id != clock_id:
+        raise RoleError(f"restriction {constraint.id} time cannot be compared")
+    if constraint.valid_from.seconds > now:
+        return False
+    return constraint.valid_until is None or constraint.valid_until.seconds > now
+
+
 @dataclass(frozen=True)
 class RoleRequest:
     """A role sent to the executor with one proposed attempt. Not applied yet."""
@@ -209,11 +297,16 @@ class RoleAssigner:
     confirmed it) keeps its role until the attempt is terminal.
     """
 
-    def __init__(self, scheduler, rules: RoleRules) -> None:
+    def __init__(self, scheduler, rules: RoleRules, profiles: dict = None,
+                 behaviours: dict = None) -> None:
         if not isinstance(rules, RoleRules):
             raise RoleError("RoleAssigner needs RoleRules")
         self.scheduler = scheduler
         self.rules = rules
+        self.profiles = dict(LAB_ROLE_PROFILES if profiles is None else profiles)
+        self.behaviours = dict(LAB_BEHAVIOURS if behaviours is None else behaviours)
+        # The scheduler's own limits are treated as the executor's hard limits.
+        self.hard_limits = scheduler.limits
         self.applied: dict = {}   # UAV ID -> AppliedRole.
         self.requests: dict = {}  # Attempt ID -> RoleRequest still waiting for the executor.
 
@@ -239,17 +332,32 @@ class RoleAssigner:
         routes = list(routes)
         free = self.free_uavs(uavs, now)
         choices = choose_roles(self.rules, self.role_inputs(free, routes, now))
-        allowed, reasons = {}, {}
+        allowed, reasons, limits_for = {}, {}, {}
         for choice in choices:
             self.log(now, "role_choice", uav=choice.uav_id, mode=self.rules.mode,
                      role=choice.role.value if choice.role else None,
                      applied=_name(self.applied_role(choice.uav_id)), reason=choice.reason)
-            allowed[choice.uav_id] = _allowed_with(choice.role)
+            role = choice.role
+            if role is not None:
+                try:
+                    limits_for[(choice.uav_id, role)] = self.limits_for(role, choice.uav_id,
+                                                                        constraints, now)
+                except RoleError as refusal:
+                    self.log(now, "role_refused", uav=choice.uav_id, role=role.value,
+                             reason=str(refusal))
+                    role = None
+            allowed[choice.uav_id] = _allowed_with(role)
             reasons[choice.uav_id] = choice.reason
-        attempts = self.scheduler.schedule(uavs, routes, constraints, now, allowed)
+        attempts = self.scheduler.schedule(uavs, routes, constraints, now, allowed, limits_for)
         for attempt_id in attempts:
             self._record_request(attempt_id, reasons, now)
         return attempts
+
+    def limits_for(self, role: RoleKind, uav_id: str, constraints, now: float) -> MotionLimits:
+        """The motion limits a UAV would get in this role now, or RoleError."""
+        behaviour = role_behaviour(role, self.profiles, self.behaviours, self.scheduler.routines)
+        return compose_role_limits(behaviour, self.hard_limits, constraints, uav_id, now,
+                                   self.scheduler.clock_id)
 
     def free_uavs(self, uavs, now: float) -> tuple:
         """UAVs with no unresolved attempt. Busy ones are logged as held (task boundary rule)."""
@@ -310,9 +418,12 @@ class RoleAssigner:
         request = RoleRequest(key.uav, execution.proposal.role, previous, key.task, attempt_id,
                               reasons.get(key.uav, ""), now)
         self.requests[attempt_id] = request
+        limits = execution.proposal.limits
         self.log(now, "role_requested", uav=key.uav, task=key.task, attempt=attempt_id,
                  role=request.role.value, applied=_name(previous),
-                 change=previous != request.role, reason=request.reason)
+                 change=previous != request.role, reason=request.reason,
+                 max_speed_mps=limits.max_speed_mps,
+                 altitude_m=(limits.altitude.minimum_m, limits.altitude.maximum_m))
 
     # --- Executor feedback (ROLE-R4) ---
 

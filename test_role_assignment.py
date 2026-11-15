@@ -5,9 +5,14 @@ from dataclasses import replace
 import test_task_assignment as fx  # Shared mock helpers; imported as a module so its tests do not run twice.
 from coordination_kernel import Phase, Report, ReportKind
 from mission_models import (
-    Capability, CheckKind, Condition, Goal, Provenance, RoleKind, Task, TaskKind, TaskStatus,
+    AltitudeBand, Capability, CheckKind, Condition, ConstraintKind, Goal, OperatingConstraint,
+    Provenance, RoleKind, Task, TaskKind, TaskStatus,
 )
-from role_assignment import RoleAssigner, RoleError, RoleInputs, RoleRules, choose_roles
+from role_assignment import (
+    LAB_BEHAVIOURS, LAB_ROLE_PROFILES, RoleAssigner, RoleError, RoleInputs, RoleRules,
+    choose_roles, role_behaviour,
+)
+from task_assignment import LAB_ROUTINES
 
 EXPLORER, FINDER = RoleKind.EXPLORER, RoleKind.FINDER
 FLEET = ("uav-1", "uav-2", "uav-3")
@@ -224,6 +229,157 @@ class RequestedAppliedTests(unittest.TestCase):
         self.assertNotIn("uav-2", [e["uav"] for e in events(self.assigner, "role_choice")])
         self.assertIn("health is degraded", events(self.assigner, "role_held")[-1]["reason"])
         self.assertEqual(scheduler.tasks["frontier-b"].task.status, TaskStatus.BLOCKED)
+
+
+def attempts_by_role(assigner, attempt_ids):
+    scheduler = assigner.scheduler
+    found = {}
+    for attempt_id in attempt_ids:
+        role = scheduler.ledger[scheduler.find_attempt(attempt_id)].proposal.role
+        found.setdefault(role, []).append(attempt_id)
+    return found
+
+
+class ExplorerReserveTests(unittest.TestCase):
+    """ROLE-R5: keep exploring while a frontier is reachable; do not starve the last inspection."""
+
+    def setUp(self):
+        self.pair = ("uav-1", "uav-2")
+
+    def add_work(self, assigner, frontier=True, rooms=("d", "e")):
+        if frontier:
+            assigner.scheduler.add_task(frontier_task(), 10.0)
+        for room in rooms:
+            assigner.scheduler.add_task(fx.search_task(f"search-{room}", f"room-{room}"), 10.0)
+
+    def test_one_uav_keeps_exploring_while_a_frontier_is_reachable(self):
+        assigner = new_assigner(inspection_backlog=2, reserve_explorer=True)
+        self.add_work(assigner)
+        found = attempts_by_role(assigner, assign(assigner, 10.0, self.pair))
+        self.assertEqual((len(found[EXPLORER]), len(found[FINDER])), (1, 1))
+
+    def test_without_the_reserve_both_uavs_inspect(self):
+        assigner = new_assigner(inspection_backlog=2, reserve_explorer=False)
+        self.add_work(assigner)
+        found = attempts_by_role(assigner, assign(assigner, 10.0, self.pair))
+        self.assertEqual(len(found[FINDER]), 2)
+        self.assertNotIn(EXPLORER, found)
+
+    def test_blocked_frontier_does_not_hold_a_uav_back(self):
+        assigner = new_assigner(inspection_backlog=2, reserve_explorer=True)
+        self.add_work(assigner)
+        routes = [fx.route(t, u, computed=10.0, valid=(t != "frontier-a"))
+                  for t in sorted(assigner.scheduler.tasks) for u in self.pair]
+        new = assigner.assign([fx.uav(u, seen=10.0) for u in self.pair], routes, (), 10.0)
+        self.assertEqual(len(attempts_by_role(assigner, new)[FINDER]), 2)
+
+    def test_last_inspection_runs_when_no_frontier_is_left(self):
+        assigner = new_assigner(inspection_backlog=2)
+        self.add_work(assigner, frontier=False, rooms=("d",))
+        found = attempts_by_role(assigner, assign(assigner, 10.0, self.pair))
+        self.assertEqual(len(found[FINDER]), 1)
+        choice = [e for e in events(assigner, "role_choice") if e["role"] == "finder"][0]
+        self.assertIn("no reachable frontier left", choice["reason"])
+
+    def test_below_threshold_with_a_frontier_the_inspection_waits(self):
+        assigner = new_assigner(inspection_backlog=2)
+        self.add_work(assigner, rooms=("d",))
+        assign(assigner, 10.0, self.pair)
+        self.assertEqual(assigner.scheduler.tasks["search-d"].task.status, TaskStatus.BLOCKED)
+        deferred = [e for e in events(assigner, "task_deferred") if e["task"] == "search-d"][-1]
+        self.assertIn("task needs role finder", deferred["uavs"]["uav-2"])
+
+
+def restriction(cid, kind, uav_ids=(), region=None, speed=None, band=None, start=0.0, clock=None):
+    clock = clock or fx.CLOCK
+    return OperatingConstraint(cid, kind, Provenance("mock-risk", fx.Stamp(start, clock), 1),
+                               fx.Stamp(start, clock), applies_to_uav_ids=uav_ids,
+                               region_id=region, max_speed_mps=speed, altitude_band=band)
+
+
+class BehaviourLimitTests(unittest.TestCase):
+    """ROLE-R6: behaviour settings combined with restrictions; unsupported settings refused."""
+
+    def run_round(self, constraints, rules=None):
+        assigner = new_assigner(**(rules or {"inspection_backlog": 1, "reserve_explorer": False}))
+        assigner.scheduler.add_task(frontier_task(), 10.0)
+        assigner.scheduler.add_task(fx.search_task("search-d", "room-d", priority=1), 10.0)
+        uav_ids = ("uav-1", "uav-2")
+        routes = [fx.route(t, u, computed=10.0) for t in sorted(assigner.scheduler.tasks) for u in uav_ids]
+        new = assigner.assign([fx.uav(u, seen=10.0) for u in uav_ids], routes, constraints, 10.0)
+        limits = {}
+        for attempt_id in new:
+            proposal = assigner.scheduler.ledger[assigner.scheduler.find_attempt(attempt_id)].proposal
+            limits[proposal.role] = proposal.limits
+        return assigner, limits
+
+    def test_lab_behaviours_without_restrictions(self):
+        _, limits = self.run_round(())
+        self.assertEqual(limits[FINDER].max_speed_mps, 0.3)
+        self.assertEqual(limits[EXPLORER].max_speed_mps, 0.6)
+
+    def test_lower_speed_cap_wins(self):
+        _, limits = self.run_round((restriction("slow", ConstraintKind.MAX_SPEED, speed=0.5),))
+        self.assertEqual(limits[FINDER].max_speed_mps, 0.3)
+        self.assertEqual(limits[EXPLORER].max_speed_mps, 0.5)
+
+    def test_speed_cap_for_another_uav_is_ignored(self):
+        cap = restriction("slow", ConstraintKind.MAX_SPEED, uav_ids=("uav-9",), speed=0.1)
+        _, limits = self.run_round((cap,))
+        self.assertEqual(limits[EXPLORER].max_speed_mps, 0.6)
+
+    def test_altitude_band_is_the_overlap(self):
+        band = restriction("high", ConstraintKind.ALTITUDE_BAND, band=AltitudeBand(1.0, 2.0, "map"))
+        _, limits = self.run_round((band,))
+        self.assertEqual((limits[FINDER].altitude.minimum_m, limits[FINDER].altitude.maximum_m),
+                         (1.0, 1.5))
+
+    def test_conflicting_or_unsupported_restrictions_refuse_the_role(self):
+        cases = {
+            "empty overlap": restriction("x", ConstraintKind.ALTITUDE_BAND,
+                                         band=AltitudeBand(2.0, 3.0, "map")),
+            "another frame": restriction("x", ConstraintKind.ALTITUDE_BAND,
+                                         band=AltitudeBand(0.5, 1.5, "odom")),
+            "regional speed": restriction("x", ConstraintKind.MAX_SPEED, region="room-d", speed=0.2),
+            "other clock": restriction("x", ConstraintKind.MAX_SPEED, speed=0.2, clock="wall:1"),
+        }
+        for name, constraint in cases.items():
+            with self.subTest(name):
+                assigner, limits = self.run_round((constraint,))
+                self.assertEqual(limits, {})
+                refused = events(assigner, "role_refused")
+                self.assertEqual({e["uav"] for e in refused}, {"uav-1", "uav-2"})
+
+    def test_future_restriction_is_not_applied_yet(self):
+        later = restriction("later", ConstraintKind.MAX_SPEED, speed=0.1, start=50.0)
+        _, limits = self.run_round((later,))
+        self.assertEqual(limits[EXPLORER].max_speed_mps, 0.6)
+
+    def test_unsupported_roles_and_routines_are_refused(self):
+        for role in (RoleKind.IDENTIFIER, RoleKind.LOCALISER, RoleKind.INVESTIGATOR):
+            with self.subTest(role=role):
+                with self.assertRaises(RoleError):
+                    role_behaviour(role, LAB_ROLE_PROFILES, LAB_BEHAVIOURS, LAB_ROUTINES)
+        wrong = dict(LAB_BEHAVIOURS)
+        wrong["finder-inspection"] = replace(wrong["finder-inspection"], routine_id="hover-dance")
+        with self.assertRaises(RoleError):
+            role_behaviour(FINDER, LAB_ROLE_PROFILES, wrong, LAB_ROUTINES)
+
+    def test_switch_penalty_changes_ranking_not_timing(self):
+        costs = {"uav-1": 1.0, "uav-2": 2.0}
+        applied = {"uav-1": EXPLORER, "uav-2": FINDER}
+        same = inputs(free=("uav-1", "uav-2"), applied=applied, costs=costs, backlog=1)
+        no_penalty = roles(choose_roles(RoleRules(inspection_backlog=1, reserve_explorer=False), same))
+        penalty = roles(choose_roles(RoleRules(inspection_backlog=1, reserve_explorer=False,
+                                               switch_penalty_s=3.0), same))
+        self.assertEqual(no_penalty["uav-1"], FINDER)
+        self.assertEqual(penalty["uav-2"], FINDER)
+
+        assigner, _ = self.run_round((), {"inspection_backlog": 1, "reserve_explorer": False,
+                                          "switch_penalty_s": 3.0})
+        for execution in assigner.scheduler.ledger:
+            self.assertEqual(execution.proposal.issued_at, fx.at(10.0))
+            self.assertEqual(execution.proposal.valid_until, fx.at(30.0))
 
 
 if __name__ == "__main__":

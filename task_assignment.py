@@ -387,12 +387,15 @@ class TaskScheduler:
 
     # --- Choosing and proposing work (TASK-R3, TASK-R4) ---
 
-    def schedule(self, uavs, routes, constraints, now: float, allowed_roles: dict = None) -> list:
+    def schedule(self, uavs, routes, constraints, now: float, allowed_roles: dict = None,
+                 limits_for: dict = None) -> list:
         """Offer every waiting task to every UAV, rank the eligible pairs and propose the best.
 
         Returns the new attempt IDs. Each decision and each deferral is logged
         with its reason. `allowed_roles` (UAV ID -> set of RoleKind) is optional;
         role_assignment.py uses it so a UAV is only offered tasks for its role.
+        `limits_for` ((UAV ID, RoleKind) -> MotionLimits) is also optional; a pair
+        not listed uses the scheduler's own `limits`.
         """
         uav_by_id = _by_id(uavs, "UAV")
         route_by_pair = {}
@@ -432,8 +435,10 @@ class TaskScheduler:
                      priority=pick.priority, travel_cost_s=pick.travel_cost_s,
                      ordering="priority, travel cost, task ID, UAV ID",
                      other_eligible=others, not_eligible=rejected[pick.task_id])
+            role = ROLE_FOR_TASK[self.tasks[pick.task_id].task.kind]
             attempt = self.dispatch(self.tasks[pick.task_id], uav_by_id[pick.uav_id],
-                                    route_by_pair[(pick.task_id, pick.uav_id)], now)
+                                    route_by_pair[(pick.task_id, pick.uav_id)], now,
+                                    (limits_for or {}).get((pick.uav_id, role)))
             if attempt:
                 attempts.append(attempt)
         picked_tasks = {c.task_id for c in chosen}
@@ -486,8 +491,12 @@ class TaskScheduler:
         entry.reason = reason
         self.log(now, "task_deferred", task=entry.task.id, reason=reason, uavs=uav_reasons)
 
-    def dispatch(self, entry: TaskEntry, uav, route: RouteResult, now: float) -> str | None:
-        """Reserve a new attempt through the kernel and publish its start facts."""
+    def dispatch(self, entry: TaskEntry, uav, route: RouteResult, now: float,
+                 limits: MotionLimits = None) -> str | None:
+        """Reserve a new attempt through the kernel and publish its start facts.
+
+        `limits` replaces the scheduler's default motion limits for this attempt.
+        """
         task = entry.task
         routine = self.routines[task.kind]
         attempt_id = f"{task.id}/attempt-{entry.attempts + 1}"
@@ -501,7 +510,8 @@ class TaskScheduler:
         proposal = Proposal(key, ROLE_FOR_TASK[task.kind], task.kind, routine,
                             capability_rule, route_rule,
                             completion_rules(task, self.policy_duration_s), self.map_ref,
-                            self.limits, self.stamp(now), self.stamp(now + self.policy_duration_s))
+                            limits or self.limits, self.stamp(now),
+                            self.stamp(now + self.policy_duration_s))
         old_store = self.store
         try:
             ledger = reserve_execution(self.ledger, proposal)
