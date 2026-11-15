@@ -8,7 +8,7 @@ from coordination_kernel import (
 )
 from mission_models import (
     AltitudeBand, Capability, CheckKind, Condition, ConstraintKind, ExecutionState, Goal,
-    HealthStatus, OperatingConstraint, Point3, PoseEstimate, Provenance, Stamp, Task, TaskKind,
+    Guard, GuardResponse, HealthStatus, OperatingConstraint, Point3, PoseEstimate, Provenance, Stamp, Task, TaskKind,
     TaskStatus, UAV,
 )
 from task_assignment import (
@@ -214,6 +214,22 @@ class EligibilityTests(unittest.TestCase):
         reason = self.reasons([uav("uav-1")], [route("search-a", "uav-1")], task=task)
         self.assertEqual(reason, "cannot check precondition room-a-open (room_accessible) here")
 
+    def test_unchecked_task_requirements_defer_with_a_reason(self):
+        basic = search_task()
+        confirmed = Condition("confirm-target", CheckKind.TARGET_VERIFIED, basic.id)
+        cases = (
+            (replace(basic, completion_criteria=basic.completion_criteria + (confirmed,)),
+             "cannot check completion criterion confirm-target"),
+            (replace(basic, ongoing_guards=(Guard(
+                Condition("stay-fresh", CheckKind.POSE_FRESH, "uav-1", threshold=0.1),
+                GuardResponse.REQUEST_SAFE_TRANSITION),)), "cannot monitor ongoing guard stay-fresh"),
+            (replace(basic, failure_conditions=(confirmed,)), "cannot check failure condition confirm-target"),
+        )
+        for task, expected in cases:
+            with self.subTest(expected=expected):
+                reason = self.reasons([uav("uav-1")], [route(basic.id, "uav-1")], task=task)
+                self.assertIn(expected, reason)
+
     def test_task_without_a_supplied_routine_is_deferred(self):
         task = replace(search_task(), kind=TaskKind.IDENTIFY_ROOM)
         reason = self.reasons([uav("uav-1")], [route("search-a", "uav-1")], task=task)
@@ -327,6 +343,18 @@ class FeedbackTests(unittest.TestCase):
         accepted = [e for e in scheduler.events if e["event"] == "assignment_accepted"]
         self.assertEqual(len(accepted), 1)
         self.assertEqual(len(scheduler.ledger[0].reports), 1)
+
+    def test_declared_viewpoints_are_required_as_well_as_the_goal_view(self):
+        task = search_task()
+        extra_view = Condition("check-back", CheckKind.VIEWPOINTS_INSPECTED,
+                               task.id, required_ids=("back-view",))
+        task = replace(task, completion_criteria=task.completion_criteria + (extra_view,))
+        scheduler, attempt = self.start(task)
+        send(scheduler, attempt, ReportKind.ACCEPTED, 10.1)
+        send(scheduler, attempt, ReportKind.APPLIED, 10.2)
+        scheduler.record_evidence(attempt, FactKind.VIEWS_DONE, ViewsValue(frozenset({"room-a-view"})),
+                                  "mock-search", 12.0, 12.0)
+        self.assertIn("Completion proof", send(scheduler, attempt, ReportKind.SUCCEEDED, 12.5, True))
 
     def test_reaching_the_view_does_not_verify_a_target(self):
         scheduler, attempt = self.start(search_task(kind=TaskKind.VERIFY_TARGET))

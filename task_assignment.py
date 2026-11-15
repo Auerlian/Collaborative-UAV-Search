@@ -128,22 +128,43 @@ def pick_pairs(ranked) -> list:
     return chosen
 
 
-def completion_rules(task: Task, max_age_s: float) -> tuple:
-    """The evidence the kernel needs before it accepts a success report.
+COMPLETION_CHECKS = {
+    TaskKind.EXPLORE_FRONTIER: {CheckKind.FRONTIER_DONE: FactKind.FRONTIER_DONE},
+    TaskKind.SEARCH_ROOM: {CheckKind.VIEWPOINTS_INSPECTED: FactKind.VIEWS_DONE},
+    TaskKind.VERIFY_TARGET: {CheckKind.VIEWPOINTS_INSPECTED: FactKind.VIEWS_DONE,
+                             CheckKind.TARGET_VERIFIED: FactKind.TARGET_VERIFIED},
+    TaskKind.INVESTIGATE_UAV: {CheckKind.INCIDENT_OBSERVED: FactKind.INCIDENT_OBSERVED},
+}
 
-    Search needs every named viewpoint. Verification also needs a target
-    confirmation, so reaching the viewpoint alone is not enough.
-    """
-    views = Rule("views", FactKey(FactKind.VIEWS_DONE, task.id),
-                 ViewsInclude(frozenset(task.goal.viewpoint_ids)), max_age_s, True)
-    if task.kind == TaskKind.SEARCH_ROOM:
-        return (views,)
-    if task.kind == TaskKind.VERIFY_TARGET:
-        return (views, Rule("confirmation", FactKey(FactKind.TARGET_VERIFIED, task.id),
-                            IsTrue(), max_age_s, True))
-    kind = (FactKind.FRONTIER_DONE if task.kind == TaskKind.EXPLORE_FRONTIER
-            else FactKind.INCIDENT_OBSERVED)
-    return (Rule("observation", FactKey(kind, task.id), IsTrue(), max_age_s, True),)
+
+def completion_rules(task: Task, max_age_s: float) -> tuple[Rule, ...]:
+    """Combine task criteria with the kernel's minimum evidence for the routine."""
+    checks = COMPLETION_CHECKS[task.kind]
+    views = set(task.goal.viewpoint_ids)
+    for condition in task.completion_criteria:
+        if condition.kind not in checks:
+            raise AssignmentError(f"cannot check completion criterion {condition.id} "
+                                  f"({condition.kind.value}) for {task.kind.value}")
+        subject_ids = (task.id,)
+        if condition.kind == CheckKind.TARGET_VERIFIED and task.goal.target_id is not None:
+            subject_ids += (task.goal.target_id,)
+        if condition.subject_id not in subject_ids:
+            raise AssignmentError(f"completion criterion {condition.id} refers to "
+                                  f"{condition.subject_id}, outside this task")
+        if condition.kind == CheckKind.VIEWPOINTS_INSPECTED:
+            views.update(condition.required_ids)
+
+    rules = []
+    for fact_kind in checks.values():
+        if fact_kind == FactKind.VIEWS_DONE and not views:
+            raise AssignmentError("task names no viewpoints, so its completion evidence is undefined")
+        predicate = ViewsInclude(frozenset(views)) if fact_kind == FactKind.VIEWS_DONE else IsTrue()
+        rule_id = {
+            FactKind.VIEWS_DONE: "views",
+            FactKind.TARGET_VERIFIED: "confirmation",
+        }.get(fact_kind, "observation")
+        rules.append(Rule(rule_id, FactKey(fact_kind, task.id), predicate, max_age_s, True))
+    return tuple(rules)
 
 
 class TaskScheduler:
@@ -246,8 +267,14 @@ class TaskScheduler:
             return f"no supplied routine for {task.kind.value}"
         if task.kind not in self.routines[task.kind].task_kinds:
             return f"routine {self.routines[task.kind].id} does not run {task.kind.value}"
-        if task.kind in (TaskKind.SEARCH_ROOM, TaskKind.VERIFY_TARGET) and not task.goal.viewpoint_ids:
-            return "task names no viewpoints, so its completion evidence is undefined"
+        if task.ongoing_guards:
+            return f"cannot monitor ongoing guard {task.ongoing_guards[0].condition.id} here"
+        if task.failure_conditions:
+            return f"cannot check failure condition {task.failure_conditions[0].id} here"
+        try:
+            completion_rules(task, self.policy_duration_s)
+        except (AssignmentError, Refused) as error:
+            return str(error)
         for condition in task.preconditions:
             if condition.kind not in CHECKED_PRECONDITIONS:
                 return f"cannot check precondition {condition.id} ({condition.kind.value}) here"
