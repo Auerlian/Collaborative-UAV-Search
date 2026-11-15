@@ -156,7 +156,7 @@ class Inbox:
         if self.optional_count() >= self.optional_capacity:
             if not self.coverage:
                 return "dropped: optional queue is full of findings", message
-            dropped = self._drop_oldest_coverage()
+            dropped = self._pop_oldest_coverage()
         self.findings.append(message)
         return "queued", dropped
 
@@ -174,11 +174,11 @@ class Inbox:
         if self.optional_count() >= self.optional_capacity:
             if not self.coverage:
                 return "dropped: optional queue is full of findings", message
-            dropped = self._drop_oldest_coverage()
+            dropped = self._pop_oldest_coverage()
         self.coverage[key] = message
         return "queued", dropped
 
-    def _drop_oldest_coverage(self) -> Message:
+    def _pop_oldest_coverage(self) -> Message:
         key = next(iter(self.coverage))
         return self.coverage.pop(key)
 
@@ -190,7 +190,7 @@ class Inbox:
             if self.findings:
                 messages.append(self.findings.popleft())
             else:
-                messages.append(self._drop_oldest_coverage())
+                messages.append(self._pop_oldest_coverage())
             budget -= 1
         return messages
 
