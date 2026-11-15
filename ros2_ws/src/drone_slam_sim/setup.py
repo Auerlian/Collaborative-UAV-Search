@@ -23,6 +23,7 @@ setup(
     license='MIT',
     entry_points={
         'console_scripts': [
+            'assignment_demo = drone_slam_sim.assignment_demo:main',
             'mission = drone_slam_sim.mission_node:main',
             'ground_truth = drone_slam_sim.ground_truth_node:main',
             'generate_world = drone_slam_sim.world_builder:main',
