@@ -2,11 +2,14 @@
 import unittest
 from dataclasses import replace
 
-from collaboration import Collaboration, CollaborationError, SecondView, Sighting, Verdict
-from coordination_kernel import FactKind, MapRef, MotionLimits, Phase, Report, ReportKind
+from collaboration import (
+    BufferedResult, Collaboration, CollaborationError, CoverageSummary, Inbox, Message, MessageKind,
+    SecondView, Sighting, Verdict,
+)
+from coordination_kernel import BooleanValue, FactKind, MapRef, MotionLimits, Phase, Report, ReportKind
 from mission_models import (
-    AltitudeBand, Capability, EvidenceOrigin, ExecutionState, HealthStatus, Observation, Point3,
-    PoseEstimate, Provenance, Stamp, TaskStatus, UAV,
+    AltitudeBand, Capability, CheckKind, Condition, CoverageEstimate, EvidenceOrigin, ExecutionState, Goal, HealthStatus, Observation, Point3,
+    PoseEstimate, Provenance, Stamp, Task, TaskKind, TaskStatus, UAV,
 )
 from role_assignment import RoleAssigner, RoleRules
 from task_assignment import LAB_ROUTINES, RouteResult, TaskScheduler
@@ -55,10 +58,25 @@ def sighting(obs_id="obs-1", source="uav-1", captured=4.0, candidate="target-1",
                     "alcove-far-side")
 
 
-def make_collaboration(assigner_rules=None):
+def make_collaboration(assigner_rules=None, capacity=8):
     scheduler = TaskScheduler(RUN, MAP, LAB_ROUTINES, LIMITS, PLANNER, EVIDENCE)
     assigner = RoleAssigner(scheduler, assigner_rules) if assigner_rules else None
-    return Collaboration(scheduler, FLEET, assigner)
+    return Collaboration(scheduler, FLEET, assigner, inbox=Inbox(capacity))
+
+
+def coverage_message(source, sequence, room, fraction=0.5):
+    summary = CoverageSummary(room, CoverageEstimate(fraction, "mock-count",
+                                                     Provenance("mock-search", at(1.0), 1)))
+    return Message(MessageKind.COVERAGE, source, sequence, summary)
+
+
+def frontier_task(room="workshop", created=0.0):
+    task_id = f"frontier-{room}"
+    return Task(id=task_id, kind=TaskKind.EXPLORE_FRONTIER, goal=Goal(region_id=room), priority=3,
+                required_capabilities=frozenset({Capability.WAYPOINT_FLIGHT}), preconditions=(),
+                ongoing_guards=(),
+                completion_criteria=(Condition(f"{task_id}-done", CheckKind.FRONTIER_DONE, task_id),),
+                created=Provenance("mock-search-planner", at(created), 1), max_attempts=2)
 
 
 def verify_routes(computed, costs=None):
@@ -291,6 +309,168 @@ class TeammateEvidenceTests(unittest.TestCase):
         self.assertEqual(collab.scheduler.tasks["verify-target-1"].task.status, TaskStatus.FAILED)
         self.assertEqual(collab.candidates["target-1"].status, "unresolved")
         self.assertEqual(len(events(collab, "verification_unresolved")), 1)
+
+
+class MessageQueueTests(unittest.TestCase):
+    """COLLAB-R4: sightings first, summaries coalesced, bounded queue, control never waits."""
+
+    def test_coverage_flood_stays_bounded_and_keeps_the_newest(self):
+        collab = make_collaboration(capacity=4)
+        for sequence in range(1, 201):
+            collab.send(coverage_message("uav-1", sequence, f"room-{sequence % 3}", sequence / 200), 1.0)
+        self.assertLessEqual(collab.inbox.optional_count(), 4)
+        self.assertEqual(len(collab.inbox.coverage), 3)
+        self.assertEqual(collab.inbox.coalesced, 197)
+        collab.deliver(2.0, budget=10)
+        self.assertEqual(collab.coverage[("uav-1", "room-2")].coverage.fraction, 200 / 200)
+
+    def test_too_many_rooms_drops_the_oldest_summary_and_logs_it(self):
+        collab = make_collaboration(capacity=2)
+        for sequence, room in enumerate(("hall", "office", "store"), start=1):
+            collab.send(coverage_message("uav-2", sequence, room), 1.0)
+        self.assertEqual(collab.inbox.optional_count(), 2)
+        dropped = events(collab, "message_dropped")
+        self.assertEqual(len(dropped), 1)
+        self.assertEqual((dropped[0]["kind"], dropped[0]["sequence"]), ("coverage", 1))
+
+    def test_older_coverage_summary_is_ignored(self):
+        collab = make_collaboration()
+        collab.send(coverage_message("uav-1", 5, "hall", 0.8), 1.0)
+        collab.deliver(1.5)
+        self.assertEqual(collab.send(coverage_message("uav-1", 4, "hall", 0.2), 2.0),
+                         "ignored: older coverage summary")
+        self.assertEqual(collab.coverage[("uav-1", "hall")].coverage.fraction, 0.8)
+
+    def test_sighting_is_delivered_before_earlier_summaries(self):
+        collab = make_collaboration(capacity=3)
+        for sequence, room in enumerate(("hall", "office", "store"), start=1):
+            collab.send(coverage_message("uav-2", sequence, room), 4.0)
+        self.assertEqual(collab.send(Message(MessageKind.FINDING, "uav-1", 1, sighting()), 4.5), "queued")
+        self.assertEqual(collab.inbox.optional_count(), 3)
+        self.assertEqual(collab.deliver(5.0, budget=1), ["reported"])
+        self.assertEqual(events(collab, "coverage_summary_delivered"), [])
+
+    def test_finding_is_dropped_and_logged_only_when_all_places_hold_findings(self):
+        collab = make_collaboration(capacity=1)
+        collab.send(Message(MessageKind.FINDING, "uav-1", 1, sighting()), 4.5)
+        result = collab.send(Message(MessageKind.FINDING, "uav-2", 1,
+                                     sighting("obs-9", "uav-2", candidate="target-2")), 4.6)
+        self.assertTrue(result.startswith("dropped"))
+        self.assertEqual(events(collab, "message_dropped")[0]["kind"], "finding")
+
+    def test_control_messages_are_handled_even_when_data_is_flooded(self):
+        collab, executor, attempt = running_verification()
+        for sequence in range(1, 50):
+            collab.send(coverage_message("uav-3", sequence, f"room-{sequence}"), 7.0)
+        collab.receive_second_view(second_view(attempt, Verdict.CONFIRMED), 7.5)
+        key = collab.scheduler.ledger[collab.scheduler.find_attempt(attempt)].proposal.key
+        report = Report(key, 3, ReportKind.SUCCEEDED, at(8.0), True)
+        collab.send(Message(MessageKind.CONTROL, "uav-2", 1, report), 8.0)
+        self.assertEqual(collab.deliver(8.0, budget=0), ["succeeded"])
+        self.assertEqual(collab.candidates["target-1"].status, "confirmed")
+        self.assertLessEqual(collab.inbox.optional_count(), 8)
+
+    def test_message_from_another_sender_is_refused(self):
+        collab = make_collaboration()
+        collab.send(Message(MessageKind.FINDING, "uav-2", 1, sighting()), 4.5)
+        self.assertEqual(collab.deliver(5.0), ["refused: sighting source differs from sender"])
+        self.assertEqual(collab.candidates, {})
+
+
+def offline_survey(valid_for=20.0):
+    """uav-1 is running frontier-workshop (applied at 1.1 s) when contact is lost at 3.0 s."""
+    collab = make_collaboration()
+    collab.scheduler.policy_duration_s = valid_for
+    executor = MockExecutor(collab)
+    collab.scheduler.add_task(frontier_task(), 0.0)
+    routes = [route("frontier-workshop", "uav-1", 1.0, 1.0)]
+    attempt = collab.schedule(fleet(1.0), routes, (), 1.0)[0]
+    executor.start(attempt, 1.0)
+    collab.lose_contact("uav-1", 3.0)
+    return collab, executor, attempt
+
+
+def buffered_frontier(attempt, captured):
+    return BufferedResult(attempt, "mock-mapping", at(captured), FactKind.FRONTIER_DONE, BooleanValue(True))
+
+
+class ContactGapTests(unittest.TestCase):
+    """COLLAB-R5: ownership is kept during a gap and reconciled before buffered results are used."""
+
+    def test_work_is_not_reassigned_during_the_gap(self):
+        collab, executor, attempt = offline_survey()
+        routes = [route("frontier-workshop", uav_id, 1.0, 4.0) for uav_id in FLEET]
+        lost = {"uav-1": {"health": HealthStatus.COMMUNICATION_LOST}}
+        self.assertEqual(collab.schedule(fleet(4.0, **lost), routes, (), 4.0), [])
+        execution = collab.scheduler.ledger[collab.scheduler.find_attempt(attempt)]
+        self.assertEqual(execution.phase, Phase.RECONCILE)
+        self.assertEqual(collab.scheduler.tasks["frontier-workshop"].task.status, TaskStatus.RUNNING)
+        self.assertIn("note", events(collab, "contact_lost")[0])
+        self.assertIn("buffer results", events(collab, "attempt_unreconciled")[0]["mock_executor"])
+        self.assertTrue(collab.scheduler.record_evidence(attempt, FactKind.FRONTIER_DONE, BooleanValue(True),
+                                                         "mock-mapping", 3.5, 4.0).startswith("refused"))
+
+    def test_buffered_result_keeps_its_time_and_is_used_after_reconcile(self):
+        collab, executor, attempt = offline_survey()
+        results = collab.reconnect("uav-1", 6.0, attempt, [buffered_frontier(attempt, 4.0)])
+        self.assertEqual(results, ["recorded"])
+        recorded = events(collab, "evidence_recorded")[0]
+        self.assertEqual((recorded["captured_at"], recorded["time_s"]), (4.0, 6.0))
+        names = [e["event"] for e in collab.scheduler.events]
+        self.assertLess(names.index("attempt_reconciled"), names.index("buffered_result_used"))
+        self.assertEqual(executor.send(attempt, ReportKind.SUCCEEDED, 6.0, quiescent=True), "succeeded")
+
+    def test_buffered_sighting_reaches_the_team_with_its_original_time(self):
+        collab, executor, attempt = offline_survey()
+        seen = BufferedResult(attempt, PERCEPTION, sighting=sighting(captured=4.0))
+        self.assertEqual(collab.reconnect("uav-1", 6.0, attempt, [seen]), ["reported"])
+        reported = events(collab, "sighting_reported")[0]
+        self.assertEqual((reported["captured_at"], reported["received_at"]), (4.0, 6.0))
+
+    def test_expired_policy_cancels_and_ignores_buffered_results(self):
+        collab, executor, attempt = offline_survey(valid_for=5.0)
+        results = collab.reconnect("uav-1", 8.0, attempt, [buffered_frontier(attempt, 4.0)])
+        self.assertTrue(results[0].startswith("refused"))
+        execution = collab.scheduler.ledger[collab.scheduler.find_attempt(attempt)]
+        self.assertEqual(execution.phase, Phase.CANCEL_REQUESTED)
+        executor.send(attempt, ReportKind.CANCELLED, 8.5, quiescent=True)
+        self.assertEqual(collab.scheduler.tasks["frontier-workshop"].task.status, TaskStatus.PENDING)
+
+    def test_uav_that_stopped_its_attempt_is_cancelled_cleanly(self):
+        collab, executor, attempt = offline_survey()
+        results = collab.reconnect("uav-1", 6.0, None, [buffered_frontier(attempt, 4.0)])
+        self.assertIn("could not be reconciled", results[0])
+        reconciled = events(collab, "attempt_reconciled")[0]
+        self.assertIn("reports no attempt", reconciled["problem"])
+
+    def test_stale_buffered_data_does_not_touch_newer_assignment_state(self):
+        collab, executor, attempt = offline_survey()
+        collab.reconnect("uav-1", 6.0, attempt)
+        collab.scheduler.record_evidence(attempt, FactKind.FRONTIER_DONE, BooleanValue(True),
+                                         "mock-mapping", 6.5, 6.5)
+        collab.lose_contact("uav-1", 7.0)
+        older = buffered_frontier(attempt, 5.0)
+        old_attempt = buffered_frontier("frontier-hall/attempt-1", 6.0)
+        results = collab.reconnect("uav-1", 8.0, attempt, [older, old_attempt])
+        self.assertIn("older than frontier_done evidence", results[0])
+        self.assertIn("was not running on uav-1", results[1])
+        held = [s.update.fact for s in collab.scheduler.store.current
+                if s.update.fact.key.kind == FactKind.FRONTIER_DONE]
+        self.assertEqual(held[0].captured_at, at(6.5))
+
+    def test_task_without_offline_authority_buffers_nothing(self):
+        collab, executor, attempt = running_verification()
+        collab.lose_contact("uav-2", 7.0)
+        self.assertIn("buffer nothing", events(collab, "attempt_unreconciled")[0]["mock_executor"])
+        late = BufferedResult(attempt, PERCEPTION, at(7.5), FactKind.TARGET_VERIFIED, BooleanValue(True))
+        results = collab.reconnect("uav-2", 8.0, attempt, [late])
+        self.assertIn("may not keep working on verify_target offline", results[0])
+
+    def test_repeated_contact_loss_and_unknown_reconnect_are_harmless(self):
+        collab, executor, attempt = offline_survey()
+        self.assertEqual(collab.lose_contact("uav-1", 3.5), "ignored: already out of contact")
+        self.assertEqual(collab.reconnect("uav-2", 4.0, None), [])
+        self.assertEqual(events(collab, "reconnect_refused")[0]["uav"], "uav-2")
 
 
 if __name__ == "__main__":

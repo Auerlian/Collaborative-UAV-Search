@@ -8,13 +8,16 @@ reporter off it and checks the evidence that comes back. See COLLABORATION.md.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from coordination_kernel import BooleanValue, FactKind, Phase, ViewsValue
+from coordination_kernel import (
+    TERMINAL, BooleanValue, FactKey, FactKind, Phase, Report, ViewsValue, lose_contact,
+)
 from mission_models import (
-    Capability, CheckKind, Condition, EvidenceOrigin, Goal, Observation, Provenance, Stamp, Task,
-    TaskKind, TaskStatus,
+    Capability, CheckKind, Condition, CoverageEstimate, EvidenceOrigin, Goal, Observation,
+    Provenance, Stamp, Task, TaskKind, TaskStatus,
 )
 
 
@@ -85,6 +88,154 @@ class SecondView:
 
 
 @dataclass(frozen=True)
+class CoverageSummary:
+    """Optional coverage news for one room. A newer one replaces an older one."""
+    room_id: str
+    coverage: CoverageEstimate
+
+
+class MessageKind(str, Enum):
+    CONTROL = "control"    # Executor reports and acknowledgements. Never queued behind data.
+    FINDING = "finding"    # Sightings and second-view results.
+    COVERAGE = "coverage"  # Replaceable coverage summaries.
+
+
+PAYLOAD_TYPES = {MessageKind.FINDING: (Sighting, SecondView),
+                 MessageKind.COVERAGE: (CoverageSummary,)}
+
+
+@dataclass(frozen=True)
+class Message:
+    """One message from a UAV to mission control. `sequence` counts up per UAV and kind."""
+    kind: MessageKind
+    source_uav: str
+    sequence: int
+    payload: object
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, MessageKind):
+            raise CollaborationError("Message.kind must be a MessageKind")
+        if isinstance(self.sequence, bool) or not isinstance(self.sequence, int) or self.sequence < 1:
+            raise CollaborationError("Message.sequence must be a whole number of at least 1")
+        allowed = PAYLOAD_TYPES.get(self.kind)
+        if allowed is not None and not isinstance(self.payload, allowed):
+            raise CollaborationError(f"A {self.kind.value} message cannot carry {type(self.payload).__name__}")
+
+
+class Inbox:
+    """Incoming messages, split by priority.
+
+    Control messages have their own queue and are all handled every round.
+    Findings and coverage summaries share `optional_capacity` places.
+    A coverage summary for the same UAV and room replaces the queued one.
+    When the optional places are full, the oldest coverage summary is dropped
+    first; a finding is dropped only when every place holds a finding.
+    """
+
+    def __init__(self, optional_capacity: int = 8) -> None:
+        if isinstance(optional_capacity, bool) or not isinstance(optional_capacity, int) or optional_capacity < 1:
+            raise CollaborationError("optional_capacity must be a whole number of at least 1")
+        self.optional_capacity = optional_capacity
+        self.control = deque()
+        self.findings = deque()
+        self.coverage: dict = {}  # (UAV ID, room ID) -> Message, oldest first.
+        self.newest_coverage: dict = {}  # (UAV ID, room ID) -> highest sequence seen.
+        self.coalesced = 0
+
+    def optional_count(self) -> int:
+        return len(self.findings) + len(self.coverage)
+
+    def put(self, message: Message) -> tuple:
+        """Queue one message. Returns (outcome, dropped message or None)."""
+        if message.kind == MessageKind.CONTROL:
+            self.control.append(message)
+            return "queued", None
+        if message.kind == MessageKind.COVERAGE:
+            return self._put_coverage(message)
+        dropped = None
+        if self.optional_count() >= self.optional_capacity:
+            if not self.coverage:
+                return "dropped: optional queue is full of findings", message
+            dropped = self._drop_oldest_coverage()
+        self.findings.append(message)
+        return "queued", dropped
+
+    def _put_coverage(self, message: Message) -> tuple:
+        key = (message.source_uav, message.payload.room_id)
+        if message.sequence <= self.newest_coverage.get(key, 0):
+            return "ignored: older coverage summary", None
+        self.newest_coverage[key] = message.sequence
+        if key in self.coverage:
+            del self.coverage[key]
+            self.coverage[key] = message
+            self.coalesced += 1
+            return "coalesced", None
+        dropped = None
+        if self.optional_count() >= self.optional_capacity:
+            if not self.coverage:
+                return "dropped: optional queue is full of findings", message
+            dropped = self._drop_oldest_coverage()
+        self.coverage[key] = message
+        return "queued", dropped
+
+    def _drop_oldest_coverage(self) -> Message:
+        key = next(iter(self.coverage))
+        return self.coverage.pop(key)
+
+    def take(self, budget: int) -> list:
+        """Every control message, then up to `budget` optional ones (findings first)."""
+        messages = list(self.control)
+        self.control.clear()
+        while budget > 0 and (self.findings or self.coverage):
+            if self.findings:
+                messages.append(self.findings.popleft())
+            else:
+                messages.append(self._drop_oldest_coverage())
+            budget -= 1
+        return messages
+
+
+@dataclass(frozen=True)
+class BufferedResult:
+    """A result a UAV kept while out of contact, sent on reconnect with its original time.
+
+    Exactly one of `evidence_kind` (with `evidence_value` and `captured_at`)
+    or `sighting` is given. `attempt_id` is the attempt the UAV was running.
+    """
+    attempt_id: str
+    producer: str
+    captured_at: Stamp | None = None
+    evidence_kind: FactKind | None = None
+    evidence_value: object = None
+    sighting: Sighting | None = None
+
+    def __post_init__(self) -> None:
+        has_evidence = self.evidence_kind is not None
+        if has_evidence == (self.sighting is not None):
+            raise CollaborationError("A buffered result carries evidence or a sighting, not both")
+        if has_evidence and not isinstance(self.captured_at, Stamp):
+            raise CollaborationError("Buffered evidence needs its original capture Stamp")
+
+    @property
+    def taken_at(self) -> Stamp:
+        if self.sighting is not None:
+            return self.sighting.observation.provenance.observed_at
+        return self.captured_at
+
+
+@dataclass
+class ContactGap:
+    """What mission control knew about one UAV when contact was lost."""
+    lost_at_s: float
+    prior_phases: dict  # Attempt ID -> kernel Phase before lose_contact.
+
+
+# The lab's mock executor keeps going offline only with an applied frontier
+# survey, and only until the attempt's policy expires. Everything else stops.
+LAB_OFFLINE_TASKS = frozenset({TaskKind.EXPLORE_FRONTIER})
+
+
+@dataclass(frozen=True)
 class Finding:
     """A sighting as mission control stored it, with the local receipt time."""
     sighting: Sighting
@@ -117,7 +268,8 @@ class Collaboration:
     """
 
     def __init__(self, scheduler, fleet, assigner=None, verify_priority: int = 0,
-                 verify_attempts: int = 2) -> None:
+                 verify_attempts: int = 2, inbox: Inbox = None,
+                 offline_tasks: frozenset = LAB_OFFLINE_TASKS) -> None:
         if not fleet or len(set(fleet)) != len(fleet):
             raise CollaborationError("The fleet needs at least one UAV and no repeated IDs")
         self.scheduler = scheduler
@@ -129,6 +281,10 @@ class Collaboration:
         self.observations: dict = {}  # Observation ID -> Finding, to spot repeat deliveries.
         self.second_views: dict = {}  # Observation ID -> SecondView already used.
         self.objective_met_by: str | None = None  # First confirmed candidate.
+        self.inbox = inbox or Inbox()
+        self.offline_tasks = frozenset(offline_tasks)
+        self.gaps: dict = {}  # UAV ID -> ContactGap while out of contact.
+        self.coverage: dict = {}  # (UAV ID, room ID) -> latest delivered CoverageSummary.
 
     @property
     def run(self) -> str:
@@ -351,6 +507,193 @@ class Collaboration:
             candidate.reason = f"verification task {status.value}: {entry.reason}"
             self.log(now, "verification_unresolved", candidate=candidate.candidate_id,
                      task=candidate.task_id, reason=candidate.reason)
+
+    # --- Message handling (COLLAB-R4) ---
+
+    def send(self, message: Message, now: float) -> str:
+        """A message arrives from a UAV. Drops are logged; queueing is not, to keep floods quiet."""
+        if message.source_uav not in self.fleet:
+            self.log(now, "message_refused", source=message.source_uav, kind=message.kind.value,
+                     reason="source is not in this run's fleet")
+            return "refused: unknown source"
+        outcome, dropped = self.inbox.put(message)
+        if dropped is not None:
+            self.log(now, "message_dropped", source=dropped.source_uav, kind=dropped.kind.value,
+                     sequence=dropped.sequence, reason="optional queue full",
+                     optional_capacity=self.inbox.optional_capacity)
+        return outcome
+
+    def deliver(self, now: float, budget: int = 1) -> list:
+        """Handle every control message, then up to `budget` optional ones. Returns the results."""
+        results = []
+        for message in self.inbox.take(budget):
+            results.append(self._handle(message, now))
+        return results
+
+    def _handle(self, message: Message, now: float) -> str:
+        payload = message.payload
+        if message.kind == MessageKind.CONTROL:
+            return self._handle_control(message, now)
+        if isinstance(payload, Sighting):
+            if payload.source_uav != message.source_uav:
+                return self._refuse_message(message, now, "sighting source differs from sender")
+            return self.receive_sighting(payload, now)
+        if isinstance(payload, SecondView):
+            if payload.observation.source_uav_id != message.source_uav:
+                return self._refuse_message(message, now, "second view source differs from sender")
+            return self.receive_second_view(payload, now)
+        key = (message.source_uav, payload.room_id)
+        self.coverage[key] = payload
+        self.log(now, "coverage_summary_delivered", source=message.source_uav, room=payload.room_id,
+                 sequence=message.sequence, fraction=payload.coverage.fraction)
+        return "delivered"
+
+    def _handle_control(self, message: Message, now: float) -> str:
+        if isinstance(message.payload, Report):
+            if message.payload.key.uav != message.source_uav:
+                return self._refuse_message(message, now, "report is for another UAV")
+            return self.receive_report(message.payload, now)
+        return self._refuse_message(message, now, "unsupported control message")
+
+    def _refuse_message(self, message: Message, now: float, reason: str) -> str:
+        self.log(now, "message_refused", source=message.source_uav, kind=message.kind.value,
+                 sequence=message.sequence, reason=reason)
+        return "refused: " + reason
+
+    # --- Contact gaps (COLLAB-R5) ---
+
+    def lose_contact(self, uav_id: str, now: float) -> str:
+        """Mark every unresolved attempt of this UAV for reconciliation.
+
+        This is a communications state, not a crash. The task and UAV stay
+        owned, so nothing is reassigned while the gap lasts.
+        """
+        if uav_id not in self.fleet:
+            raise CollaborationError(f"{uav_id} is not in this run's fleet")
+        if uav_id in self.gaps:
+            return "ignored: already out of contact"
+        prior = {}
+        for index, execution in enumerate(self.scheduler.ledger):
+            key = execution.proposal.key
+            if key.uav != uav_id or execution.phase in TERMINAL or execution.phase == Phase.RECONCILE:
+                continue
+            prior[key.assignment] = execution.phase
+            self._set_attempt(index, lose_contact(execution))
+            self.log(now, "attempt_unreconciled", uav=uav_id, attempt=key.assignment,
+                     phase_before=execution.phase.value,
+                     mock_executor=self._offline_behaviour(execution))
+        self.gaps[uav_id] = ContactGap(now, prior)
+        self.log(now, "contact_lost", uav=uav_id, attempts=sorted(prior),
+                 note="communications gap; the UAV is not declared failed")
+        return "contact lost"
+
+    def _offline_behaviour(self, execution) -> str:
+        """The documented mock executor rule for an attempt that loses contact."""
+        kind = execution.proposal.task_kind
+        until = execution.proposal.valid_until.seconds
+        if execution.phase == Phase.APPLIED and kind in self.offline_tasks:
+            return f"finish {execution.proposal.routine.id} and buffer results until {until:.1f} s, then stop"
+        return "stop and hold; buffer nothing"
+
+    def reconnect(self, uav_id: str, now: float, running_attempt: str | None,
+                  buffered=()) -> list:
+        """Reconcile the UAV's attempts first, then use any buffered results that are still valid.
+
+        `running_attempt` is the attempt the UAV says it is still running
+        (None if it stopped). An attempt the UAV no longer runs, or whose
+        policy expired during the gap, is asked to stop and its buffered
+        results are not used. Returns one result string per buffered item.
+        """
+        gap = self.gaps.pop(uav_id, None)
+        if gap is None:
+            self.log(now, "reconnect_refused", uav=uav_id, reason="UAV was not out of contact")
+            return []
+        self.log(now, "contact_restored", uav=uav_id, gap_s=now - gap.lost_at_s,
+                 running_attempt=running_attempt)
+        usable = set()
+        for attempt_id, prior in sorted(gap.prior_phases.items()):
+            if self._reconcile_attempt(uav_id, attempt_id, prior, running_attempt, now):
+                usable.add(attempt_id)
+        results = []
+        for item in sorted(buffered, key=lambda b: b.taken_at.seconds):
+            results.append(self._use_buffered(uav_id, item, gap, usable, now))
+        return results
+
+    def _reconcile_attempt(self, uav_id: str, attempt_id: str, prior: Phase,
+                           running_attempt: str | None, now: float) -> bool:
+        """Put the attempt back to its phase before the gap. Returns True if it may continue."""
+        index = self.scheduler.find_attempt(attempt_id)
+        execution = self.scheduler.ledger[index]
+        if execution.phase != Phase.RECONCILE:
+            return False
+        self._set_attempt(index, replace(execution, phase=prior))
+        problem = None
+        if running_attempt != attempt_id:
+            problem = f"{uav_id} reports {running_attempt or 'no attempt'}, not {attempt_id}"
+        elif now >= execution.proposal.valid_until.seconds:
+            problem = "policy expired during the contact gap"
+        elif prior != Phase.APPLIED:
+            problem = f"attempt was {prior.value} when contact was lost; restart it cleanly"
+        if problem is None:
+            self.log(now, "attempt_reconciled", uav=uav_id, attempt=attempt_id, phase=prior.value)
+            return True
+        self.log(now, "attempt_reconciled", uav=uav_id, attempt=attempt_id, phase=prior.value,
+                 problem=problem)
+        if prior != Phase.CANCEL_REQUESTED:
+            self.scheduler.cancel(attempt_id, problem, now, retry=self.may_retry())
+        return False
+
+    def may_retry(self) -> bool:
+        """Whether stopped work may be offered again. Mission signals change this."""
+        return True
+
+    def _use_buffered(self, uav_id: str, item: BufferedResult, gap: ContactGap,
+                      usable: set, now: float) -> str:
+        problem = self._buffered_problem(uav_id, item, gap, usable)
+        details = {"uav": uav_id, "attempt": item.attempt_id, "captured_at": item.taken_at.seconds}
+        if problem:
+            self.log(now, "buffered_result_refused", reason=problem, **details)
+            return "refused: " + problem
+        self.log(now, "buffered_result_used", **details)
+        if item.sighting is not None:
+            return self.receive_sighting(item.sighting, now)
+        return self.scheduler.record_evidence(item.attempt_id, item.evidence_kind, item.evidence_value,
+                                              item.producer, item.captured_at.seconds, now)
+
+    def _buffered_problem(self, uav_id: str, item: BufferedResult, gap: ContactGap,
+                          usable: set) -> str | None:
+        """Why a buffered result may not be used: wrong attempt, no offline authority, or stale."""
+        if item.attempt_id not in gap.prior_phases:
+            return f"{item.attempt_id} was not running on {uav_id} when contact was lost"
+        if item.attempt_id not in usable:
+            return f"{item.attempt_id} could not be reconciled"
+        execution = self.scheduler.ledger[self.scheduler.find_attempt(item.attempt_id)]
+        proposal = execution.proposal
+        if proposal.task_kind not in self.offline_tasks:
+            return f"the mock executor may not keep working on {proposal.task_kind.value} offline"
+        if item.sighting is not None and item.sighting.source_uav != uav_id:
+            return "buffered sighting is from another UAV"
+        taken = item.taken_at
+        if taken.clock_id != self.scheduler.clock_id:
+            return f"capture time is on clock {taken.clock_id}"
+        if taken.seconds < execution.applied_at.seconds or taken.seconds >= proposal.valid_until.seconds:
+            return "captured outside the attempt's policy time"
+        if item.evidence_kind is not None:
+            newer = self._newer_evidence(FactKey(item.evidence_kind, proposal.key.task), proposal.key, taken)
+            if newer:
+                return newer
+        return None
+
+    def _newer_evidence(self, key: FactKey, execution_key, taken: Stamp) -> str | None:
+        for stored in self.scheduler.store.current:
+            fact = stored.update.fact
+            if fact.key == key and fact.execution == execution_key and fact.captured_at.seconds > taken.seconds:
+                return f"older than {key.kind.value} evidence already held ({fact.captured_at.seconds:.1f} s)"
+        return None
+
+    def _set_attempt(self, index: int, execution) -> None:
+        ledger = self.scheduler.ledger
+        self.scheduler.ledger = ledger[:index] + (execution,) + ledger[index + 1:]
 
     # --- Scheduling ---
 
