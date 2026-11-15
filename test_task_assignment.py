@@ -158,6 +158,18 @@ class EligibilityTests(unittest.TestCase):
         reasons = self.reasons([camera_less], [route("search-a", "uav-1")])
         self.assertEqual(reasons["uav-1"], "missing capability: rgb_inspection, target_detection")
 
+    def test_uav_must_report_idle_with_no_active_assignment(self):
+        idle = uav("uav-1")
+        cases = (
+            (replace(idle, active_assignment_id="another-job"), "active assignment another-job"),
+            (replace(idle, execution_state=ExecutionState.TRAVELLING), "execution state is travelling"),
+            (replace(idle, execution_state=ExecutionState.UNKNOWN), "execution state is unknown"),
+        )
+        for status, expected in cases:
+            with self.subTest(expected=expected):
+                reasons = self.reasons([status], [route("search-a", idle.id)])
+                self.assertIn(expected, reasons[idle.id])
+
     def test_blocked_and_unknown_routes_are_excluded(self):
         routes = [route("search-a", "uav-1", valid=False), route("search-a", "uav-2", valid=None)]
         reasons = self.reasons([uav("uav-1"), uav("uav-2"), uav("uav-3")], routes)

@@ -16,7 +16,7 @@ from coordination_kernel import (
     receive_report, reduce_update, request_cancel, reserve_execution,
 )
 from mission_models import (
-    Capability, CheckKind, ConstraintKind, HealthStatus, RoleKind, Stamp, Task, TaskKind,
+    Capability, CheckKind, ConstraintKind, ExecutionState, HealthStatus, RoleKind, Stamp, Task, TaskKind,
     TaskStatus,
 )
 
@@ -303,6 +303,10 @@ class TaskScheduler:
         owner = self.active_attempt(uav_id=uav.id)
         if owner is not None:
             return f"UAV owns unresolved attempt {owner.proposal.key.assignment} ({owner.phase.value})"
+        if uav.active_assignment_id is not None:
+            return f"UAV reports active assignment {uav.active_assignment_id}"
+        if uav.execution_state != ExecutionState.IDLE:
+            return f"UAV execution state is {uav.execution_state.value}"
         if task.kind == TaskKind.INVESTIGATE_UAV and task.goal.target_id == uav.id:
             return "a UAV cannot investigate itself"
         missing = self.needed_capabilities(task) - uav.capabilities
