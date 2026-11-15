@@ -24,6 +24,7 @@ sub  /<drone>/ground_truth/odom   nav_msgs/Odometry  (from the gz bridge)
 pub  /<drone>/cmd_vel             geometry_msgs/Twist (body frame, to the gz bridge)
 """
 
+import json
 import math
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -31,6 +32,7 @@ from enum import Enum, auto
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from std_msgs.msg import String
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
@@ -112,6 +114,9 @@ class MissionNode(Node):
         super().__init__('mission')
         p = self.declare_parameter
         self.drone = p('drone_name', 'drone1').value
+        self.assigned_mode = bool(p('assigned_mode', False).value)
+        self.assignment = None
+        self.assignment_status = None
         self.rooms = list(p('route', list(geo.DEFAULT_ROUTE)).value)
         self.altitude = float(p('altitude', 1.5).value)
         self.loops = int(p('loops', 1).value)                 # 0 = forever
@@ -134,6 +139,8 @@ class MissionNode(Node):
         self.create_subscription(Odometry, f'/{self.drone}/ground_truth/odom', self._on_odom, 10)
         self.timer = self.create_timer(1.0 / self.rate, self._on_timer)
 
+        self.status_pub = self.create_publisher(String, f'/{self.drone}/assignment_status', 10)
+        self.create_subscription(String, f'/{self.drone}/assignment', self._on_assignment, 10)
         self.pose = None            # (x, y, z, yaw) from ground truth
         self.ground_z = None        # z at start, used as landing height
         self.route = []
@@ -152,6 +159,37 @@ class MissionNode(Node):
             f'Mission for {self.drone}: route {" -> ".join(self.rooms)}, '
             f'altitude {self.altitude} m, loops {self.loops or "inf"}. Waiting for ground truth...')
 
+    def _report_assignment(self, status):
+        self.assignment_status = status
+        event = dict(assignment_id=self.assignment['assignment_id'], drone=self.drone,
+                     status=status, sim_time_ns=self.get_clock().now().nanoseconds)
+        self.status_pub.publish(String(data=json.dumps(event)))
+        self.get_logger().info(json.dumps(event, sort_keys=True))
+
+    def _on_assignment(self, msg):
+        if not self.assigned_mode or self.pose is None:
+            return
+        try:
+            goal = json.loads(msg.data)
+            if (goal['drone'] != self.drone or goal['frame_id'] != 'world'
+                    or not isinstance(goal['assignment_id'], str) or not goal['assignment_id']):
+                raise ValueError('invalid identity or frame')
+            xyz = [float(goal[k]) for k in ('x', 'y', 'z')]
+            if not all(math.isfinite(v) for v in xyz) or not 0.2 <= xyz[2] <= 3.0:
+                raise ValueError('invalid waypoint')
+        except (ValueError, KeyError, TypeError):
+            self.get_logger().warning('Rejected malformed assignment')
+            return
+        if self.assignment is not None:
+            if goal == self.assignment:
+                self._report_assignment(self.assignment_status)
+            return  # one assignment for this milestone; never replace active work
+        self.assignment = goal
+        self.route = [Waypoint(*xyz, stop=True, label=goal['assignment_id'])]
+        self.wp_index = 0
+        self._report_assignment('ACCEPTED')
+        self._set_phase(Phase.FLY)
+
     # -- callbacks -----------------------------------------------------------
     def _on_odom(self, msg: Odometry):
         p = msg.pose.pose.position
@@ -159,7 +197,11 @@ class MissionNode(Node):
         if self.phase is Phase.WAIT_FOR_POSE:
             self.ground_z = p.z
             self.route = build_route((p.x, p.y), self.altitude, self.rooms, self.spin_in_rooms)
-            self._set_phase(Phase.WAIT_TO_START)
+            if self.assigned_mode:
+                self.hold = (p.x, p.y, p.z)
+                self._set_phase(Phase.HOVER)
+            else:
+                self._set_phase(Phase.WAIT_TO_START)
             self.get_logger().info(
                 f'Got pose ({p.x:.2f}, {p.y:.2f}, {p.z:.2f}). '
                 f'Taking off in {self.start_delay:.1f} s.')
@@ -192,6 +234,11 @@ class MissionNode(Node):
                 else dist < self.pass_tol
             if arrived:
                 self.get_logger().info(f'Reached {wp.label}')
+                if self.assignment is not None:
+                    self.hold = target
+                    self._report_assignment('ARRIVED')
+                    self._set_phase(Phase.HOVER)
+                    return
                 if wp.stop and wp.spin:
                     self.hold = target
                     self.spin_accum, self.spin_prev_yaw = 0.0, yaw

@@ -87,7 +87,7 @@ def _write_bridge_config(entries):
     return f.name
 
 
-def _drone_nodes(cfg, *, mission, loops, spin, publish_gt_tf, tum_dir):
+def _drone_nodes(cfg, *, mission, loops, spin, publish_gt_tf, tum_dir, assigned_drone):
     name = cfg['name']
     route = cfg['route']
     altitude = cfg['altitude']
@@ -163,6 +163,7 @@ def _drone_nodes(cfg, *, mission, loops, spin, publish_gt_tf, tum_dir):
                     sim_time,
                     {
                         'drone_name': name,
+                        'assigned_mode': name == assigned_drone,
                         'route': route,
                         'altitude': altitude,
                         'loops': loops,
@@ -216,6 +217,7 @@ def _launch_setup(context):
                 spin=spin,
                 publish_gt_tf=publish_gt_tf,
                 tum_dir=tum_dir,
+                assigned_drone=LaunchConfiguration('assigned_drone').perform(context),
             )
         )
 
@@ -234,6 +236,7 @@ def _launch_setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument('assigned_drone', default_value=''),
         DeclareLaunchArgument('loops', default_value='1', description='0 = fly forever'),
         DeclareLaunchArgument('spin_in_rooms', default_value='true'),
         DeclareLaunchArgument('mission', default_value='true'),
