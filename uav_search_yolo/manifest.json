@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "project": "uav_search_yolo",
+  "scene_included": false,
+  "external_scene_directory": "Ma_EnvGen_52People_20261115",
+  "external_scene_world_sha256": "45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e",
+  "camera": {
+    "width": 640,
+    "height": 480,
+    "hfov_rad": 1.2,
+    "mount_pitch_rad": 0,
+    "hz": 10
+  },
+  "single_class": {
+    "0": "game_figure"
+  },
+  "files": {
+    ".gitattributes": {
+      "sha256": "4e46af7246e7dbf5407b1eb9205521c9ae145ff2d769598f90f2d79aafa06e09",
+      "bytes": 123
+    },
+    ".gitignore": {
+      "sha256": "86c731d65f8d86e4786abdc3fb16030dc100dae732032d43f7cc31d215908c46",
+      "bytes": 113
+    },
+    "GITHUB_UPLOAD_WINDOWS.md": {
+      "sha256": "3f75f7e51d25594414ad914fea0e99516449e4a2b8f650c0a217ca87ac2b7e14",
+      "bytes": 2231
+    },
+    "README.md": {
+      "sha256": "b9fe1f89c81bc9419cd13541d58ae420258e7b46e654a0e5bd4ac36f53783e86",
+      "bytes": 7006
+    },
+    "config/spawn_audit.json": {
+      "sha256": "86bc44f9c7152fad89fe72ad4b7776696468623f10ddd35877fc2c7298c00cc2",
+      "bytes": 560
+    },
+    "current_others/project_config.json": {
+      "sha256": "792d1056974c0ca191b32678d81f6a998dff5a5df206c2bb73e4aaf2410d4752",
+      "bytes": 158
+    },
+    "current_others/runtime_project/drone.sdf": {
+      "sha256": "f4c8b374b66ea6b2d2ec5c8f2d2122302cd0e8bb3283a0e48ecadab931d390df",
+      "bytes": 12099
+    },
+    "keybord_control/__init__.py": {
+      "sha256": "282824c1f8dd81f257baa0ab063ddd641d3ca08a415e204c74052ab0d10b8419",
+      "bytes": 49
+    },
+    "keybord_control/camera_compat.py": {
+      "sha256": "fdb727b702d9296ae7d8baae77050af97d718b102f2780c0c79ad507d8e07ce0",
+      "bytes": 4674
+    },
+    "keybord_control/capture_gui.py": {
+      "sha256": "02c53a99bcdddc8e475be80e7ae6355a3356740322784efc81b3035890238658",
+      "bytes": 61045
+    },
+    "keybord_control/common.py": {
+      "sha256": "bb13909bdd6d28ce64160d66ea5e4666ca131222471018d3a66b7c7ef6242e9f",
+      "bytes": 2738
+    },
+    "keybord_control/ma52_scene.py": {
+      "sha256": "f09eb7ffbbf1f0411b8be7c60e6648edf6a4d51642a183dbd48f76338e1a35bd",
+      "bytes": 4360
+    },
+    "keybord_control/math3d.py": {
+      "sha256": "576e4c5a91f7d0d591be36a4111d057d4a4568840ee45989bbd4fe95a7cb77ca",
+      "bytes": 4387
+    },
+    "keybord_control/mode_client.py": {
+      "sha256": "809458d77ce7f3d8f602b33654f03ebd7d7354035b4a751ec02f413f67226fdb",
+      "bytes": 6411
+    },
+    "keybord_control/run_manager.py": {
+      "sha256": "6e4eb67af98b79f4705588600ae0a370097742336893ef40c2e6dd0961737f4a",
+      "bytes": 11019
+    },
+    "keybord_control/simulation.py": {
+      "sha256": "fefda9469ed95ccdd15df91f1a121134638609b953bba48b6c8f3893d89505d1",
+      "bytes": 19740
+    },
+    "keybord_control/supervisor.py": {
+      "sha256": "353504477f1716a2c6a0328abb764d7fe3150b557d329bd835b4832faac593ba",
+      "bytes": 32631
+    },
+    "keybord_control/yolo_detector.py": {
+      "sha256": "beaf8715096d55d2982e7f8f04922e6a844d2137a5dbb89947023f2c60662eb9",
+      "bytes": 12083
+    },
+    "main.py": {
+      "sha256": "a496fcaa1743f4dd1a3b9d19f0b2b12e5ddc000efc29f52c9dc97c98e7e067d7",
+      "bytes": 7473
+    },
+    "models/best.pt": {
+      "sha256": "e06a3c9ed4f9b9572dfb634a10160a9df6354708ae0dd350948f8e73c89dd97f",
+      "bytes": 5477487
+    },
+    "models/best_optimized.pt": {
+      "sha256": "bab589d77e071c0ae12cc046b619849f9b6cd02db8c9e6d92566dba3ab5fa30d",
+      "bytes": 5471151
+    },
+    "reports/asset_licenses.md": {
+      "sha256": "3ec3997affd7b5085cd538cdb3895a5055a96facf481fab15ef334fbcf09c59e",
+      "bytes": 3549
+    },
+    "reports/model_comparison.md": {
+      "sha256": "a014079ae7ae0d2a1656afbf05f45dde18c4bdc1ef804b87cfd7f73b20f94ef4",
+      "bytes": 5094
+    },
+    "reports/package_validation.md": {
+      "sha256": "f0448889b3c4a728d72848ae86b14d1d3cf9367d22e5dcb66f277ccdff0d030d",
+      "bytes": 3754
+    },
+    "requirements.txt": {
+      "sha256": "c4e54b73648fb63b3cd4bf3d5f316f0102fa296868236cb2df7e753bd3c658db",
+      "bytes": 176
+    },
+    "scripts/install_scene.py": {
+      "sha256": "51700559f0a5dc02cc3e8a2569dead3ba94d64df0f5b5e22d7bb5b2821d59afc",
+      "bytes": 1952
+    },
+    "scripts/run.sh": {
+      "sha256": "a3c13bd4abeabf3afd86863a502648e23eb1dc0e70e266d9d46d14ecc70a8e3e",
+      "bytes": 168
+    },
+    "scripts/setup.sh": {
+      "sha256": "59eef87c69656c6d78e10b58ea83a754be9cc5ddbca020ed246e8f7e1285bccb",
+      "bytes": 863
+    },
+    "scripts/verify.py": {
+      "sha256": "7c44c924317098898204bca968c44f1cb97614a3fc6cfde4818cae58ea46544a",
+      "bytes": 1922
+    },
+    "scripts/verify.sh": {
+      "sha256": "24cc6087f07f2cc98b545828fc7d82489e3d4401ef133ee10af3e62ba3652f6a",
+      "bytes": 151
+    },
+    "scripts/verify_model.py": {
+      "sha256": "3922fcae3e6eab22e2cbd773e9519af433c752c3fa850c21e2056fd23430e9e2",
+      "bytes": 1307
+    }
+  }
+}

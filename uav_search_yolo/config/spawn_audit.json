@@ -1,0 +1,10 @@
+{
+  "scene_world_sha256": "45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e",
+  "scene_checksums_sha256": "ebcc021bf3ab383ce8908ccf2bea790215a710566e263c71894cf01814aebc6d",
+  "spawn_body_xyz_rpy_m_rad": [-7.65, -5.9, 0.06, 0, 0, 0],
+  "body_collision_box_m": [0.47, 0.47, 0.11],
+  "horizontal_margin_m": 0.15,
+  "vertical_margin_m": 0.03,
+  "clearance_scope": "Conservative local takeoff shaft only; not an inter-room flight-path guarantee.",
+  "source": "Local MA52 collision AABB audit; scene world and resource checksum manifest pinned."
+}

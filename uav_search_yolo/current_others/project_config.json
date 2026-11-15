@@ -1,0 +1,6 @@
+{
+  "ros_domain_id": 73,
+  "gz_partition": "collaborative_uav_assignment",
+  "pose_source": "gazebo_ground_truth",
+  "collection_mode": "manual_collection"
+}
