@@ -429,6 +429,18 @@ class ContactGapTests(unittest.TestCase):
         self.assertTrue(collab.scheduler.record_evidence(attempt, FactKind.FRONTIER_DONE, BooleanValue(True),
                                                          "mock-mapping", 3.5, 4.0).startswith("refused"))
 
+    def test_idle_uav_out_of_contact_is_not_offered_new_work(self):
+        for rules in (None, RoleRules("dynamic")):
+            with self.subTest(with_role_assigner=rules is not None):
+                collab = make_collaboration(rules)
+                collab.lose_contact("uav-1", 1.0)
+                collab.scheduler.add_task(frontier_task(), 1.0)
+                routes = [route("frontier-workshop", "uav-1", 1.0, 1.0),
+                          route("frontier-workshop", "uav-2", 2.0, 1.0)]
+                collab.schedule(fleet(1.0), routes, (), 1.5)
+                owner = collab.scheduler.active_attempt(task_id="frontier-workshop")
+                self.assertEqual(owner.proposal.key.uav, "uav-2")
+
     def test_buffered_result_keeps_its_time_and_is_used_after_reconcile(self):
         collab, executor, attempt = offline_survey()
         results = collab.reconnect("uav-1", 6.0, attempt, [buffered_frontier(attempt, 4.0)])

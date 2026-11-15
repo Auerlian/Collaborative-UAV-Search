@@ -884,7 +884,7 @@ class Collaboration:
         """Run one scheduling round through the role assigner (if any) or the scheduler.
 
         Nothing is dispatched before Start or after Abort/Complete, and only
-        UAVs that acknowledged Start are offered work. Afterwards every
+        UAVs that acknowledged Start and are in contact are offered work. Every
         verification that is still waiting is logged with the scheduler's
         reason, so a missing teammate is visible.
         """
@@ -893,20 +893,20 @@ class Collaboration:
             reason = "mission not started" if start is None else f"mission {self.closeout.value} sent"
             self.log(now, "dispatch_blocked", reason=reason)
             return []
-        ready = [uav for uav in uavs if uav.id in start.acks]
+        uavs = list(uavs)
+        ready = [uav for uav in uavs if uav.id in start.acks and uav.id not in self.gaps]
         waiting = sorted(uav.id for uav in uavs if uav.id not in start.acks)
         if waiting:
             self.log(now, "start_not_acknowledged", uavs=waiting,
                      reason="no work until the UAV acknowledges Start")
-        uavs = ready
         for uav_id in sorted(self.gaps):
             self.log(now, "work_held_for_contact", uav=uav_id,
                      attempts=sorted(self.gaps[uav_id].prior_phases),
-                     reason="unresolved attempts stay with this UAV until it reconnects")
+                     reason="existing attempts stay with this UAV and no new work is offered")
         if self.assigner is not None:
-            attempts = self.assigner.assign(uavs, routes, constraints, now)
+            attempts = self.assigner.assign(ready, routes, constraints, now)
         else:
-            attempts = self.scheduler.schedule(uavs, routes, constraints, now)
+            attempts = self.scheduler.schedule(ready, routes, constraints, now)
         self._log_waiting_verifications(now)
         return attempts
 
