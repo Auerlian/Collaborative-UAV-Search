@@ -168,7 +168,6 @@ class RiskRegister:
         self.constraints: dict = {}  # Risk ID -> active OperatingConstraint.
         self.history: dict = {}      # Risk ID -> list of event dicts, oldest first.
         self.incidents: dict = {}    # Incident ID -> Incident.
-        self.risk_incident: dict = {}  # Risk ID -> incident ID, for incident risks.
         self.revision = 0
         if self.collaboration is not None:
             self.collaboration.incident_ids_at_closeout = self.unresolved_incident_ids
@@ -334,7 +333,6 @@ class RiskRegister:
 
     def _open_for_incident(self, incident: Incident, report: RiskReport, now: float) -> None:
         risk_id = risk_id_for(report)
-        self.risk_incident[risk_id] = incident.id
         if self.open_restriction(report, now) in ("opened", "updated") and risk_id not in incident.risk_ids:
             incident.risk_ids.append(risk_id)
 
@@ -645,8 +643,9 @@ class RiskRegister:
             for risk_id in risk_ids:
                 if risk_id not in self.constraints:
                     return f"{risk_id} is not an active risk", []
-                if risk_id in self.risk_incident:
-                    return f"{risk_id} belongs to {self.risk_incident[risk_id]}; confirm that incident", []
+                for incident in self.incidents.values():
+                    if incident.state != IncidentState.RECOVERED and risk_id in incident.risk_ids:
+                        return f"{risk_id} belongs to {incident.id}; confirm that incident", []
         for risk_id in risk_ids:
             if confirmation.confirmed_at.seconds <= self.risks[risk_id].provenance.observed_at.seconds:
                 return f"confirmation is not newer than the assessment of {risk_id}", risk_ids
