@@ -309,7 +309,14 @@ def run_experiment(config: RaceConfig, incumbent: StrategySettings = DYNAMIC_BAS
         record["status"] = "stopped"
         record["selected_strategy"] = asdict(incumbent)
         record["selected_from"] = "incumbent"
+        record["decision_summary"] = "Kept the incumbent because the experiment stopped."
+        for decision in record["decisions"]:
+            if decision["accepted"]:
+                decision["accepted"] = False
+                decision["reason"] = "Validation passed, but the experiment stopped before promotion was applied."
         record["stop_note"] = "Stopped early. Partial results are kept; the current strategy is unchanged."
+    if progress is not None:
+        progress(record)
     return record
 
 
@@ -375,7 +382,7 @@ def decide(search: Search, incumbent: StrategySettings) -> None:
         score = evaluate(settings, validation, config.switch_s, search.cancel)
         record["races_run"] += len(validation)
         passed, reason = validation_check(score, incumbent_validation)
-        decision.update(validation=score, accepted=passed and selected is None)
+        decision.update(validation=score, validation_passed=passed, accepted=passed and selected is None)
         if passed and selected is not None:
             reason += f"; not used because {selected['id']} ranked higher in development"
         decision["reason"] = ("Accepted: " if decision["accepted"] else "Rejected: ") + reason
