@@ -1,5 +1,6 @@
 """Small regression checks for the mock strategy races."""
 from dataclasses import asdict, replace
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -38,7 +39,7 @@ class StrategySearchTests(unittest.TestCase):
             leader = generation["lanes"][2]
             again = race_trace(parse_settings(leader["strategy"]),
                                Scenario(**generation["scenario"]), config.switch_s)
-            self.assertEqual(leader["events"], again["events"])
+            self.assertEqual(leader["events"], json.loads(json.dumps(again["events"])))
             self.assertEqual(leader["result"], again["result"])
             self.assertTrue(any("role_applied" in line for line in replay(saved, generation=0)))
             with self.assertRaisesRegex(ValueError, "No saved replay"):
