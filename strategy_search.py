@@ -23,7 +23,8 @@ from threading import Event
 
 from strategy_race import (
     DEADLINE_S, DYNAMIC_BASELINE, FIXED_BASELINE, GENES, MODEL_VERSION, OBJECTIVE, SCENARIOS, STEP_S,
-    WORK_S, StrategySettings, evaluate, fixture, genome, is_success, parse_settings, race, rank,
+    WORK_S, StrategySettings, evaluate, fixture, genome, is_success, parse_settings, race,
+    race_trace, rank,
 )
 
 FORMAT = "strategy-race-v1"
@@ -246,12 +247,25 @@ class Search:
 
     def log_generation(self, generation: int, new: list) -> None:
         leader = self.ranked()[0]
+        scenario = self.development[0]
+        lanes = []
+        for label, settings in (("fixed", FIXED_BASELINE), ("dynamic", DYNAMIC_BASELINE),
+                                ("leader", parse_settings(leader["settings"]))):
+            lane = race_trace(settings, scenario, self.config.switch_s, self.cancel)
+            lane["label"] = label
+            lanes.append(lane)
+            self.record["races_run"] += 1
+        self.record["generation_replays"].append({
+            "generation": generation, "scenario": asdict(scenario), "lanes": lanes,
+        })
         self.record["generations"].append({
             "generation": generation, "new_candidates": [c["id"] for c in new],
             "leader": leader["id"], "leader_result": describe(leader["development"]),
             "leader_runs": leader["development"]["runs"],
             "note": "" if new else "no unused children found within the retry limit",
         })
+        if self.progress is not None:
+            self.progress(self.record)
 
 
 def run_experiment(config: RaceConfig, incumbent: StrategySettings = DYNAMIC_BASELINE,
@@ -317,6 +331,7 @@ def new_record(config: RaceConfig, incumbent: StrategySettings, proposals, paren
         "candidates": [],
         "proposals": proposal_records,
         "generations": [],
+        "generation_replays": [],
         "decisions": [],
         "selected_strategy": None,
         "selected_from": None,
@@ -423,15 +438,13 @@ def load_proposal(path: Path) -> tuple:
     return parse_settings(settings), rationale
 
 
-def replay(record: dict) -> list:
-    """Race the fixed baseline, dynamic baseline and selected strategy again from the saved settings.
-
-    Returns one line per scenario and checks the selected strategy's results
-    still match the saved ones.
-    """
+def replay(record: dict, generation: int | None = None) -> list:
+    """Print a saved generation timeline, or rerun the final strategy comparison."""
     config = parse_config(record["config"])
     if context(config) != record["context"]:
         raise ValueError("This saved run was made with different fixtures or model; it cannot be replayed")
+    if generation is not None:
+        return generation_timeline(record, generation)
     selected = parse_settings(record["selected_strategy"])
     lanes = [("fixed", FIXED_BASELINE), ("dynamic", DYNAMIC_BASELINE), ("selected", selected)]
     lines = []
@@ -446,6 +459,24 @@ def replay(record: dict) -> list:
         again = evaluate(selected, development_set(config), config.switch_s)
         lines.append("selected strategy development results match the saved run: "
                      + str(again["runs"] == saved["development"]["runs"]))
+    return lines
+
+
+def generation_timeline(record: dict, generation: int) -> list:
+    """Read the saved events in time order, with the strategy lane beside each event."""
+    saved = next((item for item in record.get("generation_replays", [])
+                  if item["generation"] == generation), None)
+    if saved is None:
+        raise ValueError(f"No saved replay for generation {generation}")
+    lines = [f"Saved generation {generation} on {saved['scenario']['name']}"]
+    timeline = []
+    for lane in saved["lanes"]:
+        for event in lane["events"]:
+            timeline.append((event["time_s"], lane["label"], event))
+    timeline.sort(key=lambda item: (item[0], item[1]))
+    for time, label, event in timeline:
+        details = {key: value for key, value in event.items() if key not in ("time_s", "event")}
+        lines.append(f"{time:5.1f}s {label:<7} {event['event']} {json.dumps(details, sort_keys=True)}")
     return lines
 
 
@@ -474,13 +505,16 @@ def main(argv=None) -> int:
     parser.add_argument("--continue-from", type=Path, help="Start from a complete saved run's strategy")
     parser.add_argument("--out", type=Path, help="Where to save this run as JSON")
     parser.add_argument("--replay", type=Path, help="Re-race a saved run's strategies and print them")
+    parser.add_argument("--generation", type=int, help="With --replay, print this saved generation's events")
     args = parser.parse_args(argv)
     print("MOCK RACES: hand-written fixtures, executor and operator. No ROS or real UAV.")
     try:
         if args.replay:
-            for line in replay(load_run(args.replay)):
+            for line in replay(load_run(args.replay), args.generation):
                 print(line)
             return 0
+        if args.generation is not None:
+            raise ValueError("--generation needs --replay")
         config = parse_config({"seed": args.seed, "generations": args.generations,
                                "population": args.population, "finalists": args.finalists,
                                "switch_s": args.switch_s})

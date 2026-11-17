@@ -416,6 +416,14 @@ def race(settings: StrategySettings, scenario: Scenario, switch_s: float,
     return race_result(RaceMission(settings, scenario, switch_s).run(cancel))
 
 
+def race_trace(settings: StrategySettings, scenario: Scenario, switch_s: float,
+               cancel: Event | None = None) -> dict:
+    """Keep the same race result and its event timeline for a generation replay."""
+    mission = RaceMission(settings, scenario, switch_s).run(cancel)
+    return {"strategy": asdict(settings), "result": race_result(mission),
+            "events": mission.scheduler.events}
+
+
 def evaluate(settings: StrategySettings, scenarios: list, switch_s: float,
              cancel: Event | None = None) -> dict:
     """Race one strategy on every scenario, in the given order, and summarise."""

@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from strategy_race import DYNAMIC_BASELINE, genome, parse_settings
+from strategy_race import DYNAMIC_BASELINE, Scenario, genome, parse_settings, race_trace
 from strategy_search import (
     RaceConfig, continuation, load_proposal, load_run, replay, run_experiment, save_run,
 )
@@ -32,6 +32,17 @@ class StrategySearchTests(unittest.TestCase):
             saved = load_run(path)
             self.assertEqual(continuation(saved, config), parse_settings(record["selected_strategy"]))
             self.assertTrue(replay(saved))
+            generation = saved["generation_replays"][0]
+            self.assertEqual([lane["label"] for lane in generation["lanes"]],
+                             ["fixed", "dynamic", "leader"])
+            leader = generation["lanes"][2]
+            again = race_trace(parse_settings(leader["strategy"]),
+                               Scenario(**generation["scenario"]), config.switch_s)
+            self.assertEqual(leader["events"], again["events"])
+            self.assertEqual(leader["result"], again["result"])
+            self.assertTrue(any("role_applied" in line for line in replay(saved, generation=0)))
+            with self.assertRaisesRegex(ValueError, "No saved replay"):
+                replay(saved, generation=99)
             with self.assertRaises(ValueError):
                 continuation(saved, replace(config, switch_s=2.5))
 
