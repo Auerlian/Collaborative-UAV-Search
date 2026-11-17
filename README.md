@@ -59,6 +59,11 @@ Run `python3 collaboration_example.py` to play a mock teammate handoff and a moc
 Run `python3 risk_example.py` to play a mock doorway with two blockers and a mock lost UAV that is investigated from a safe point and then recovered by an operator.
 [Risk management](RISK_MANAGEMENT.md) explains the restrictions, incident states, clearance rules and what is mocked.
 
+## Strategy races
+
+Run `python3 strategy_search.py --seed 7` to compare and evolve supported settings on mock missions.
+[Strategy races](STRATEGY_RACE.md) explains examples, saved generation replays and the validation checks.
+
 ## The six files
 
 | File | Purpose |
