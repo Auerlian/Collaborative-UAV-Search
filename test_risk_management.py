@@ -10,7 +10,7 @@ from mission_models import (
     Task, TaskKind, TaskStatus, UAV,
 )
 from risk_management import (
-    Clearance, IncidentState, RiskRegister, RiskReport, StandOffObservation,
+    Clearance, IncidentState, OperatorConfirmation, RiskRegister, RiskReport, StandOffObservation,
 )
 from task_assignment import LAB_ROUTINES, RouteResult, TaskScheduler
 
@@ -230,13 +230,29 @@ class RestrictionsUseTheTaskProtocol(unittest.TestCase):
         cancels = [e for e in self.scheduler.events if e["event"] == "cancellation_requested"]
         self.assertEqual(len(cancels), 1)
 
+    def test_a_risk_can_stop_work_on_the_refreshed_route(self):
+        updated_route = route("search-lab", "uav-1", 2.0, 2.0, (SIDE_DOOR,))
+        self.scheduler.schedule([], [updated_route], (), 2.0)
+        self.assertEqual(phase(self.scheduler, "search-lab/attempt-1"), Phase.APPLIED)
+        self.register.open_restriction(blocked(seen=3.0, region=SIDE_DOOR), 3.0)
+        self.assertEqual(phase(self.scheduler, "search-lab/attempt-1"), Phase.CANCEL_REQUESTED)
+
+    def test_refresh_cannot_move_an_attempt_through_an_active_keep_out(self):
+        self.register.open_restriction(blocked(seen=2.0, region=SIDE_DOOR), 2.0)
+        updated_route = route("search-lab", "uav-1", 2.0, 3.0, (SIDE_DOOR,))
+        self.scheduler.schedule([], [updated_route], self.register.active_constraints(), 3.0)
+        self.assertEqual(phase(self.scheduler, "search-lab/attempt-1"), Phase.CANCEL_REQUESTED)
+        cancellation, = (event for event in self.scheduler.events
+                         if event["event"] == "cancellation_requested")
+        self.assertIn(SIDE_DOOR, cancellation["reason"])
+
 
 class LostContactIncident(unittest.TestCase):
     """RISK-R4, RISK-R5. uav-1 is searching the lab when contact is lost."""
 
     def setUp(self):
         self.scheduler = make_scheduler()
-        self.register = RiskRegister(self.scheduler)
+        self.register = RiskRegister(self.scheduler, authorised_operators=("operator-james",))
         self.executor = MockExecutor(self.scheduler)
         self.scheduler.add_task(search_task(), 0.0)
         self.scheduler.schedule([make_uav("uav-1", 1.0)],
@@ -301,6 +317,9 @@ class LostContactIncident(unittest.TestCase):
         self.executor.start(attempts[0], 4.2)
         self.assertEqual(self.register.observe_incident(self.observation(attempts[0]), 5.0),
                          "confirmed_downed")
+        self.assertEqual(self.register.observe_incident(
+            self.observation(attempts[0], "inconclusive", seen=5.2), 5.2),
+            "refused: incident is already confirmed downed")
         self.assertEqual(self.executor.send(attempts[0], ReportKind.SUCCEEDED, 5.5, True), "succeeded")
         self.assertEqual(self.incident.state, IncidentState.CONFIRMED_DOWNED)
         downed = f"downed_uav:{SENSOR}:uav-1:{LAB_DOOR}"
@@ -346,12 +365,18 @@ class LostContactIncident(unittest.TestCase):
                 self.assertEqual(self.register.observe_incident(observation, 5.0), "refused: " + reason)
         self.assertEqual(self.incident.state, IncidentState.CONTACT_LOST)
 
-    def test_contact_restored_recovers_but_keeps_the_keep_out(self):
-        task_id, attempts = self.investigate([make_uav("uav-2", 4.0)], [])
+    def test_contact_restored_leaves_the_keep_out_for_operator_clearance(self):
+        task_id, _ = self.investigate([make_uav("uav-2", 4.0)], [])
         self.register.contact_restored("uav-1", 6.0)
-        self.assertEqual(self.incident.state, IncidentState.RECOVERED)
+        self.assertEqual(self.incident.state, IncidentState.CONTACT_RESTORED)
         self.assertEqual(self.scheduler.tasks[task_id].task.status, TaskStatus.CANCELLED)
         self.assertEqual(self.register.blocked_routes(), {LAB: [self.lost_risk]})
+        confirmation = OperatorConfirmation("op-7", "operator-james", at(7.0),
+                                            "checked the UAV is stopped and the area clear",
+                                            incident_id=self.incident_id)
+        self.assertEqual(self.register.confirm_by_operator(confirmation, 7.0), "confirmed")
+        self.assertEqual(self.incident.state, IncidentState.RECOVERED)
+        self.assertEqual(self.register.blocked_routes(), {})
 
 
 class LostContactWithCollaboration(unittest.TestCase):
@@ -370,6 +395,187 @@ class LostContactWithCollaboration(unittest.TestCase):
         self.assertIn("uav-1", collab.gaps)
         self.assertEqual(register.incidents[incident_id].attempt_ids, ("search-lab/attempt-1",))
         self.assertEqual(register.contact_lost("uav-1", LAB, 3.5), incident_id)
+        register.contact_restored("uav-1", 4.0)
+        self.assertNotIn("uav-1", collab.gaps)
+        self.assertEqual(register.contact_lost("uav-1", "hall", 5.0), incident_id)
+        self.assertIn("uav-1", collab.gaps)
+        self.assertEqual(set(register.blocked_routes()), {LAB, "hall"})
+
+    def test_fleet_closeout_reports_an_unresolved_incident_after_reconnect(self):
+        scheduler = make_scheduler()
+        collab = Collaboration(scheduler, ("uav-1", "uav-2"))
+        collab.send_signal(Signal.START, 0.0)
+        collab.receive_ack(Ack(RUN, f"{RUN}/start", "uav-2", at(0.0)), 0.0)
+        register = RiskRegister(scheduler, collab)
+        incident_id = register.contact_lost("uav-1", LAB, 3.0)
+        task = register.request_investigation(incident_id, STANDOFF, "hall-v1", 4.0)
+        attempt, = collab.schedule([make_uav("uav-2", 4.0, OBSERVER)],
+                                   [route(task, "uav-2", 1.0, 4.0, ("hall",))],
+                                   register.active_constraints(), 4.0)
+        executor = MockExecutor(scheduler)
+        executor.start(attempt, 4.2)
+        observation = StandOffObservation("obs", incident_id, attempt, "uav-2", SENSOR,
+                                          at(5.0), "downed", "mock-obs", region_id=LAB_DOOR)
+        self.assertEqual(register.observe_incident(observation, 5.0), "confirmed_downed")
+        self.assertEqual(executor.send(attempt, ReportKind.SUCCEEDED, 5.5, True), "succeeded")
+        register.contact_restored("uav-1", 6.0)
+        self.assertEqual(register.incidents[incident_id].state, IncidentState.CONFIRMED_DOWNED)
+        collab.send_signal(Signal.ABORT, 7.0)
+        for uav_id in collab.fleet:
+            collab.receive_ack(Ack(RUN, f"{RUN}/abort", uav_id, at(8.0)), 8.0)
+        self.assertEqual(collab.check_closeout(8.0), "closed")
+        self.assertEqual(scheduler.events[-1]["event"], "mission_closed")
+        self.assertEqual(scheduler.events[-1]["unresolved_incidents"], [incident_id])
+
+
+class ClearanceNeedsCurrentEvidence(unittest.TestCase):
+    """RISK-R6 for an ordinary doorway risk."""
+
+    def setUp(self):
+        self.register = RiskRegister(make_scheduler(), authorised_operators=("operator-james",),
+                                     clearance_max_age_s=10.0)
+        self.register.open_restriction(blocked(seen=5.0), 6.0)
+
+    def test_expired_clearance_prompts_review_and_keeps_the_keep_out(self):
+        result = self.register.clear_restriction(clear(debris_id(), seen=8.0), 30.0)
+        self.assertEqual(result, "refused: evidence is 22.0 s old (limit 10.0 s); review needed")
+        self.assertIn(debris_id(), self.register.constraints)
+        actions = [h["action"] for h in self.register.history[debris_id()]]
+        self.assertEqual(actions[-2:], ["review_needed", "clearance_refused"])
+
+    def test_review_time_flags_the_risk_without_clearing_it(self):
+        self.assertEqual(self.register.check_reviews(64.0), [])
+        self.assertEqual(self.register.check_reviews(65.0), [debris_id()])
+        self.assertIn(debris_id(), self.register.constraints)
+        self.assertEqual(self.register.check_reviews(70.0), [debris_id()])
+        reviews = [h for h in self.register.history[debris_id()] if h["action"] == "review_needed"]
+        self.assertEqual(len(reviews), 1)
+
+    def test_operator_can_clear_a_risk_that_belongs_to_no_incident(self):
+        confirmation = OperatorConfirmation("op-1", "operator-james", at(9.0), "checked by hand",
+                                            risk_ids=(debris_id(),))
+        self.assertEqual(self.register.confirm_by_operator(confirmation, 9.0), "confirmed")
+        self.assertEqual(self.register.blocked_routes(), {})
+        cleared = self.register.history[debris_id()][-1]
+        self.assertEqual((cleared["source"], cleared["evidence"]), ("operator-james", "op-1"))
+
+    def test_confirmation_rejects_duplicate_risks_before_lifting_any(self):
+        risk_id = debris_id()
+        confirmation = OperatorConfirmation("op-1", "operator-james", at(9.0), "checked by hand",
+                                            risk_ids=(risk_id, risk_id))
+        self.assertEqual(self.register.confirm_by_operator(confirmation, 9.0),
+                         "refused: confirmation contains duplicate risk IDs")
+        self.assertIn(risk_id, self.register.constraints)
+        self.assertEqual(self.register.history[risk_id][-1]["action"], "opened")
+
+    def test_unauthorised_or_old_operator_confirmation_is_refused(self):
+        cases = {
+            "operator-x is not an authorised operator":
+                OperatorConfirmation("op-1", "operator-x", at(9.0), "ok", risk_ids=(debris_id(),)),
+            f"confirmation is not newer than the assessment of {debris_id()}":
+                OperatorConfirmation("op-2", "operator-james", at(4.0), "ok", risk_ids=(debris_id(),)),
+            "name either an incident or risks without an incident":
+                OperatorConfirmation("op-3", "operator-james", at(9.0), "ok"),
+        }
+        for reason, confirmation in cases.items():
+            with self.subTest(reason):
+                self.assertEqual(self.register.confirm_by_operator(confirmation, 9.0), "refused: " + reason)
+        self.assertIn(debris_id(), self.register.constraints)
+
+
+class OperatorRecovery(unittest.TestCase):
+    """RISK-R6, RISK-R7. uav-1 is lost and seen down; uav-2 investigated."""
+
+    def setUp(self):
+        self.scheduler = make_scheduler()
+        self.register = RiskRegister(self.scheduler, authorised_operators=("operator-james",))
+        self.executor = MockExecutor(self.scheduler)
+        self.scheduler.add_task(search_task(), 0.0)
+        self.scheduler.schedule([make_uav("uav-1", 1.0)],
+                                [route("search-lab", "uav-1", 2.0, 1.0, (LAB_DOOR,))], (), 1.0)
+        self.executor.start("search-lab/attempt-1", 1.2)
+        self.register.open_restriction(blocked("mock-mapping", 2.0, region="door-hall-kitchen"), 2.0)
+        self.incident_id = self.register.contact_lost("uav-1", LAB, 3.0)
+        self.other_id = self.register.contact_lost("uav-3", "kitchen", 3.0)
+        task_id = self.register.request_investigation(self.incident_id, STANDOFF, "hall-v1", 4.0)
+        self.scheduler.schedule([make_uav("uav-2", 4.0, OBSERVER)],
+                                [route(task_id, "uav-2", 1.0, 4.0, ("hall",))],
+                                self.register.active_constraints(), 4.0)
+        self.investigation = f"{task_id}/attempt-1"
+        self.executor.start(self.investigation, 4.2)
+        self.register.observe_incident(StandOffObservation(
+            "mock-obs-1", self.incident_id, self.investigation, "uav-2", SENSOR, at(5.0), "downed",
+            "mock-range-bearing:1", region_id=LAB_DOOR), 5.0)
+        self.executor.send(self.investigation, ReportKind.SUCCEEDED, 5.5, True)
+        self.incident = self.register.incidents[self.incident_id]
+
+    def confirm(self, incident_id, seen=20.0, risk_ids=()):
+        return OperatorConfirmation(f"op:{seen}", "operator-james", at(seen),
+                                    "disabled UAV removed, doorway clear", incident_id, risk_ids)
+
+    def test_mapping_evidence_cannot_clear_a_downed_uav(self):
+        downed = self.incident.risk_ids[1]
+        result = self.register.clear_restriction(Clearance(
+            downed, LAB_DOOR, SENSOR, "mock-clear", at(9.0), "looks empty"), 9.0)
+        self.assertEqual(result, "refused: only an authorised operator can clear this risk")
+
+    def test_confirmation_for_another_incident_does_not_reopen_the_route(self):
+        self.assertEqual(self.register.confirm_by_operator(self.confirm(self.other_id), 20.0), "confirmed")
+        self.assertEqual(self.incident.state, IncidentState.CONFIRMED_DOWNED)
+        for risk_id in self.incident.risk_ids:
+            self.assertIn(risk_id, self.register.constraints)
+        self.assertEqual(phase(self.scheduler, "search-lab/attempt-1"), Phase.RECONCILE)
+
+    def test_incident_risks_need_the_incident_named(self):
+        lost = self.incident.risk_ids[0]
+        result = self.register.confirm_by_operator(self.confirm(None, risk_ids=(lost,)), 20.0)
+        self.assertEqual(result, f"refused: {lost} belongs to {self.incident_id}; confirm that incident")
+        self.assertEqual(self.incident.state, IncidentState.CONFIRMED_DOWNED)
+
+    def test_old_confirmation_cannot_recover(self):
+        result = self.register.confirm_by_operator(self.confirm(self.incident_id, seen=4.0), 20.0)
+        self.assertTrue(result.startswith("refused: confirmation is not newer"))
+        self.assertEqual(self.incident.state, IncidentState.CONFIRMED_DOWNED)
+
+    def test_operator_recovery_lifts_only_that_incident(self):
+        self.assertEqual(self.register.confirm_by_operator(self.confirm(self.incident_id), 20.0), "confirmed")
+        self.assertEqual(self.incident.state, IncidentState.RECOVERED)
+        self.assertEqual(self.register.blocked_routes(), {
+            "door-hall-kitchen": [debris_id(region="door-hall-kitchen")],
+            "kitchen": ["lost_contact:mission-control-contact:uav-3:kitchen"]})
+
+    def test_old_attempt_is_resolved_then_the_work_is_reassigned(self):
+        attempts = self.scheduler.schedule([make_uav("uav-2", 19.0)],
+                                           [route("search-lab", "uav-2", 2.0, 19.0, (LAB_DOOR,))],
+                                           self.register.active_constraints(), 19.0)
+        self.assertEqual(attempts, [])
+        self.register.confirm_by_operator(self.confirm(self.incident_id), 20.0)
+        self.assertEqual(phase(self.scheduler, "search-lab/attempt-1"), Phase.FAILED)
+        self.assertEqual(self.scheduler.tasks["search-lab"].task.status, TaskStatus.PENDING)
+        attempts = self.scheduler.schedule([make_uav("uav-2", 21.0)],
+                                           [route("search-lab", "uav-2", 2.0, 21.0, (LAB_DOOR,))],
+                                           self.register.active_constraints(), 21.0)
+        self.assertEqual(attempts, ["search-lab/attempt-2"])
+
+    def test_investigation_success_is_separate_from_recovery(self):
+        task_id = self.incident.task_id
+        self.assertEqual(self.scheduler.tasks[task_id].task.status, TaskStatus.COMPLETED)
+        self.assertEqual(self.incident.state, IncidentState.CONFIRMED_DOWNED)
+
+    def test_closeout_lists_unresolved_incidents_after_search_success(self):
+        self.register.confirm_by_operator(self.confirm(self.incident_id), 20.0)
+        self.scheduler.schedule([make_uav("uav-2", 21.0)],
+                                [route("search-lab", "uav-2", 2.0, 21.0, (LAB_DOOR,))],
+                                self.register.active_constraints(), 21.0)
+        self.executor.start("search-lab/attempt-2", 21.2)
+        self.scheduler.record_evidence("search-lab/attempt-2", FactKind.VIEWS_DONE,
+                                       ViewsValue(frozenset({"lab-v1"})), "mock-search", 22.0, 22.0)
+        self.executor.send("search-lab/attempt-2", ReportKind.SUCCEEDED, 22.5, True)
+        lines = self.register.closeout_report(23.0)
+        self.assertEqual(lines[0], "search: 1 of 1 search task(s) completed")
+        self.assertTrue(any(line.startswith(f"UNRESOLVED incident {self.other_id}") for line in lines))
+        self.assertIn(f"recovered incidents: {self.incident_id}", lines)
+        self.assertEqual(self.scheduler.events[-1]["unresolved_incidents"], [self.other_id])
 
 
 class ReportChecks(unittest.TestCase):

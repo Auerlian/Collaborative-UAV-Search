@@ -12,7 +12,7 @@ from enum import Enum
 from coordination_kernel import TERMINAL, BooleanValue, FactKind, Phase, lose_contact
 from mission_models import (
     CheckKind, Condition, ConstraintKind, EvidenceOrigin, Goal, OperatingConstraint, Provenance, Risk,
-    RiskSeverity, RiskStatus, Stamp, Task, TaskKind,
+    RiskSeverity, RiskStatus, Stamp, Task, TaskKind, TaskStatus,
 )
 from task_assignment import FINISHED
 
@@ -56,7 +56,8 @@ class IncidentState(str, Enum):
     CONTACT_LOST = "contact_lost"  # Messages stopped. Not a failure.
     CONFIRMED_DOWNED = "confirmed_downed"  # A stand-off observation saw it down.
     INCONCLUSIVE = "inconclusive"  # An investigation looked and could not tell.
-    RECOVERED = "recovered"  # Contact restored or an operator confirmed recovery.
+    CONTACT_RESTORED = "contact_restored"  # Talking again, awaiting clearance.
+    RECOVERED = "recovered"  # An operator confirmed recovery and clearance.
 
 
 @dataclass
@@ -72,6 +73,7 @@ class Incident:
     task_id: str | None = None  # The investigation task, if one was requested.
     reason: str = "contact lost; not declared failed"
     observation_ids: list = field(default_factory=list)
+    in_contact: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,22 @@ class StandOffObservation:
 
 
 OUTCOMES = ("downed", "inconclusive")
+
+
+@dataclass(frozen=True)
+class OperatorConfirmation:
+    """A recorded statement by an operator.
+
+    Name an incident to confirm the UAV is recovered and its areas are clear;
+    this lifts every keep-out of that incident and nothing else. Or name
+    `risk_ids` that belong to no incident, for example a doorway checked by hand.
+    """
+    id: str
+    operator_id: str
+    confirmed_at: Stamp
+    note: str
+    incident_id: str | None = None
+    risk_ids: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -136,9 +154,15 @@ class RiskRegister:
     one timeline for the run.
     """
 
-    def __init__(self, scheduler, collaboration=None) -> None:
+    def __init__(self, scheduler, collaboration=None, authorised_operators=(),
+                 clearance_max_age_s: float = 10.0) -> None:
+        if clearance_max_age_s <= 0:
+            raise RiskError("clearance_max_age_s must be positive seconds")
         self.scheduler = scheduler
         self.collaboration = collaboration  # Optional; stops retries after Abort/Complete.
+        self.authorised_operators = frozenset(authorised_operators)
+        self.clearance_max_age_s = clearance_max_age_s
+        self.reviews: dict = {}      # Risk ID -> why it needs review.
         self.risks: dict = {}        # Risk ID -> latest Risk record.
         self.rules: dict = {}        # Risk ID -> rule name.
         self.constraints: dict = {}  # Risk ID -> active OperatingConstraint.
@@ -146,6 +170,8 @@ class RiskRegister:
         self.incidents: dict = {}    # Incident ID -> Incident.
         self.risk_incident: dict = {}  # Risk ID -> incident ID, for incident risks.
         self.revision = 0
+        if self.collaboration is not None:
+            self.collaboration.incident_ids_at_closeout = self.unresolved_incident_ids
 
     def log(self, now: float, event: str, **details) -> None:
         self.scheduler.log(now, event, **details)
@@ -196,6 +222,7 @@ class RiskRegister:
             affected_entity_ids=(report.entity_id,) if report.entity_id else (),
             evidence_ids=evidence, review_at=review_at)
         self.rules[risk_id] = report.rule
+        self.reviews.pop(risk_id, None)  # A new assessment answers any open review.
         action = "opened" if old is None or risk_id not in self.constraints else "updated"
         if risk_id not in self.constraints:
             self.constraints[risk_id] = OperatingConstraint(
@@ -250,7 +277,8 @@ class RiskRegister:
 
     # --- Incidents (RISK-R4) ---
 
-    def open_incident(self, uav_id: str, now: float) -> Incident | None:
+    def open_incident(self, uav_id: str) -> Incident | None:
+        """The UAV's incident that is not yet recovered, if any."""
         for incident in self.incidents.values():
             if incident.uav_id == uav_id and incident.state != IncidentState.RECOVERED:
                 return incident
@@ -263,8 +291,8 @@ class RiskRegister:
         reconciliation. The UAV is not declared failed, and its last known
         region gets a suspected-occupancy keep-out so nobody flies into it.
         """
-        current = self.open_incident(uav_id, now)
-        if current is not None:
+        current = self.open_incident(uav_id)
+        if current is not None and not current.in_contact:
             self.log(now, "incident_ignored", incident=current.id, uav=uav_id,
                      reason="an incident is already open for this UAV")
             return current.id
@@ -274,11 +302,19 @@ class RiskRegister:
             self._mark_unreconciled(uav_id, now)
         attempts = tuple(e.proposal.key.assignment for e in self.scheduler.ledger
                          if e.proposal.key.uav == uav_id and e.phase == Phase.RECONCILE)
-        incident = Incident(f"incident-{uav_id}-{len(self.incidents) + 1}", uav_id,
-                            IncidentState.CONTACT_LOST, now, last_region_id, attempts)
-        self.incidents[incident.id] = incident
-        self.log(now, "incident_opened", incident=incident.id, uav=uav_id, state=incident.state.value,
-                 last_region=last_region_id, attempts=list(attempts), reason=incident.reason)
+        if current is None:
+            incident = Incident(f"incident-{uav_id}-{len(self.incidents) + 1}", uav_id,
+                                IncidentState.CONTACT_LOST, now, last_region_id, attempts)
+            self.incidents[incident.id] = incident
+            self.log(now, "incident_opened", incident=incident.id, uav=uav_id, state=incident.state.value,
+                     last_region=last_region_id, attempts=list(attempts), reason=incident.reason)
+        else:
+            incident = current
+            incident.in_contact = False
+            incident.last_region_id = last_region_id
+            incident.attempt_ids = tuple(dict.fromkeys(incident.attempt_ids + attempts))
+            if incident.state == IncidentState.CONTACT_RESTORED:
+                self._set_state(incident, IncidentState.CONTACT_LOST, "contact lost again", now)
         report = RiskReport("lost_contact", last_region_id, CONTACT_MONITOR,
                             f"contact-gap:{uav_id}:{now}", self.scheduler.stamp(now),
                             f"contact with {uav_id} lost; it may still be in {last_region_id}",
@@ -304,19 +340,22 @@ class RiskRegister:
 
     def contact_restored(self, uav_id: str, now: float, running_attempt: str | None = None,
                          buffered=()) -> list:
-        """The UAV is talking again. Its keep-outs stay until cleared (see clear_restriction).
+        """Restore contact. The UAV's keep-outs still need operator clearance.
 
         Returns the collaboration's results for any buffered items.
         """
         results = []
         if self.collaboration is not None:
             results = self.collaboration.reconnect(uav_id, now, running_attempt, buffered)
-        incident = self.open_incident(uav_id, now)
+        incident = self.open_incident(uav_id)
+        if incident is not None:
+            incident.in_contact = True
         if incident is not None and incident.state == IncidentState.CONFIRMED_DOWNED:
             self.log(now, "incident_contact_restored", incident=incident.id, uav=uav_id,
                      reason="seen down; an operator must confirm recovery")
         elif incident is not None:
-            self._set_state(incident, IncidentState.RECOVERED, "contact restored", now)
+            self._set_state(incident, IncidentState.CONTACT_RESTORED,
+                            "contact restored; awaiting operator clearance", now)
             if incident.task_id is not None:
                 self.scheduler.withdraw(incident.task_id, f"{uav_id} is back in contact", now)
         # A resumed attempt may now be inside a keep-out.
@@ -347,6 +386,8 @@ class RiskRegister:
             problem = "unknown incident"
         elif incident.state == IncidentState.RECOVERED:
             problem = "incident is already recovered"
+        elif incident.state == IncidentState.CONTACT_RESTORED:
+            problem = "contact is restored; awaiting operator clearance"
         elif standoff_region_id in self.blocked_routes():
             problem = f"stand-off point {standoff_region_id} is inside a keep-out"
         elif incident.task_id is not None:
@@ -375,7 +416,9 @@ class RiskRegister:
         """After a scheduling round, show why an incident still has no Investigator."""
         for incident_id in sorted(self.incidents):
             incident = self.incidents[incident_id]
-            if incident.state == IncidentState.RECOVERED or incident.task_id is None:
+            if incident.state in (IncidentState.CONTACT_RESTORED, IncidentState.RECOVERED):
+                continue
+            if incident.task_id is None:
                 continue
             if self.scheduler.active_attempt(task_id=incident.task_id) is not None:
                 continue
@@ -456,6 +499,8 @@ class RiskRegister:
             return "evaluation-only evidence cannot confirm an incident"
         if observation.outcome not in OUTCOMES:
             return f"outcome must be one of {OUTCOMES}"
+        if incident.state == IncidentState.CONFIRMED_DOWNED and observation.outcome == "inconclusive":
+            return "incident is already confirmed downed"
         if observation.outcome == "downed" and not observation.region_id:
             return "a downed outcome must name the region where the UAV was seen"
         problem = self._time_problem(observation.captured_at, now)
@@ -485,15 +530,23 @@ class RiskRegister:
             else:
                 self.log(now, "risk_clearance_refused", risk=risk_id, reason=problem, **details)
             return "refused: " + problem
-        risk = self.risks[risk_id]
-        source = Provenance(clearance.producer, clearance.observed_at, risk.provenance.revision + 1)
-        self.risks[risk_id] = replace(risk, status=RiskStatus.CLEARED, provenance=source,
-                                      evidence_ids=risk.evidence_ids + (clearance.evidence_id,))
-        constraint = self.constraints.pop(risk_id)
-        still = self.blocked_routes().get(clearance.region_id, [])
-        self._record(risk_id, now, "cleared", region=clearance.region_id, reason=clearance.reason,
-                     constraint=constraint.id, still_blocked_by=still, **details)
+        self._lift(risk_id, clearance.producer, clearance.observed_at, clearance.evidence_id,
+                   clearance.reason, now)
         return "cleared"
+
+    def _lift(self, risk_id: str, source_name: str, observed_at: Stamp, evidence_id: str,
+              reason: str, now: float) -> None:
+        """Mark one risk cleared and remove only its keep-out."""
+        risk = self.risks[risk_id]
+        source = Provenance(source_name, observed_at, risk.provenance.revision + 1)
+        self.risks[risk_id] = replace(risk, status=RiskStatus.CLEARED, provenance=source,
+                                      evidence_ids=risk.evidence_ids + (evidence_id,))
+        constraint = self.constraints.pop(risk_id)
+        self.reviews.pop(risk_id, None)
+        region = constraint.region_id
+        self._record(risk_id, now, "cleared", region=region, reason=reason, constraint=constraint.id,
+                     evidence=evidence_id, source=source_name, observed_at=observed_at.seconds,
+                     still_blocked_by=self.blocked_routes().get(region, []))
 
     def _clearance_problem(self, clearance: Clearance, now: float) -> str | None:
         risk = self.risks.get(clearance.risk_id)
@@ -514,7 +567,128 @@ class RiskRegister:
             return problem
         if clearance.observed_at.seconds <= risk.provenance.observed_at.seconds:
             return "evidence is not newer than the risk assessment"
+        evidence_age = now - clearance.observed_at.seconds
+        if evidence_age > self.clearance_max_age_s:
+            self._request_review(clearance.risk_id, "clearance evidence expired", now)
+            return (f"evidence is {evidence_age:.1f} s old (limit {self.clearance_max_age_s:.1f} s); "
+                    "review needed")
         return None
+
+    # --- Review (RISK-R6) ---
+
+    def _request_review(self, risk_id: str, reason: str, now: float) -> None:
+        if self.reviews.get(risk_id) == reason:
+            return
+        self.reviews[risk_id] = reason
+        self._record(risk_id, now, "review_needed", reason=reason,
+                     note="the keep-out stays until new evidence or an operator clears it")
+
+    def check_reviews(self, now: float) -> list:
+        """Flag active risks whose assessment is past its review time. Nothing is cleared."""
+        due = []
+        for risk_id in sorted(self.constraints):
+            review_at = self.risks[risk_id].review_at
+            if review_at is not None and review_at.seconds <= now:
+                self._request_review(risk_id, f"assessment due for review at {review_at.seconds:.1f} s", now)
+                due.append(risk_id)
+        return due
+
+    # --- Operator confirmation (RISK-R6, RISK-R7) ---
+
+    def confirm_by_operator(self, confirmation: OperatorConfirmation, now: float) -> str:
+        """Lift keep-outs on an authorised operator's recorded word. All or nothing.
+
+        With an incident, the incident becomes recovered and its cut-off
+        attempts are closed, so their tasks can be offered again.
+        """
+        if not isinstance(confirmation, OperatorConfirmation):
+            raise RiskError("confirm_by_operator needs an OperatorConfirmation")
+        problem, risk_ids = self._confirmation_problem(confirmation, now)
+        if problem:
+            self.log(now, "operator_confirmation_refused", confirmation=confirmation.id,
+                     operator=confirmation.operator_id, incident=confirmation.incident_id,
+                     reason=problem)
+            for risk_id in risk_ids:
+                self._record(risk_id, now, "clearance_refused", reason=problem,
+                             evidence=confirmation.id, source=confirmation.operator_id)
+            return "refused: " + problem
+        for risk_id in risk_ids:
+            self._lift(risk_id, confirmation.operator_id, confirmation.confirmed_at,
+                       confirmation.id, confirmation.note, now)
+        self.log(now, "operator_confirmation_recorded", confirmation=confirmation.id,
+                 operator=confirmation.operator_id, incident=confirmation.incident_id,
+                 risks=risk_ids, note=confirmation.note)
+        if confirmation.incident_id is not None:
+            self._recover(self.incidents[confirmation.incident_id], confirmation, now)
+        return "confirmed"
+
+    def _confirmation_problem(self, confirmation: OperatorConfirmation, now: float) -> tuple:
+        """Return (problem or None, risk IDs it would lift)."""
+        if confirmation.operator_id not in self.authorised_operators:
+            return f"{confirmation.operator_id} is not an authorised operator", []
+        problem = self._time_problem(confirmation.confirmed_at, now)
+        if problem:
+            return problem, []
+        if (confirmation.incident_id is None) == (not confirmation.risk_ids):
+            return "name either an incident or risks without an incident", []
+        if confirmation.incident_id is not None:
+            incident = self.incidents.get(confirmation.incident_id)
+            if incident is None:
+                return f"unknown incident {confirmation.incident_id}", []
+            if incident.state == IncidentState.RECOVERED:
+                return f"{incident.id} is already recovered", []
+            risk_ids = [r for r in incident.risk_ids if r in self.constraints]
+        else:
+            risk_ids = list(confirmation.risk_ids)
+            if len(set(risk_ids)) != len(risk_ids):
+                return "confirmation contains duplicate risk IDs", []
+            for risk_id in risk_ids:
+                if risk_id not in self.constraints:
+                    return f"{risk_id} is not an active risk", []
+                if risk_id in self.risk_incident:
+                    return f"{risk_id} belongs to {self.risk_incident[risk_id]}; confirm that incident", []
+        for risk_id in risk_ids:
+            if confirmation.confirmed_at.seconds <= self.risks[risk_id].provenance.observed_at.seconds:
+                return f"confirmation is not newer than the assessment of {risk_id}", risk_ids
+        return None, risk_ids
+
+    def _recover(self, incident: Incident, confirmation: OperatorConfirmation, now: float) -> None:
+        self._set_state(incident, IncidentState.RECOVERED,
+                        f"operator {confirmation.operator_id} confirmed recovery ({confirmation.id})", now)
+        retry = self.collaboration.may_retry() if self.collaboration else True
+        for attempt_id in incident.attempt_ids:
+            self.scheduler.resolve_unreconciled(
+                attempt_id, f"operator confirmed {incident.uav_id} stopped ({confirmation.id})", now, retry)
+        if incident.task_id is not None:
+            self.scheduler.withdraw(incident.task_id, f"{incident.id} recovered", now)
+
+    # --- Closeout (RISK-R7) ---
+
+    def unresolved_incidents(self) -> list:
+        return [i for _, i in sorted(self.incidents.items()) if i.state != IncidentState.RECOVERED]
+
+    def unresolved_incident_ids(self) -> list:
+        return [incident.id for incident in self.unresolved_incidents()]
+
+    def closeout_report(self, now: float) -> list:
+        """Search progress and recovery outcome, reported side by side. Returns text lines."""
+        tasks = [e for e in self.scheduler.tasks.values() if e.task.kind != TaskKind.INVESTIGATE_UAV]
+        done = sum(1 for e in tasks if e.task.status == TaskStatus.COMPLETED)
+        lines = [f"search: {done} of {len(tasks)} search task(s) completed"]
+        if self.collaboration is not None:
+            lines.append(f"search: objective met by {self.collaboration.objective_met_by or 'nothing'}")
+        unresolved = self.unresolved_incidents()
+        for incident in unresolved:
+            lines.append(f"UNRESOLVED incident {incident.id}: {incident.uav_id} {incident.state.value}, "
+                         f"{incident.reason}")
+        recovered = [i.id for _, i in sorted(self.incidents.items()) if i.state == IncidentState.RECOVERED]
+        if recovered:
+            lines.append("recovered incidents: " + ", ".join(recovered))
+        for region, risk_ids in sorted(self.blocked_routes().items()):
+            lines.append(f"still blocked: {region} by {', '.join(risk_ids)}")
+        self.log(now, "risk_closeout", unresolved_incidents=[i.id for i in unresolved],
+                 recovered_incidents=recovered, blocked=self.blocked_routes())
+        return lines
 
     # --- Combined view (RISK-R2) ---
 
