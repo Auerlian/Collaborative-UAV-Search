@@ -354,6 +354,7 @@ class Collaboration:
         self.closeout: Signal | None = None  # ABORT or COMPLETE once sent.
         self.mission: Mission | None = None  # Created by Start.
         self.fleet_closed: bool | None = None  # True: all acked and quiet. False: timed out.
+        self.incident_ids_at_closeout = None  # Optional reader supplied by the risk register.
 
     @property
     def run(self) -> str:
@@ -881,8 +882,8 @@ class Collaboration:
     def check_closeout(self, now: float) -> str:
         """Close the fleet when every UAV acknowledged and no attempt or contact gap is left.
 
-        After `closeout_timeout_s` the closeout ends anyway and lists the
-        missing acknowledgements and unresolved incidents. Returns the state.
+        After `closeout_timeout_s` the closeout ends anyway. Either outcome
+        records missing acknowledgements, unresolved attempts and known incidents.
         """
         if self.closeout is None:
             return "no closeout"
@@ -899,9 +900,11 @@ class Collaboration:
         self.fleet_closed = not (missing or unresolved or out_of_contact)
         self.mission = replace(self.mission, status=CLOSEOUT_STATUS[self.closeout])
         event = "mission_closed" if self.fleet_closed else "closeout_timed_out"
+        incidents = self.incident_ids_at_closeout() if self.incident_ids_at_closeout else []
         self.log(now, event, signal=self.closeout.value, status=self.mission.status.value,
                  objective_met_by=self.objective_met_by, missing_acks=missing,
-                 unresolved_attempts=unresolved, contact_lost=out_of_contact)
+                 unresolved_attempts=unresolved, contact_lost=out_of_contact,
+                 unresolved_incidents=incidents)
         return "closed" if self.fleet_closed else "timed out"
 
     # --- Scheduling ---

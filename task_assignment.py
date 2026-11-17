@@ -205,6 +205,7 @@ class TaskScheduler:
         self.events: list = []
         self.retry_after_stop: dict = {}  # Attempt ID -> True if the task may be retried.
         self.excluded_uavs: dict = {}  # Task ID -> {UAV ID: reason}; see exclude_uav.
+        self.attempt_regions: dict = {}  # Attempt ID -> regions on its route and goal.
 
     def stamp(self, seconds: float) -> Stamp:
         return Stamp(seconds, self.clock_id)
@@ -303,7 +304,7 @@ class TaskScheduler:
         problem = self._route_problem(route, now)
         if problem:
             return problem
-        return self._restriction_problem(task, uav, route, constraints, now)
+        return self._restriction_problem(_route_regions(task, route), uav.id, constraints, now)
 
     def _uav_problem(self, task: Task, uav, now: float) -> str | None:
         if uav.health != HealthStatus.OPERATIONAL:
@@ -360,16 +361,12 @@ class TaskScheduler:
             return "route blocked" + (f": {route.reason}" if route.reason else "")
         return None
 
-    def _restriction_problem(self, task: Task, uav, route: RouteResult,
-                             constraints, now: float) -> str | None:
+    def _restriction_problem(self, regions, uav_id: str, constraints, now: float) -> str | None:
         """Check existing keep-out and reservation constraints on the goal and route regions."""
-        regions = set(route.region_ids)
-        if task.goal.region_id:
-            regions.add(task.goal.region_id)
         for constraint in constraints:
             if constraint.region_id not in regions:
                 continue
-            if constraint.applies_to_uav_ids and uav.id not in constraint.applies_to_uav_ids:
+            if constraint.applies_to_uav_ids and uav_id not in constraint.applies_to_uav_ids:
                 continue
             if constraint.kind not in (ConstraintKind.KEEP_OUT, ConstraintKind.REQUIRE_RESERVATION):
                 continue
@@ -412,7 +409,8 @@ class TaskScheduler:
             if pair in route_by_pair:
                 raise AssignmentError(f"Two route results for {pair}")
             route_by_pair[pair] = route
-        self._refresh_active_routes(route_by_pair, now)
+        constraints = tuple(constraints)
+        self._refresh_active_routes(route_by_pair, constraints, now)
         candidates, rejected = [], {}
         for task_id in sorted(self.tasks):
             entry = self.tasks[task_id]
@@ -459,7 +457,7 @@ class TaskScheduler:
             self._defer(self.tasks[task_id], "no eligible UAV", reasons, now)
         return attempts
 
-    def _refresh_active_routes(self, routes: dict, now: float) -> None:
+    def _refresh_active_routes(self, routes: dict, constraints, now: float) -> None:
         """Apply newer planner answers to the exact attempt that is using them."""
         for execution in self.ledger:
             if execution.phase not in (Phase.PROPOSED, Phase.ACCEPTED, Phase.APPLIED):
@@ -468,6 +466,11 @@ class TaskScheduler:
             key = proposal.key
             if proposal.map_ref != self.map_ref:
                 self.cancel(key.assignment, "map changed", now)
+                continue
+            problem = self._restriction_problem(
+                self.attempt_regions[key.assignment], key.uav, constraints, now)
+            if problem:
+                self.cancel(key.assignment, problem, now)
                 continue
 
             route = routes.get((key.task, key.uav))
@@ -483,10 +486,15 @@ class TaskScheduler:
             if elapsed is None or (elapsed == 0 and route.valid is True):
                 continue
 
-            self.publish(fact_key, BooleanValue(route.valid is True), route.producer,
+            regions = _route_regions(self.tasks[key.task].task, route)
+            problem = (self._route_problem(route, now)
+                       or self._restriction_problem(regions, key.uav, constraints, now))
+            self.publish(fact_key, BooleanValue(problem is None), route.producer,
                          route.computed_at, now, execution=key)
-            if route.valid is not True:
-                self.cancel(key.assignment, self._route_problem(route, now), now)
+            if problem:
+                self.cancel(key.assignment, problem, now)
+            else:
+                self.attempt_regions[key.assignment] = regions
 
     def _log_stopping(self, entry: TaskEntry, now: float) -> None:
         """Make it visible that a task is held because its attempt has not confirmed a stop."""
@@ -534,6 +542,7 @@ class TaskScheduler:
             self.log(now, "allocation_refused", task=task.id, uav=uav.id, reason=str(refusal))
             return None
         self.ledger = ledger
+        self.attempt_regions[attempt_id] = _route_regions(task, route)
         entry.attempts += 1
         entry.task = replace(task, status=TaskStatus.ASSIGNED)
         entry.reason = f"proposed to {uav.id}"
@@ -673,6 +682,45 @@ class TaskScheduler:
         self.log(now, "cancellation_requested", attempt=attempt_id, reason=reason, retry=retry)
         return "cancel requested"
 
+    def resolve_unreconciled(self, attempt_id: str, reason: str, now: float, retry: bool = True) -> str:
+        """Close an out-of-contact attempt as failed on a recorded outside confirmation.
+
+        Used when the UAV cannot report, for example after an operator confirms
+        it is disabled. Only an attempt waiting for reconciliation can be closed
+        this way. The task is offered again only if `retry` and attempts are left.
+        """
+        index = self.find_attempt(attempt_id)
+        if index is None:
+            return "refused: unknown attempt"
+        execution = self.ledger[index]
+        if execution.phase != Phase.RECONCILE:
+            return f"refused: attempt is {execution.phase.value}, not waiting for reconciliation"
+        stopped = replace(execution, phase=Phase.FAILED)
+        self._replace_attempt(index, stopped)
+        self.retry_after_stop[attempt_id] = retry
+        self.log(now, "assignment_resolved_without_report", attempt=attempt_id, reason=reason)
+        self._update_task(stopped, now)
+        return "resolved"
+
+    def withdraw(self, task_id: str, reason: str, now: float) -> str:
+        """Stop offering a task that is no longer needed, for example a finished investigation.
+
+        A waiting task is cancelled at once. A task with an unresolved attempt
+        is asked to stop without retry and keeps its owner until it confirms.
+        """
+        entry = self.tasks.get(task_id)
+        if entry is None:
+            return "refused: unknown task"
+        if entry.task.status in FINISHED:
+            return f"ignored: already {entry.task.status.value}"
+        owner = self.active_attempt(task_id=task_id)
+        if owner is not None:
+            return self.cancel(owner.proposal.key.assignment, reason, now, retry=False)
+        entry.task = replace(entry.task, status=TaskStatus.CANCELLED)
+        entry.reason = f"withdrawn: {reason}"
+        self.log(now, "task_withdrawn", task=task_id, reason=reason)
+        return "withdrawn"
+
     def summary(self) -> list:
         """Plain text lines for every task and every attempt that is not resolved."""
         lines = []
@@ -710,6 +758,14 @@ def _by_id(records, name: str) -> dict:
             raise AssignmentError(f"Duplicate {name} ID {record.id}")
         result[record.id] = record
     return result
+
+
+def _route_regions(task: Task, route: RouteResult) -> frozenset:
+    """The regions an attempt depends on: its route and its goal region."""
+    regions = set(route.region_ids)
+    if task.goal.region_id:
+        regions.add(task.goal.region_id)
+    return frozenset(regions)
 
 
 def _role_problem(task: Task, uav_id: str, allowed_roles: dict | None) -> str | None:
