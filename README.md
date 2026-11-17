@@ -54,6 +54,11 @@ Run `python3 role_assignment_example.py` to run one mock search with fixed roles
 Run `python3 collaboration_example.py` to play a mock teammate handoff and a mock contact gap followed by an abort.
 [Multi-agent collaboration](COLLABORATION.md) explains sightings, teammate verification, message priority, reconnects and the Start/Abort/Complete signals.
 
+## Risk management and rescue
+
+Run `python3 risk_example.py` to play a mock doorway with two blockers and a mock lost UAV that is investigated from a safe point and then recovered by an operator.
+[Risk management](RISK_MANAGEMENT.md) explains the restrictions, incident states, clearance rules and what is mocked.
+
 ## The six files
 
 | File | Purpose |
