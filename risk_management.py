@@ -6,13 +6,15 @@ Times are seconds on the scheduler's run clock. See RISK_MANAGEMENT.md.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from enum import Enum
 
-from coordination_kernel import TERMINAL, Phase
+from coordination_kernel import TERMINAL, BooleanValue, FactKind, Phase, lose_contact
 from mission_models import (
-    ConstraintKind, EvidenceOrigin, OperatingConstraint, Provenance, Risk, RiskSeverity, RiskStatus,
-    Stamp,
+    CheckKind, Condition, ConstraintKind, EvidenceOrigin, Goal, OperatingConstraint, Provenance, Risk,
+    RiskSeverity, RiskStatus, Stamp, Task, TaskKind,
 )
+from task_assignment import FINISHED
 
 
 class RiskError(ValueError):
@@ -35,10 +37,64 @@ class RiskRule:
     review_after_s: float | None
 
 
+# A stale pose is not in this table: the scheduler already refuses a UAV
+# whose pose is too old, and gives that as the reason.
 RULES = {
     "blocked_doorway": RiskRule("route-obstruction", RiskSeverity.HIGH, RiskStatus.CONFIRMED,
                                 operator_only=False, review_after_s=60.0),
+    # Contact loss only suggests the UAV may still be in its last known area.
+    "lost_contact": RiskRule("uav-contact-lost", RiskSeverity.HIGH, RiskStatus.SUSPECTED,
+                             operator_only=True, review_after_s=30.0),
+    "downed_uav": RiskRule("downed-uav-occupancy", RiskSeverity.CRITICAL, RiskStatus.CONFIRMED,
+                           operator_only=True, review_after_s=None),
 }
+
+CONTACT_MONITOR = "mission-control-contact"
+
+
+class IncidentState(str, Enum):
+    CONTACT_LOST = "contact_lost"  # Messages stopped. Not a failure.
+    CONFIRMED_DOWNED = "confirmed_downed"  # A stand-off observation saw it down.
+    INCONCLUSIVE = "inconclusive"  # An investigation looked and could not tell.
+    RECOVERED = "recovered"  # Contact restored or an operator confirmed recovery.
+
+
+@dataclass
+class Incident:
+    """One missing or downed UAV. `attempt_ids` are its attempts that were cut off."""
+    id: str
+    uav_id: str
+    state: IncidentState
+    opened_at_s: float
+    last_region_id: str
+    attempt_ids: tuple = ()
+    risk_ids: list = field(default_factory=list)
+    task_id: str | None = None  # The investigation task, if one was requested.
+    reason: str = "contact lost; not declared failed"
+    observation_ids: list = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class StandOffObservation:
+    """What an Investigator saw from its stand-off point.
+
+    `outcome` is "downed" or "inconclusive". `region_id` is where the downed
+    UAV was seen. `payload_ref` points at the producer's data, for example a
+    mock range/bearing reading; it is not a localisation result.
+    """
+    id: str
+    incident_id: str
+    attempt_id: str
+    observer_uav: str
+    producer: str
+    captured_at: Stamp
+    outcome: str
+    payload_ref: str
+    region_id: str | None = None
+    origin: EvidenceOrigin = EvidenceOrigin.OPERATIONAL
+
+
+OUTCOMES = ("downed", "inconclusive")
 
 
 @dataclass(frozen=True)
@@ -66,6 +122,11 @@ class Clearance:
     origin: EvidenceOrigin = EvidenceOrigin.OPERATIONAL
 
 
+def risk_id_for(report: RiskReport) -> str:
+    """The stable ID for a report. A different rule, source or UAV makes a separate risk."""
+    return f"{report.rule}:{report.producer}:{report.entity_id or 'world'}:{report.region_id}"
+
+
 class RiskRegister:
     """Risks, the keep-outs they cause and the history of each.
 
@@ -82,6 +143,8 @@ class RiskRegister:
         self.rules: dict = {}        # Risk ID -> rule name.
         self.constraints: dict = {}  # Risk ID -> active OperatingConstraint.
         self.history: dict = {}      # Risk ID -> list of event dicts, oldest first.
+        self.incidents: dict = {}    # Incident ID -> Incident.
+        self.risk_incident: dict = {}  # Risk ID -> incident ID, for incident risks.
         self.revision = 0
 
     def log(self, now: float, event: str, **details) -> None:
@@ -113,7 +176,7 @@ class RiskRegister:
             self.log(now, "risk_report_refused", rule=report.rule, region=report.region_id,
                      producer=report.producer, reason=problem)
             return "refused: " + problem
-        risk_id = f"{report.rule}:{report.producer}:{report.entity_id or 'world'}:{report.region_id}"
+        risk_id = risk_id_for(report)
         old = self.risks.get(risk_id)
         if old is not None and report.observed_at.seconds < old.provenance.observed_at.seconds:
             self.log(now, "risk_report_ignored", risk=risk_id,
@@ -184,6 +247,223 @@ class RiskRegister:
             self.scheduler.cancel(key.assignment, f"route closed by {risk_id}", now, retry=retry)
             stopped.append(key.assignment)
         return stopped
+
+    # --- Incidents (RISK-R4) ---
+
+    def open_incident(self, uav_id: str, now: float) -> Incident | None:
+        for incident in self.incidents.values():
+            if incident.uav_id == uav_id and incident.state != IncidentState.RECOVERED:
+                return incident
+        return None
+
+    def contact_lost(self, uav_id: str, last_region_id: str, now: float) -> str:
+        """Open an incident for a UAV that stopped talking. Returns the incident ID.
+
+        With a collaboration, its lose_contact marks the UAV's attempts for
+        reconciliation. The UAV is not declared failed, and its last known
+        region gets a suspected-occupancy keep-out so nobody flies into it.
+        """
+        current = self.open_incident(uav_id, now)
+        if current is not None:
+            self.log(now, "incident_ignored", incident=current.id, uav=uav_id,
+                     reason="an incident is already open for this UAV")
+            return current.id
+        if self.collaboration is not None:
+            self.collaboration.lose_contact(uav_id, now)
+        else:
+            self._mark_unreconciled(uav_id, now)
+        attempts = tuple(e.proposal.key.assignment for e in self.scheduler.ledger
+                         if e.proposal.key.uav == uav_id and e.phase == Phase.RECONCILE)
+        incident = Incident(f"incident-{uav_id}-{len(self.incidents) + 1}", uav_id,
+                            IncidentState.CONTACT_LOST, now, last_region_id, attempts)
+        self.incidents[incident.id] = incident
+        self.log(now, "incident_opened", incident=incident.id, uav=uav_id, state=incident.state.value,
+                 last_region=last_region_id, attempts=list(attempts), reason=incident.reason)
+        report = RiskReport("lost_contact", last_region_id, CONTACT_MONITOR,
+                            f"contact-gap:{uav_id}:{now}", self.scheduler.stamp(now),
+                            f"contact with {uav_id} lost; it may still be in {last_region_id}",
+                            entity_id=uav_id)
+        self._open_for_incident(incident, report, now)
+        return incident.id
+
+    def _mark_unreconciled(self, uav_id: str, now: float) -> None:
+        """Without a collaboration, do what its lose_contact does to the attempts."""
+        ledger = list(self.scheduler.ledger)
+        for index, execution in enumerate(ledger):
+            if execution.proposal.key.uav == uav_id and execution.phase not in TERMINAL:
+                ledger[index] = lose_contact(execution)
+                self.log(now, "attempt_unreconciled", uav=uav_id,
+                         attempt=execution.proposal.key.assignment, phase_before=execution.phase.value)
+        self.scheduler.ledger = tuple(ledger)
+
+    def _open_for_incident(self, incident: Incident, report: RiskReport, now: float) -> None:
+        risk_id = risk_id_for(report)
+        self.risk_incident[risk_id] = incident.id
+        if self.open_restriction(report, now) in ("opened", "updated") and risk_id not in incident.risk_ids:
+            incident.risk_ids.append(risk_id)
+
+    def contact_restored(self, uav_id: str, now: float, running_attempt: str | None = None,
+                         buffered=()) -> list:
+        """The UAV is talking again. Its keep-outs stay until cleared (see clear_restriction).
+
+        Returns the collaboration's results for any buffered items.
+        """
+        results = []
+        if self.collaboration is not None:
+            results = self.collaboration.reconnect(uav_id, now, running_attempt, buffered)
+        incident = self.open_incident(uav_id, now)
+        if incident is not None and incident.state == IncidentState.CONFIRMED_DOWNED:
+            self.log(now, "incident_contact_restored", incident=incident.id, uav=uav_id,
+                     reason="seen down; an operator must confirm recovery")
+        elif incident is not None:
+            self._set_state(incident, IncidentState.RECOVERED, "contact restored", now)
+            if incident.task_id is not None:
+                self.scheduler.withdraw(incident.task_id, f"{uav_id} is back in contact", now)
+        # A resumed attempt may now be inside a keep-out.
+        for risk_id in sorted(self.constraints):
+            self.stop_affected_work(risk_id, now)
+        return results
+
+    def _set_state(self, incident: Incident, state: IncidentState, reason: str, now: float,
+                   **details) -> None:
+        incident.state = state
+        incident.reason = reason
+        self.log(now, "incident_" + state.value, incident=incident.id, uav=incident.uav_id,
+                 reason=reason, **details)
+
+    # --- Investigation (RISK-R5) ---
+
+    def request_investigation(self, incident_id: str, standoff_region_id: str, viewpoint_id: str,
+                              now: float, priority: int = 0, max_attempts: int = 1) -> str:
+        """Ask for an Investigator to look from a stand-off point. Returns the task ID or a refusal.
+
+        The task goes to the scheduler, which only offers it to a UAV with the
+        stand-off observation routine's capabilities and a valid route that
+        avoids every keep-out, including the suspected area itself.
+        """
+        incident = self.incidents.get(incident_id)
+        problem = None
+        if incident is None:
+            problem = "unknown incident"
+        elif incident.state == IncidentState.RECOVERED:
+            problem = "incident is already recovered"
+        elif standoff_region_id in self.blocked_routes():
+            problem = f"stand-off point {standoff_region_id} is inside a keep-out"
+        elif incident.task_id is not None:
+            entry = self.scheduler.tasks[incident.task_id]
+            if entry.task.status not in FINISHED:
+                problem = f"investigation {incident.task_id} is already open"
+        if problem:
+            self.log(now, "investigation_refused", incident=incident_id, reason=problem)
+            return "refused: " + problem
+        number = sum(1 for task_id in self.scheduler.tasks if task_id.startswith(f"investigate-{incident_id}"))
+        task_id = f"investigate-{incident_id}" + (f"-{number + 1}" if number else "")
+        task = Task(
+            id=task_id, kind=TaskKind.INVESTIGATE_UAV,
+            goal=Goal(region_id=standoff_region_id, target_id=incident.uav_id, viewpoint_ids=(viewpoint_id,)),
+            priority=priority, required_capabilities=frozenset(), preconditions=(), ongoing_guards=(),
+            completion_criteria=(Condition(f"{task_id}-observed", CheckKind.INCIDENT_OBSERVED, task_id),),
+            created=Provenance("mission-control-risk", self.scheduler.stamp(now), 1),
+            max_attempts=max_attempts)
+        self.scheduler.add_task(task, now)
+        incident.task_id = task_id
+        self.log(now, "investigation_requested", incident=incident_id, task=task_id,
+                 standoff_region=standoff_region_id, viewpoint=viewpoint_id)
+        return task_id
+
+    def note_waiting_investigations(self, now: float) -> None:
+        """After a scheduling round, show why an incident still has no Investigator."""
+        for incident_id in sorted(self.incidents):
+            incident = self.incidents[incident_id]
+            if incident.state == IncidentState.RECOVERED or incident.task_id is None:
+                continue
+            if self.scheduler.active_attempt(task_id=incident.task_id) is not None:
+                continue
+            entry = self.scheduler.tasks[incident.task_id]
+            reason = entry.reason
+            uav_reasons = self._latest_deferral(incident.task_id)
+            if uav_reasons:
+                reason += " (" + "; ".join(f"{u}: {r}" for u, r in sorted(uav_reasons.items())) + ")"
+            incident.reason = f"no investigation running: {reason}"
+            self.log(now, "incident_unresolved", incident=incident_id, task=incident.task_id,
+                     state=incident.state.value, reason=reason)
+
+    def _latest_deferral(self, task_id: str) -> dict:
+        for event in reversed(self.scheduler.events):
+            if event["event"] == "task_deferred" and event.get("task") == task_id:
+                return event.get("uavs", {})
+        return {}
+
+    def observe_incident(self, observation: StandOffObservation, now: float) -> str:
+        """Use one stand-off observation. Returns the result.
+
+        "downed" confirms the incident and closes the region where the UAV was
+        seen. "inconclusive" keeps the incident open. Either way the existing
+        keep-outs stay. The observation is also the attempt's completion
+        evidence: true for "downed", false for "inconclusive".
+        """
+        problem = self._observation_problem(observation, now)
+        if problem:
+            self.log(now, "incident_observation_refused", incident=observation.incident_id,
+                     observation=observation.id, reason=problem)
+            return "refused: " + problem
+        incident = self.incidents[observation.incident_id]
+        downed = observation.outcome == "downed"
+        recorded = self.scheduler.record_evidence(
+            observation.attempt_id, FactKind.INCIDENT_OBSERVED, BooleanValue(downed),
+            observation.producer, observation.captured_at.seconds, now)
+        if recorded != "recorded":
+            self.log(now, "incident_observation_refused", incident=incident.id,
+                     observation=observation.id, reason=recorded)
+            return recorded
+        incident.observation_ids.append(observation.id)
+        details = {"observation": observation.id, "observer": observation.observer_uav,
+                   "payload": observation.payload_ref}
+        if not downed:
+            self._set_state(incident, IncidentState.INCONCLUSIVE,
+                            "stand-off observation was inconclusive; keep-outs stay", now, **details)
+            return "inconclusive"
+        self._set_state(incident, IncidentState.CONFIRMED_DOWNED,
+                        f"seen down in {observation.region_id}", now, **details)
+        report = RiskReport("downed_uav", observation.region_id, observation.producer, observation.id,
+                            observation.captured_at, f"{incident.uav_id} seen down in {observation.region_id}",
+                            entity_id=incident.uav_id)
+        self._open_for_incident(incident, report, now)
+        self.log(now, "recovery_requested", incident=incident.id, uav=incident.uav_id,
+                 region=observation.region_id, note="physical recovery is done by an operator")
+        return "confirmed_downed"
+
+    def _observation_problem(self, observation: StandOffObservation, now: float) -> str | None:
+        if not isinstance(observation, StandOffObservation):
+            raise RiskError("observe_incident needs a StandOffObservation")
+        incident = self.incidents.get(observation.incident_id)
+        if incident is None:
+            return "unknown incident"
+        if incident.state == IncidentState.RECOVERED:
+            return "incident is already recovered"
+        index = self.scheduler.find_attempt(observation.attempt_id)
+        if index is None:
+            return "unknown attempt"
+        execution = self.scheduler.ledger[index]
+        key = execution.proposal.key
+        if key.task != incident.task_id:
+            return f"{observation.attempt_id} is not this incident's investigation"
+        if execution.phase != Phase.APPLIED:
+            return f"attempt is {execution.phase.value}, not running"
+        if observation.observer_uav != key.uav:
+            return f"{observation.observer_uav} is not running {observation.attempt_id}"
+        if observation.origin != EvidenceOrigin.OPERATIONAL:
+            return "evaluation-only evidence cannot confirm an incident"
+        if observation.outcome not in OUTCOMES:
+            return f"outcome must be one of {OUTCOMES}"
+        if observation.outcome == "downed" and not observation.region_id:
+            return "a downed outcome must name the region where the UAV was seen"
+        problem = self._time_problem(observation.captured_at, now)
+        if problem:
+            return problem
+        if observation.captured_at.seconds < execution.applied_at.seconds:
+            return "captured before the investigation started"
+        return None
 
     # --- Clearing (RISK-R2) ---
 

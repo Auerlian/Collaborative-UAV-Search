@@ -673,6 +673,25 @@ class TaskScheduler:
         self.log(now, "cancellation_requested", attempt=attempt_id, reason=reason, retry=retry)
         return "cancel requested"
 
+    def withdraw(self, task_id: str, reason: str, now: float) -> str:
+        """Stop offering a task that is no longer needed, for example a finished investigation.
+
+        A waiting task is cancelled at once. A task with an unresolved attempt
+        is asked to stop without retry and keeps its owner until it confirms.
+        """
+        entry = self.tasks.get(task_id)
+        if entry is None:
+            return "refused: unknown task"
+        if entry.task.status in FINISHED:
+            return f"ignored: already {entry.task.status.value}"
+        owner = self.active_attempt(task_id=task_id)
+        if owner is not None:
+            return self.cancel(owner.proposal.key.assignment, reason, now, retry=False)
+        entry.task = replace(entry.task, status=TaskStatus.CANCELLED)
+        entry.reason = f"withdrawn: {reason}"
+        self.log(now, "task_withdrawn", task=task_id, reason=reason)
+        return "withdrawn"
+
     def summary(self) -> list:
         """Plain text lines for every task and every attempt that is not resolved."""
         lines = []
