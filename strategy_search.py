@@ -154,3 +154,204 @@ def describe(score: dict) -> str:
     time = score["mean_elapsed_s"]
     shown = "no successes" if time is None else f"mean {time:.2f} s"
     return f"{score['successes']}/{len(score['runs'])} resolved, {shown}, {score['role_changes']} role changes"
+
+
+# --- Breeding ---
+
+def random_genes(rng: Random) -> dict:
+    return {key: rng.choice(values) for key, values in GENES.items()}
+
+
+def child_genes(parents: list, rng: Random) -> tuple:
+    """Mix two parents gene by gene, then change one gene. Returns (genes, parent IDs)."""
+    first, second = rng.sample(parents, 2) if len(parents) > 1 else (parents[0], parents[0])
+    genes = {}
+    for key in GENES:
+        genes[key] = rng.choice((first, second))["settings"][key]
+    key = rng.choice(list(GENES))
+    genes[key] = rng.choice([value for value in GENES[key] if value != genes[key]])
+    return genes, sorted({first["id"], second["id"]})
+
+
+class Search:
+    """One experiment's state: the candidates raced so far and the record being built."""
+
+    def __init__(self, config: RaceConfig, record: dict, cancel: Event | None, progress) -> None:
+        self.config = config
+        self.record = record
+        self.cancel = cancel
+        self.progress = progress
+        self.rng = Random(config.seed)
+        self.development = development_set(config)
+        self.by_genome = {}  # Canonical genome -> candidate dict, so each behaviour races once.
+
+    def check_stop(self) -> None:
+        if self.cancel is not None and self.cancel.is_set():
+            raise InterruptedError("experiment stopped")
+
+    def add(self, settings: StrategySettings, generation: int, source: str,
+            parents=(), hypothesis: str | None = None) -> dict | None:
+        """Race a new candidate on the development set. Returns None for a duplicate."""
+        key = genome(settings)
+        if key in self.by_genome:
+            return None
+        self.check_stop()
+        candidate = {"id": f"g{generation}-c{len(self.record['candidates']) + 1}",
+                     "generation": generation, "source": source, "parents": list(parents),
+                     "settings": asdict(settings)}
+        if hypothesis is not None:
+            candidate["hypothesis"] = hypothesis
+        score = evaluate(settings, self.development, self.config.switch_s, self.cancel)
+        candidate["development"] = score
+        self.record["races_run"] += len(self.development)
+        self.by_genome[key] = candidate
+        self.record["candidates"].append(candidate)
+        if self.progress is not None:
+            self.progress(self.record)
+        return candidate
+
+    def ranked(self) -> list:
+        return sorted(self.record["candidates"], key=lambda c: (rank(c["development"]), c["id"]))
+
+    def first_generation(self, starters: list) -> list:
+        """The starting strategies, then random settings until the population is full."""
+        new = [c for c in (self.add(*item) for item in starters) if c]
+        tries = 0
+        while len(new) < self.config.population and tries < 50:
+            tries += 1
+            genes = random_genes(self.rng)
+            settings = StrategySettings(f"random {len(self.record['candidates']) + 1}", **genes)
+            candidate = self.add(settings, 0, "random")
+            if candidate:
+                new.append(candidate)
+        return new
+
+    def next_generation(self, generation: int) -> list:
+        """Children of the two best candidates so far. The parents stay on the leaderboard."""
+        parents = self.ranked()[:2]
+        new, tries = [], 0
+        while len(new) < self.config.population and tries < 20 * self.config.population:
+            tries += 1
+            genes, parent_ids = child_genes(parents, self.rng)
+            settings = StrategySettings(f"child {len(self.record['candidates']) + 1}", **genes)
+            candidate = self.add(settings, generation, "child", parent_ids)
+            if candidate:
+                new.append(candidate)
+        return new
+
+    def log_generation(self, generation: int, new: list) -> None:
+        leader = self.ranked()[0]
+        self.record["generations"].append({
+            "generation": generation, "new_candidates": [c["id"] for c in new],
+            "leader": leader["id"], "leader_result": describe(leader["development"]),
+            "leader_runs": leader["development"]["runs"],
+            "note": "" if new else "no unused settings found; search space is exhausted",
+        })
+
+
+def run_experiment(config: RaceConfig, incumbent: StrategySettings = DYNAMIC_BASELINE,
+                   proposals=(), parent_run: str | None = None, cancel: Event | None = None,
+                   progress=None) -> dict:
+    """Run one bounded experiment and return its record (also when stopped early).
+
+    `proposals` is a list of (StrategySettings, hypothesis text), already
+    checked by load_proposal. They race exactly like bred candidates.
+    """
+    if len(proposals) > MAX_PROPOSALS:
+        raise ValueError(f"At most {MAX_PROPOSALS} proposals per run")
+    record = new_record(config, incumbent, proposals, parent_run)
+    search = Search(config, record, cancel, progress)
+    try:
+        starters = [(incumbent, 0, "incumbent"), (FIXED_BASELINE, 0, "baseline"),
+                    (DYNAMIC_BASELINE, 0, "baseline")]
+        starters += [(settings, 0, "proposal", (), text) for settings, text in proposals]
+        new = search.first_generation(starters)
+        search.log_generation(0, new)
+        for generation in range(1, config.generations + 1):
+            new = search.next_generation(generation)
+            search.log_generation(generation, new)
+            if not new:
+                break
+        decide(search, incumbent)
+        record["diagnostics"] = evaluate(incumbent_settings(record), [fixture(n, 0) for n in DIAGNOSTICS],
+                                         config.switch_s, cancel)
+        record["status"] = "complete"
+    except (InterruptedError, KeyboardInterrupt):
+        record["status"] = "stopped"
+        record["selected_strategy"] = asdict(incumbent)
+        record["selected_from"] = "incumbent"
+        record["stop_note"] = "Stopped early. Partial results are kept; the current strategy is unchanged."
+    return record
+
+
+def new_record(config: RaceConfig, incumbent: StrategySettings, proposals, parent_run) -> dict:
+    run_text = json.dumps([asdict(config), asdict(incumbent), [asdict(p) for p, _ in proposals],
+                           parent_run], sort_keys=True)
+    return {
+        "format": FORMAT,
+        "run_id": hashlib.sha256(run_text.encode()).hexdigest()[:12],
+        "status": "running",
+        "config": asdict(config),
+        "context": context(config),
+        "parent_run": parent_run,
+        "incumbent": asdict(incumbent),
+        "development_scenarios": [s.key for s in development_set(config)],
+        "validation_scenarios": [s.key for s in validation_set(config)],
+        "candidates": [],
+        "generations": [],
+        "decisions": [],
+        "selected_strategy": None,
+        "selected_from": None,
+        "races_run": 0,
+        "validation_note": VALIDATION_NOTE,
+        "limits": LIMITS,
+    }
+
+
+def incumbent_settings(record: dict) -> StrategySettings:
+    return parse_settings(record["selected_strategy"])
+
+
+def decide(search: Search, incumbent: StrategySettings) -> None:
+    """Validate the best few candidates and the proposals, then keep or replace the incumbent."""
+    record, config = search.record, search.config
+    validation = validation_set(config)
+    current = search.by_genome[genome(incumbent)]
+    current_rank = rank(current["development"])
+    incumbent_validation = evaluate(incumbent, validation, config.switch_s, search.cancel)
+    record["races_run"] += len(validation)
+    record["incumbent_validation"] = incumbent_validation
+    better = [c for c in search.ranked()
+              if rank(c["development"]) < current_rank and c is not current]
+    chosen = better[:config.finalists]
+    chosen += [c for c in record["candidates"] if c["source"] == "proposal" and c not in chosen]
+    selected = None
+    for candidate in sorted(chosen, key=lambda c: (rank(c["development"]), c["id"])):
+        decision = {"candidate": candidate["id"], "source": candidate["source"],
+                    "development": describe(candidate["development"]),
+                    "incumbent_development": describe(current["development"])}
+        if candidate is current or rank(candidate["development"]) >= current_rank:
+            decision.update(accepted=False, reason="not better than the incumbent on the development scenarios")
+            record["decisions"].append(decision)
+            continue
+        search.check_stop()
+        settings = parse_settings(candidate["settings"])
+        score = evaluate(settings, validation, config.switch_s, search.cancel)
+        record["races_run"] += len(validation)
+        passed, reason = validation_check(score, incumbent_validation)
+        decision.update(validation=score, accepted=passed and selected is None)
+        if passed and selected is not None:
+            reason += f"; not used because {selected['id']} ranked higher in development"
+        decision["reason"] = ("Accepted: " if decision["accepted"] else "Rejected: ") + reason
+        record["decisions"].append(decision)
+        if decision["accepted"]:
+            selected = candidate
+    if selected is None:
+        record["selected_strategy"] = asdict(incumbent)
+        record["selected_from"] = "incumbent"
+        record["decision_summary"] = "Kept the incumbent: no candidate passed both checks."
+    else:
+        record["selected_strategy"] = selected["settings"]
+        record["selected_from"] = selected["id"]
+        record["decision_summary"] = f"Replaced the incumbent with {selected['id']}."
+
