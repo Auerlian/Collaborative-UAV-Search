@@ -355,3 +355,131 @@ def decide(search: Search, incumbent: StrategySettings) -> None:
         record["selected_from"] = selected["id"]
         record["decision_summary"] = f"Replaced the incumbent with {selected['id']}."
 
+
+# --- Saved runs, continuation, proposals and replay ---
+
+def save_run(record: dict, path: Path) -> None:
+    """Write the record through a temporary file so a crash never leaves half a file."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def load_run(path: Path) -> dict:
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or record.get("format") != FORMAT:
+        raise ValueError(f"{path} is not a {FORMAT} file")
+    return record
+
+
+def continuation(previous: dict, config: RaceConfig) -> StrategySettings:
+    """The strategy to start from, if the saved run is complete and comparable."""
+    if previous.get("status") != "complete":
+        raise ValueError(f"Run {previous.get('run_id')} is {previous.get('status')}; only a complete run can be continued")
+    now = context(config)
+    for key in ("model", "objective", "fixtures"):
+        if previous["context"].get(key) != now[key]:
+            raise ValueError(f"Run {previous['run_id']} has a different {key} "
+                             f"({previous['context'].get(key)} vs {now[key]}); its results are not comparable")
+    return parse_settings(previous["selected_strategy"])
+
+
+def load_proposal(path: Path) -> tuple:
+    """Read proposed settings (for example from a local LLM) as plain data.
+
+    Only the five supported settings, a name and a rationale are allowed. The
+    rationale is kept as a hypothesis to test; it never changes a rule and
+    nothing in the file is run as code.
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: a proposal must be a JSON object")
+    rationale = data.get("rationale", "")
+    if not isinstance(rationale, str) or len(rationale) > 1000:
+        raise ValueError(f"{path}: rationale must be text up to 1000 characters")
+    settings = {key: value for key, value in data.items() if key != "rationale"}
+    settings.setdefault("name", path.stem)
+    return parse_settings(settings), rationale
+
+
+def replay(record: dict) -> list:
+    """Race the fixed baseline, dynamic baseline and selected strategy again from the saved settings.
+
+    Returns one line per scenario and checks the selected strategy's results
+    still match the saved ones.
+    """
+    config = parse_config(record["config"])
+    if context(config) != record["context"]:
+        raise ValueError("This saved run was made with different fixtures or model; it cannot be replayed")
+    selected = parse_settings(record["selected_strategy"])
+    lanes = [("fixed", FIXED_BASELINE), ("dynamic", DYNAMIC_BASELINE), ("selected", selected)]
+    lines = []
+    for scenario in development_set(config) + validation_set(config):
+        parts = []
+        for label, settings in lanes:
+            run = race(settings, scenario, config.switch_s)
+            parts.append(f"{label} {run['outcome']} {run['elapsed_s']:.1f}s {run['role_changes']} changes")
+        lines.append(f"{scenario.key:<20} " + " | ".join(parts))
+    saved = next((c for c in record["candidates"] if c["settings"] == record["selected_strategy"]), None)
+    if saved is not None:
+        again = evaluate(selected, development_set(config), config.switch_s)
+        lines.append("selected strategy development results match the saved run: "
+                     + str(again["runs"] == saved["development"]["runs"]))
+    return lines
+
+
+def summary(record: dict) -> list:
+    lines = [f"run {record['run_id']} status {record['status']} ({record['races_run']} mock races)"]
+    for candidate in sorted(record["candidates"], key=lambda c: (rank(c["development"]), c["id"]))[:5]:
+        lines.append(f"  {candidate['id']:<7} {candidate['source']:<9} {describe(candidate['development'])}"
+                     f"  parents {candidate['parents'] or '-'}")
+    for decision in record["decisions"]:
+        lines.append(f"  decision {decision['candidate']}: {decision['reason']}")
+    lines.append(f"  selected: {record['selected_from']} {record['selected_strategy']}")
+    if record.get("stop_note"):
+        lines.append("  " + record["stop_note"])
+    return lines
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--seed", type=int, default=RaceConfig.seed)
+    parser.add_argument("--generations", type=int, default=RaceConfig.generations)
+    parser.add_argument("--population", type=int, default=RaceConfig.population)
+    parser.add_argument("--finalists", type=int, default=RaceConfig.finalists)
+    parser.add_argument("--switch-s", type=float, default=RaceConfig.switch_s)
+    parser.add_argument("--proposal", type=Path, action="append", default=[],
+                        help="JSON file with proposed settings and a rationale (may repeat)")
+    parser.add_argument("--continue-from", type=Path, help="Start from a complete saved run's strategy")
+    parser.add_argument("--out", type=Path, help="Where to save this run as JSON")
+    parser.add_argument("--replay", type=Path, help="Re-race a saved run's strategies and print them")
+    args = parser.parse_args(argv)
+    print("MOCK RACES: hand-written fixtures, executor and operator. No ROS or real UAV.")
+    try:
+        if args.replay:
+            for line in replay(load_run(args.replay)):
+                print(line)
+            return 0
+        config = parse_config({"seed": args.seed, "generations": args.generations,
+                               "population": args.population, "finalists": args.finalists,
+                               "switch_s": args.switch_s})
+        incumbent, parent = DYNAMIC_BASELINE, None
+        if args.continue_from:
+            if args.out and args.out.resolve() == args.continue_from.resolve():
+                raise ValueError("--out must be a new file; the earlier run is not rewritten")
+            previous = load_run(args.continue_from)
+            incumbent, parent = continuation(previous, config), previous["run_id"]
+        proposals = [load_proposal(path) for path in args.proposal]
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    record = run_experiment(config, incumbent, proposals, parent)
+    for line in summary(record):
+        print(line)
+    if args.out:
+        save_run(record, args.out)
+        print(f"saved {args.out}")
+    return 0 if record["status"] == "complete" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
