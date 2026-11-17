@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from strategy_race import DYNAMIC_BASELINE, parse_settings
+from strategy_race import DYNAMIC_BASELINE, genome, parse_settings
 from strategy_search import (
     RaceConfig, continuation, load_proposal, load_run, replay, run_experiment, save_run,
 )
@@ -34,6 +34,29 @@ class StrategySearchTests(unittest.TestCase):
             self.assertTrue(replay(saved))
             with self.assertRaises(ValueError):
                 continuation(saved, replace(config, switch_s=2.5))
+
+    def test_duplicate_proposal_keeps_its_explanation(self):
+        proposal = replace(DYNAMIC_BASELINE, name="Keep the current settings")
+        record = run_experiment(RaceConfig(generations=0, population=3),
+                                proposals=[(proposal, "Check the current settings again")])
+        saved = record["proposals"][0]
+        self.assertEqual(saved["settings"]["name"], proposal.name)
+        self.assertEqual(saved["hypothesis"], "Check the current settings again")
+        candidate = next(c for c in record["candidates"] if c["id"] == saved["candidate"])
+        self.assertEqual(genome(parse_settings(candidate["settings"])), genome(proposal))
+        self.assertEqual(len(record["candidates"]), 3)
+        self.assertEqual(record["decisions"][0]["candidate"], saved["candidate"])
+        self.assertFalse(record["decisions"][0]["accepted"])
+
+    def test_population_counts_baselines_and_proposals(self):
+        proposals = [(replace(DYNAMIC_BASELINE, inspection_backlog=n), str(n)) for n in (1, 3, 4)]
+        with self.assertRaisesRegex(ValueError, "at least 5 slots"):
+            run_experiment(RaceConfig(generations=0, population=3), proposals=proposals)
+        record = run_experiment(RaceConfig(generations=1, population=5), proposals=proposals)
+        for generation in record["generations"]:
+            self.assertLessEqual(len(generation["new_candidates"]), 5)
+        genes = [genome(parse_settings(c["settings"])) for c in record["candidates"]]
+        self.assertEqual(len(genes), len(set(genes)))
 
 
 if __name__ == "__main__":

@@ -190,7 +190,7 @@ class Search:
             raise InterruptedError("experiment stopped")
 
     def add(self, settings: StrategySettings, generation: int, source: str,
-            parents=(), hypothesis: str | None = None) -> dict | None:
+            parents=()) -> dict | None:
         """Race a new candidate on the development set. Returns None for a duplicate."""
         key = genome(settings)
         if key in self.by_genome:
@@ -199,8 +199,6 @@ class Search:
         candidate = {"id": f"g{generation}-c{len(self.record['candidates']) + 1}",
                      "generation": generation, "source": source, "parents": list(parents),
                      "settings": asdict(settings)}
-        if hypothesis is not None:
-            candidate["hypothesis"] = hypothesis
         score = evaluate(settings, self.development, self.config.switch_s, self.cancel)
         candidate["development"] = score
         self.record["races_run"] += len(self.development)
@@ -215,7 +213,14 @@ class Search:
 
     def first_generation(self, starters: list) -> list:
         """The starting strategies, then random settings until the population is full."""
-        new = [c for c in (self.add(*item) for item in starters) if c]
+        new = []
+        for item in starters:
+            candidate = self.add(*item)
+            if candidate:
+                new.append(candidate)
+        for proposal in self.record["proposals"]:
+            settings = parse_settings(proposal["settings"])
+            proposal["candidate"] = self.by_genome[genome(settings)]["id"]
         tries = 0
         while len(new) < self.config.population and tries < 50:
             tries += 1
@@ -245,7 +250,7 @@ class Search:
             "generation": generation, "new_candidates": [c["id"] for c in new],
             "leader": leader["id"], "leader_result": describe(leader["development"]),
             "leader_runs": leader["development"]["runs"],
-            "note": "" if new else "no unused settings found; search space is exhausted",
+            "note": "" if new else "no unused children found within the retry limit",
         })
 
 
@@ -259,12 +264,22 @@ def run_experiment(config: RaceConfig, incumbent: StrategySettings = DYNAMIC_BAS
     """
     if len(proposals) > MAX_PROPOSALS:
         raise ValueError(f"At most {MAX_PROPOSALS} proposals per run")
+    config = parse_config(asdict(config))
+    incumbent = parse_settings(asdict(incumbent))
+    starters = [(incumbent, 0, "incumbent"), (FIXED_BASELINE, 0, "baseline"),
+                (DYNAMIC_BASELINE, 0, "baseline")]
+    for settings, hypothesis in proposals:
+        settings = parse_settings(asdict(settings))
+        if not isinstance(hypothesis, str) or len(hypothesis) > 1000:
+            raise ValueError("Proposal rationale must be text up to 1000 characters")
+        starters.append((settings, 0, "proposal"))
+    required = len({genome(item[0]) for item in starters})
+    if required > config.population:
+        raise ValueError(f"Population needs at least {required} slots for the baselines, "
+                         "incumbent and unique proposals")
     record = new_record(config, incumbent, proposals, parent_run)
     search = Search(config, record, cancel, progress)
     try:
-        starters = [(incumbent, 0, "incumbent"), (FIXED_BASELINE, 0, "baseline"),
-                    (DYNAMIC_BASELINE, 0, "baseline")]
-        starters += [(settings, 0, "proposal", (), text) for settings, text in proposals]
         new = search.first_generation(starters)
         search.log_generation(0, new)
         for generation in range(1, config.generations + 1):
@@ -285,7 +300,9 @@ def run_experiment(config: RaceConfig, incumbent: StrategySettings = DYNAMIC_BAS
 
 
 def new_record(config: RaceConfig, incumbent: StrategySettings, proposals, parent_run) -> dict:
-    run_text = json.dumps([asdict(config), asdict(incumbent), [asdict(p) for p, _ in proposals],
+    proposal_records = [{"settings": asdict(settings), "hypothesis": text, "candidate": None}
+                        for settings, text in proposals]
+    run_text = json.dumps([asdict(config), asdict(incumbent), proposal_records,
                            parent_run], sort_keys=True)
     return {
         "format": FORMAT,
@@ -298,6 +315,7 @@ def new_record(config: RaceConfig, incumbent: StrategySettings, proposals, paren
         "development_scenarios": [s.key for s in development_set(config)],
         "validation_scenarios": [s.key for s in validation_set(config)],
         "candidates": [],
+        "proposals": proposal_records,
         "generations": [],
         "decisions": [],
         "selected_strategy": None,
@@ -324,7 +342,10 @@ def decide(search: Search, incumbent: StrategySettings) -> None:
     better = [c for c in search.ranked()
               if rank(c["development"]) < current_rank and c is not current]
     chosen = better[:config.finalists]
-    chosen += [c for c in record["candidates"] if c["source"] == "proposal" and c not in chosen]
+    for proposal in record["proposals"]:
+        candidate = search.by_genome[genome(parse_settings(proposal["settings"]))]
+        if candidate not in chosen:
+            chosen.append(candidate)
     selected = None
     for candidate in sorted(chosen, key=lambda c: (rank(c["development"]), c["id"])):
         decision = {"candidate": candidate["id"], "source": candidate["source"],
@@ -470,9 +491,9 @@ def main(argv=None) -> int:
             previous = load_run(args.continue_from)
             incumbent, parent = continuation(previous, config), previous["run_id"]
         proposals = [load_proposal(path) for path in args.proposal]
+        record = run_experiment(config, incumbent, proposals, parent)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    record = run_experiment(config, incumbent, proposals, parent)
     for line in summary(record):
         print(line)
     if args.out:
