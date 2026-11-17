@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import patch
 
 from strategy_jobs import StrategyJobs
-from strategy_race import DYNAMIC_BASELINE, Scenario, genome, parse_settings, race_trace
+from strategy_race import DYNAMIC_BASELINE, Scenario, genome, parse_settings, race_trace, rank
 from strategy_search import (
     RaceConfig, continuation, load_proposal, load_run, replay, run_experiment, save_run,
+    validation_check,
 )
 import strategy_search
 
@@ -73,6 +74,17 @@ class StrategySearchTests(unittest.TestCase):
             self.assertLessEqual(len(generation["new_candidates"]), 5)
         genes = [genome(parse_settings(c["settings"])) for c in record["candidates"]]
         self.assertEqual(len(genes), len(set(genes)))
+
+    def test_success_ranking_and_validation(self):
+        run = {"scenario": "example/0", "outcome": "completed", "elapsed_s": 20,
+               "unresolved_incidents": []}
+        incumbent = {"runs": [run], "successes": 1, "mean_elapsed_s": 20, "role_changes": 2}
+        for outcome, incidents in (("failed", []), ("timed_out", []), ("completed", ["missing-uav"])):
+            fast = {"runs": [{**run, "outcome": outcome, "elapsed_s": 5,
+                              "unresolved_incidents": incidents}],
+                    "successes": 0, "mean_elapsed_s": None, "role_changes": 0}
+            self.assertLess(rank(incumbent), rank(fast))
+            self.assertFalse(validation_check(fast, incumbent)[0])
 
     def test_stopping_a_job_keeps_one_consistent_saved_result(self):
         ready = Event()

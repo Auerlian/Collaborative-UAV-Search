@@ -304,6 +304,7 @@ def run_experiment(config: RaceConfig, incumbent: StrategySettings = DYNAMIC_BAS
         decide(search, incumbent)
         record["diagnostics"] = evaluate(incumbent_settings(record), [fixture(n, 0) for n in DIAGNOSTICS],
                                          config.switch_s, cancel)
+        record["races_run"] += len(DIAGNOSTICS)
         record["status"] = "complete"
     except (InterruptedError, KeyboardInterrupt):
         record["status"] = "stopped"
