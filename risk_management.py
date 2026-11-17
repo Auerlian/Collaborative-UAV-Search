@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from coordination_kernel import TERMINAL, Phase
 from mission_models import (
     ConstraintKind, EvidenceOrigin, OperatingConstraint, Provenance, Risk, RiskSeverity, RiskStatus,
     Stamp,
@@ -74,8 +75,9 @@ class RiskRegister:
     one timeline for the run.
     """
 
-    def __init__(self, scheduler) -> None:
+    def __init__(self, scheduler, collaboration=None) -> None:
         self.scheduler = scheduler
+        self.collaboration = collaboration  # Optional; stops retries after Abort/Complete.
         self.risks: dict = {}        # Risk ID -> latest Risk record.
         self.rules: dict = {}        # Risk ID -> rule name.
         self.constraints: dict = {}  # Risk ID -> active OperatingConstraint.
@@ -140,6 +142,7 @@ class RiskRegister:
                      evidence=report.evidence_id, source=report.producer,
                      observed_at=report.observed_at.seconds,
                      constraint=self.constraints[risk_id].id)
+        self.stop_affected_work(risk_id, now)
         return action
 
     def _report_problem(self, report: RiskReport, now: float) -> str | None:
@@ -154,6 +157,33 @@ class RiskRegister:
         if report.origin != EvidenceOrigin.OPERATIONAL:
             return "evaluation-only evidence cannot open a live restriction"
         return self._time_problem(report.observed_at, now)
+
+    # --- Active work (RISK-R3) ---
+
+    def stop_affected_work(self, risk_id: str, now: float) -> list:
+        """Ask every unresolved attempt that uses the closed region to stop.
+
+        This goes through TaskScheduler.cancel, so the task keeps its owner
+        until the executor confirms the stop and only then can be offered
+        again. New work is kept out by the keep-out itself. Returns the
+        attempt IDs asked to stop.
+        """
+        region = self.constraints[risk_id].region_id
+        stopped = []
+        for execution in self.scheduler.ledger:
+            key = execution.proposal.key
+            if execution.phase in TERMINAL or execution.phase == Phase.CANCEL_REQUESTED:
+                continue
+            if region not in self.scheduler.attempt_regions.get(key.assignment, ()):
+                continue
+            if execution.phase == Phase.RECONCILE:
+                self.log(now, "risk_stop_waiting_for_contact", risk=risk_id, attempt=key.assignment,
+                         uav=key.uav, reason="the attempt is out of contact; stop it on reconnect")
+                continue
+            retry = self.collaboration.may_retry() if self.collaboration else True
+            self.scheduler.cancel(key.assignment, f"route closed by {risk_id}", now, retry=retry)
+            stopped.append(key.assignment)
+        return stopped
 
     # --- Clearing (RISK-R2) ---
 

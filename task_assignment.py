@@ -205,6 +205,7 @@ class TaskScheduler:
         self.events: list = []
         self.retry_after_stop: dict = {}  # Attempt ID -> True if the task may be retried.
         self.excluded_uavs: dict = {}  # Task ID -> {UAV ID: reason}; see exclude_uav.
+        self.attempt_regions: dict = {}  # Attempt ID -> regions on its route and goal.
 
     def stamp(self, seconds: float) -> Stamp:
         return Stamp(seconds, self.clock_id)
@@ -363,9 +364,7 @@ class TaskScheduler:
     def _restriction_problem(self, task: Task, uav, route: RouteResult,
                              constraints, now: float) -> str | None:
         """Check existing keep-out and reservation constraints on the goal and route regions."""
-        regions = set(route.region_ids)
-        if task.goal.region_id:
-            regions.add(task.goal.region_id)
+        regions = _route_regions(task, route)
         for constraint in constraints:
             if constraint.region_id not in regions:
                 continue
@@ -534,6 +533,7 @@ class TaskScheduler:
             self.log(now, "allocation_refused", task=task.id, uav=uav.id, reason=str(refusal))
             return None
         self.ledger = ledger
+        self.attempt_regions[attempt_id] = _route_regions(task, route)
         entry.attempts += 1
         entry.task = replace(task, status=TaskStatus.ASSIGNED)
         entry.reason = f"proposed to {uav.id}"
@@ -710,6 +710,14 @@ def _by_id(records, name: str) -> dict:
             raise AssignmentError(f"Duplicate {name} ID {record.id}")
         result[record.id] = record
     return result
+
+
+def _route_regions(task: Task, route: RouteResult) -> frozenset:
+    """The regions an attempt depends on: its route and its goal region."""
+    regions = set(route.region_ids)
+    if task.goal.region_id:
+        regions.add(task.goal.region_id)
+    return frozenset(regions)
 
 
 def _role_problem(task: Task, uav_id: str, allowed_roles: dict | None) -> str | None:
