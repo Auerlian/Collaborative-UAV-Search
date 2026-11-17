@@ -46,5 +46,5 @@ The example plays two mock runs. In the first, a doorway gets two independent bl
 - Nothing here stops a motor, flies a UAV or retrieves one. Stopping a routine is still the executor's job, and recovery is a person's job.
 - An operator is trusted by name. There is no authentication.
 - Keep-outs apply to every UAV and to whole regions. There are no regional speed or altitude limits from risks.
-- A UAV that is recovered by an operator stays out of contact in `Collaboration`, so a fleet closeout there will time out and list it.
+- If the UAV is still out of contact after operator recovery, fleet closeout can time out while waiting for its acknowledgement.
 - Without a `Collaboration`, `contact_restored` updates the incident but does not reconcile the UAV's attempts. Use `Collaboration` for reconnects.
