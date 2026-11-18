@@ -1,0 +1,49 @@
+map_source: sdf_debug
+region: 0
+resolution_m: 0.5
+layers_m: [[0, 0.6], [0.6, 1.3], [1.3, 2.5]]
+effective_range_m: 6.0
+uniform_prior: 0.5
+alpha: 0.8
+beta: 0.2
+candidate_stride_cells: 2
+candidate_heights_m: [0.75, 1.15, 1.65]
+yaw_step_deg: 45
+# Rotor swept radius 0.356 m plus clearance / pose allowance.
+clearance_xy_m: 0.48
+clearance_z_m: 0.14
+gain_weight: 1.0
+new_weight: 0.5
+cost_weight: 0.12
+overlap_weight: 0.15
+# Retained for historical configurations. Current completion uses verified cell evidence.
+completion_fraction: 0.95
+high_priority_threshold: 0.80
+time_budget_sim_s: 600
+# Optional cells already assigned to a peer; empty for this single-UAV pilot.
+reserved_ijk: []
+
+# One H grant covers one static MA52 room. Wall times include pauses.
+auto_room:
+  max_waypoints: 12
+  max_duration_s: 300.0
+  waypoint_timeout_s: 100.0
+  max_no_gain: 2
+  max_visits_per_candidate: 1
+  min_new_cells: 1
+  failed_cooldown_s: 45.0
+  input_wait_s: 4.0
+  stop_ack_s: 2.0
+  status_stale_s: 3.0
+  status_period_s: 0.5
+  status_max_age_s: 0.45
+  pose_max_age_s: 0.35
+  exposure_max_age_s: 2.8
+  settle_s: 0.60
+  stable_speed_mps: 0.045
+  stable_yaw_rate_radps: 0.055
+  position_tolerance_m: 0.085
+  yaw_tolerance_deg: 4.0
+  max_xy_mps: 0.15
+  max_z_mps: 0.10
+  max_yaw_radps: 0.25

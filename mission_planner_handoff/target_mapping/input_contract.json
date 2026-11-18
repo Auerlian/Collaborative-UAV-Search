@@ -1,0 +1,98 @@
+{
+  "status": "PARTIAL",
+  "checked_on": "2026-11-15",
+  "actual_launch": {
+    "command": "python3 main.py run --scene ma52 --drones 1 --detect",
+    "world": "Ma_EnvGen_52People_20261115/scene/world.template.sdf",
+    "world_sha256": "45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e",
+    "detector_weights": "model_weights/best_optimized.pt",
+    "weights_sha256": "bab589d77e071c0ae12cc046b619849f9b6cd02db8c9e6d92566dba3ab5fa30d"
+  },
+  "map": {
+    "runtime_topic": "unavailable",
+    "message_type": "unavailable",
+    "frame": "unavailable",
+    "resolution_m": "unavailable",
+    "origin": "unavailable",
+    "publisher": "unavailable",
+    "source_intent": "teammate stack starts octomap_server at configured resolution 0.20 m and frame map; actual outputs and map origin unverified; /projected_map is only a configurable RViz candidate"
+  },
+  "slam_pose": {
+    "runtime_topic": "unavailable",
+    "message_type": "unavailable",
+    "frame": "unavailable",
+    "child_frame": "unavailable",
+    "stamp": "unavailable",
+    "publisher": "unavailable",
+    "metric_scale": "unavailable",
+    "z_roll_pitch_yaw": "unavailable",
+    "reason": "teammate source exists but KISS-ICP, GTSAM, Open3D and other dependencies are absent; no functioning SLAM publishers observed"
+  },
+  "teammate_source_only": {
+    "frontend": "KISS-ICP lidar odometry",
+    "default_input": "/drone1/points",
+    "odom_frame": "drone1/odom",
+    "base_frame": "drone1/base_link",
+    "map_frame": "map",
+    "backend": "map->odom corrections; /map/cloud and /map/drone1/path",
+    "runtime_validated": false,
+    "frame_mapping_to_drone_0": "unavailable"
+  },
+  "sim_pose_debug": {
+    "topic": "/evaluation/drone_0/ground_truth",
+    "message_type": "nav_msgs/msg/Odometry",
+    "publisher": "ros_gz_bridge",
+    "header_frame_verbatim": "map",
+    "child_frame_verbatim": "drone_0",
+    "meaning": "Gazebo simulation world odometry, NOT SLAM map",
+    "stamp": "Gazebo simulation time",
+    "metric": "Gazebo SDF meters",
+    "z_and_quaternion": "present with changing height and orientation during operator flight; Gazebo ground truth, not independent accuracy validation",
+    "display_frame": "gazebo_world_debug",
+    "slam_world_alignment": "unavailable"
+  },
+  "tf": {
+    "camera_sensor_edges": [
+      "drone_0/base_link -> drone_0/camera_sensor_frame",
+      "drone_0/camera_sensor_frame -> drone_0/camera_optical_frame"
+    ],
+    "camera_tf_publisher": "camera_compat_drone_0",
+    "map_to_odom": "unavailable",
+    "odom_to_base": "unavailable",
+    "debug_only_edge": "gazebo_world_debug -> target_mapping/debug_anchor, identity, isolated from all SLAM frames"
+  },
+  "camera": {
+    "image_topic": "/drone_0/image",
+    "camera_info_topic": "/drone_0/camera_info",
+    "width": 640,
+    "height": 480,
+    "encoding": "rgb8",
+    "frame_id": "drone_0/camera_optical_frame",
+    "stamp": "Gazebo simulation exposure timestamp",
+    "K": [
+      467.7427291870117,
+      0,
+      320,
+      0,
+      467.74269104003906,
+      240,
+      0,
+      0,
+      1
+    ],
+    "D": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "K_source": "runtime simulated CameraInfo; not physical calibration"
+  },
+  "detections": {
+    "live_ros_detection_topic": "unavailable",
+    "implementation": "independent instance of existing LatestFrameDetector; stamped by original input frame",
+    "confidence_is_position_accuracy": false
+  },
+  "evidence": "runs/pilot_20261115/interfaces.txt"
+}

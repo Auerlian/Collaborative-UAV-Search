@@ -1,0 +1,15 @@
+frame_id: gazebo_world_debug
+map_topic: /target_mapping_3d/simulation_map
+uav_topic: /target_mapping_3d/uav
+trajectory_topic: /target_mapping_3d/trajectory
+existing_target_topic: /target_mapping/markers
+slam_cloud_topic: /map/cloud
+world_file: Ma_EnvGen_52People_20261115/scene/world.template.sdf
+world_sha256: 45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e
+wall_alpha: 0.32
+floor_alpha: 1.0
+furniture_alpha: 0.93
+include_ceiling: false
+# The open-roof view hides coarse lamp collision boxes. Planning uses the SDF collision geometry.
+show_ceiling_lamp_collision_boxes: false
+max_pose_age_s: 1.0

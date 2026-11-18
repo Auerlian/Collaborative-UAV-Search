@@ -1,8 +1,0 @@
-.venv*/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-Ma_EnvGen_52People_20261115/
-raw_photo/
-current_others/logs/
-*.log

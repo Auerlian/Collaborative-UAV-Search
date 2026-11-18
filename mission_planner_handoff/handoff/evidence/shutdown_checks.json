@@ -1,0 +1,116 @@
+{
+  "airborne_ctrl_c": {
+    "run_id": "run_20261118T225517_076703Z_53f56e57",
+    "transitions": [
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        "STOPPED",
+        "STOPPED",
+        false
+      ],
+      [
+        "TAKING_OFF",
+        "TAKING_OFF",
+        true
+      ],
+      [
+        "FLYING",
+        "KEYBOARD",
+        true
+      ],
+      [
+        "FLYING",
+        "AUTO_PENDING",
+        true
+      ],
+      [
+        "FLYING",
+        "ROOM_HOLD",
+        true
+      ],
+      [
+        "FLYING",
+        "AUTO_NAVIGATING",
+        true
+      ],
+      [
+        "LANDING",
+        "LANDING",
+        true
+      ],
+      [
+        "STOPPED",
+        "STOPPED",
+        false
+      ]
+    ],
+    "status": "PASS",
+    "ground_receipt": [
+      {
+        "airborne": false,
+        "drone": 0,
+        "flight_state": "STOPPED"
+      }
+    ],
+    "remaining_owned_processes": 0,
+    "launcher_exit": 0
+  },
+  "camera_close": {
+    "run_id": "run_20261118T225612_789851Z_62c87b41",
+    "transitions": [
+      [
+        null,
+        null,
+        null
+      ],
+      [
+        "STOPPED",
+        "STOPPED",
+        false
+      ],
+      [
+        "TAKING_OFF",
+        "TAKING_OFF",
+        true
+      ],
+      [
+        "FLYING",
+        "KEYBOARD",
+        true
+      ],
+      [
+        "FLYING",
+        "VELOCITY_HOLD",
+        true
+      ],
+      [
+        "LANDING",
+        "LANDING",
+        true
+      ],
+      [
+        "STOPPED",
+        "STOPPED",
+        false
+      ]
+    ],
+    "status": "PASS",
+    "ground_receipt": [
+      {
+        "airborne": false,
+        "drone": 0,
+        "flight_state": "STOPPED"
+      }
+    ],
+    "remaining_owned_processes": 0,
+    "launcher_exit": 0
+  },
+  "duplicate_launch": {
+    "exit_code": 1,
+    "children_started": 0
+  }
+}

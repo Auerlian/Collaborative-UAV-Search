@@ -1,2 +1,0 @@
-# No LFS filter is required for the current 5.5 MB model.
-# For future large checkpoints, run: git lfs track "models/*.pt"
