@@ -124,10 +124,7 @@ class KeyframeProcessor(Node):
             if downsampled_points.size == 0:
                 self.get_logger().warn("No points available after downsampling.")
                 return False
-            floor_z = np.percentile(downsampled_points[:, 2], 2)
-            downsampled_points = downsampled_points[
-                downsampled_points[:, 2] > floor_z + 0.15
-            ]
+            
             header.frame_id = f'{self.drone_name}/base_link'
             scan_context, ring_key = self.gen_scan_context(downsampled_points)
             if scan_context is None or ring_key is None:

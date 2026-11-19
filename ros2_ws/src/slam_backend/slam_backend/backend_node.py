@@ -280,7 +280,7 @@ class SlamBackendNode(Node):
             est_dist = np.linalg.norm(
                 current_pose.translation() - candidate_pose.translation()
             )
-            if reg_p2p.fitness > 0.65 and reg_p2p.inlier_rmse < 0.15 and est_dist < 5.0:
+            if reg_p2p.fitness > 0.75 and reg_p2p.inlier_rmse < 0.10 and est_dist < 5.0:
                 T_relative = reg_p2p.transformation
                 new_factor.add(gtsam.BetweenFactorPose3(
                     candidate_kf.gtsam_key,
