@@ -173,6 +173,9 @@ def main():
             px4_env['PX4_GZ_WORLD'] = 'team_room'
             px4_env['PX4_GZ_MODEL_NAME'] = f'drone_{base_idx}'
             px4_env['PX4_PARAM_NAV_DLL_ACT'] = '0'
+            px4_env['PX4_PARAM_COM_LOW_BAT_ACT'] = '0'
+            px4_env['PX4_PARAM_SIM_BAT_MIN_PCT'] = '100.0'
+            px4_env['PX4_PARAM_COM_RCL_EXCEPT'] = '4'
 
             px4_proc = subprocess.Popen(
                 ['make', 'px4_sitl', args.drone_type],
@@ -183,16 +186,32 @@ def main():
 
             print(f'Started {args.drones} drone(s) with PX4 ({args.drone_type}). Ctrl+C closes the simulation.', flush=True)
             px4_param_bin = PX4_DIR / 'build' / 'px4_sitl_default' / 'bin' / 'px4-param'
-            nav_dll_sent = False
+            params_sent = False
             start_time = time.monotonic()
             while all(p.poll() is None for p in processes):
-                if not nav_dll_sent and time.monotonic() - start_time >= 5.0 and px4_param_bin.is_file():
-                    subprocess.run(
-                        [str(px4_param_bin), '--instance', '0', 'set', 'NAV_DLL_ACT', '0'],
-                        stdin=subprocess.DEVNULL,
-                        check=False,
-                    )
-                    nav_dll_sent = True
+                if not params_sent and time.monotonic() - start_time >= 5.0 and px4_param_bin.is_file():
+                    results = [
+                        subprocess.run(
+                            [str(px4_param_bin), '--instance', '0', 'set', param_name, param_value],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            check=False,
+                        )
+                        for param_name, param_value in (
+                            ('NAV_DLL_ACT', '0'),
+                            ('COM_LOW_BAT_ACT', '0'),
+                            ('SIM_BAT_MIN_PCT', '100.0'),
+                            ('COM_RCL_EXCEPT', '4'),
+                        )
+                    ]
+                    if all(r.returncode == 0 for r in results):
+                        print(
+                            'Applied PX4 params: NAV_DLL_ACT=0, COM_LOW_BAT_ACT=0, '
+                            'SIM_BAT_MIN_PCT=100.0, COM_RCL_EXCEPT=4',
+                            flush=True,
+                        )
+                        params_sent = True
                 time.sleep(0.5)
             raise RuntimeError('Gazebo, PX4, or the ROS bridge stopped; check the output above.')
     except KeyboardInterrupt:
