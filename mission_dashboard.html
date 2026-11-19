@@ -17,6 +17,8 @@
   [hidden] { display: none !important; }
   a { color: var(--coral-text); }
   button, input, select, textarea { font: inherit; color: inherit; }
+  select, input, textarea { max-width: 100%; }
+  .chips select { flex: 1 1 140px; min-width: 0; }
   :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .skip { position: absolute; left: -999px; top: 0; background: #fff; padding: 8px; z-index: 50; }
@@ -99,6 +101,7 @@
   .grid-2 { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); gap: 14px; align-items: start; }
   .grid-2e { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
   .stack { display: grid; gap: 14px; min-width: 0; }
+  .stack > *, form, .form-grid > *, .field, .field > * { min-width: 0; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 14px; }
   .card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; display: grid; gap: 8px; align-content: start; }
   .card.selected { border-color: var(--coral); box-shadow: 0 0 0 1px var(--coral); }
