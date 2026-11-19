@@ -277,11 +277,16 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open", action="store_true", help="Open the page in the default browser")
     parser.add_argument("--runs", type=Path, default=RUNS, help="Folder for saved runs and recordings")
+    parser.add_argument("--no-fixture", action="store_true",
+                        help="Do not create the labelled viewer fixture recording")
     args = parser.parse_args()
     try:
         server = make_server(args.port, args.runs)
     except OSError as error:
         parser.exit(1, f"Could not start Mission Control: {error}. Try --port 8766.\n")
+    if not args.no_fixture:
+        from viewer_fixture import ensure_fixture
+        print(f"Labelled viewer fixture (synthetic, not live): {ensure_fixture(server.recordings)}", flush=True)
     url = f"http://127.0.0.1:{server.server_port}"
     print(f"Mission Control running at {url}\nRuns saved in {server.jobs.directory}\nCtrl+C to stop.",
           flush=True)
