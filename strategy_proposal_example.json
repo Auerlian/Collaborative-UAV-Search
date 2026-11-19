@@ -1,0 +1,9 @@
+{
+  "name": "nearest task, no switch penalty",
+  "inspection_backlog": 2,
+  "nearest_task_first": true,
+  "fixed_finder": false,
+  "reserve_explorer": true,
+  "switch_penalty_s": 0,
+  "rationale": "Example proposal written by hand in the format a local LLM would return. Hypothesis: always taking the nearest task and not penalising role changes should finish the search sooner."
+}
