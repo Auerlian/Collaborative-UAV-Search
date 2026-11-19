@@ -133,6 +133,9 @@
       this.foot = el('div', {class: 'map-foot'});
       this.layersPanel = el('div', {class: 'layers', hidden: true, role: 'dialog', 'aria-label': 'Map layers and clipping'});
       this.element = el('div', {class: 'mapview'}, this.toolbar, this.stage, this.layersPanel, this.foot);
+      this.layersPanel.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') { event.stopPropagation(); this.toggleLayers(); this.layersButton.focus(); }
+      });
       this.bindPointer();
       new ResizeObserver(() => this.draw()).observe(this.stage);
     }
@@ -403,7 +406,6 @@
         el('h3', {style: 'margin-top:10px'}, 'Point size'), el('label', {}, sizeRange, sizeValue),
         el('label', {}, el('span', {}, 'Display budget'), budget),
         el('p', {class: 'small muted'}, 'Clipping, point size and budget change this view only. The source cloud is unchanged.'));
-      this.layersPanel.addEventListener('keydown', (event) => { if (event.key === 'Escape') { this.toggleLayers(); this.layersButton.focus(); } });
     }
 
     // ----- Drawing -----
