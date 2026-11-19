@@ -127,6 +127,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.status("/api/runs/ABC"), 400)
         self.assertEqual(self.status("/api/runs/" + "a" * 32), 404)
         self.assertEqual(self.status("/mission_server.py"), 404)
+        with urlopen(self.url + "/", timeout=5) as page:
+            self.assertIn("script-src 'self'", page.headers["Content-Security-Policy"])
+            self.assertEqual(page.headers["X-Content-Type-Options"], "nosniff")
         self.assertEqual(self.status("/collaboration-features/AGENTS.md"), 404)
 
     def test_recording_files_are_name_checked(self):
