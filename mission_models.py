@@ -82,6 +82,8 @@ class CheckKind(str, Enum):
     POSITION_UNCERTAINTY_BELOW = "position_uncertainty_below"
     ENTRY_PERMITTED = "entry_permitted"
     VIEWPOINTS_INSPECTED = "viewpoints_inspected"
+    FRONTIER_DONE = "frontier_done"
+    INCIDENT_OBSERVED = "incident_observed"
     TARGET_VERIFIED = "target_verified"
     TASK_COMPLETED = "task_completed"
     HEARTBEAT_FRESH = "heartbeat_fresh"
@@ -728,5 +730,10 @@ class WorldState:
         for task in self.tasks:
             if task.goal.waypoint is not None:
                 sources.append(task.goal.waypoint.provenance)
+        for room in self.rooms:
+            sources.append(room.geometry_provenance)
+            for coverage in (room.mapping_coverage, room.visual_coverage, room.target_search_coverage):
+                if coverage is not None:
+                    sources.append(coverage.provenance)
         if any(source.origin != EvidenceOrigin.OPERATIONAL for source in sources):
             raise ValueError("Evaluation-only evidence cannot populate operational state")
