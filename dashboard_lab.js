@@ -122,8 +122,14 @@
       const id = this.active;
       if (!id) { this.connect(false); return; }
       try {
-        const [meta, run] = await Promise.all([this.api('/api/meta'), this.api(`/api/runs/${id}`)]);
-        if (this.epoch && meta.epoch !== this.epoch) { this.meta = meta; await this.onRestart(meta); this.epoch = meta.epoch; this.controls(); this.schedule(); return; }
+        const meta = await this.api('/api/meta');
+        if (this.epoch && meta.epoch !== this.epoch) {
+          this.meta = meta; this.token = meta.token; this.lastOk = new Date();
+          App.setConnection({state: 'connected', text: 'Server connected', tone: 'live'});
+          App.banner('interrupted', null);
+          await this.onRestart(meta); this.epoch = meta.epoch; this.controls(); this.schedule(); return;
+        }
+        const run = await this.api(`/api/runs/${id}`);
         if (this.active !== id || run.id !== id || run.served_epoch !== this.epoch) { this.schedule(); return; } // Late or foreign answer.
         this.lastOk = new Date();
         App.setConnection({state: 'connected', text: 'Server connected', tone: 'live'});
