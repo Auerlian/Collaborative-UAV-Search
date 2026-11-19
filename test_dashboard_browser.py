@@ -426,6 +426,47 @@ class BrowserJourneys(unittest.TestCase):
         self.go("#/opt")
         self.assertIn("Development leaderboard", self.view_text())
 
+    def test_live_trace_follows_source_clock(self):
+        folder = self.runs / "recordings" / "live-trace"
+        folder.mkdir(exist_ok=True)
+        lines = (ROOT / "viewer_fixtures" / "recovery-demo.jsonl").read_text().splitlines()
+        trace = folder / "trace.jsonl"
+        trace.write_text("\n".join(lines[:10]) + "\n" + lines[10][:20])  # Ends in a half-written line.
+        self.open("?trace=/recordings/live-trace/trace.jsonl")
+        self.go("#/s/trace/events")
+        first_end = self.page.evaluate("MCApp.state.dataset.simulations[0].end")
+        self.assertIn("Live trace", self.page.inner_text("#source-badge"))
+        trace.write_text("\n".join(lines) + "\n")
+        self.page.wait_for_function(f"MCApp.state.dataset.simulations[0].end > {first_end}", timeout=5000)
+        end = self.page.evaluate("MCApp.state.dataset.simulations[0].end")
+        self.assertIn(f"{end:.1f} s", self.page.inner_text("#clock"))  # Live clock follows the newest event.
+        self.seek(1.0)
+        self.assertTrue(self.page.is_visible("#return-live"))
+        self.page.wait_for_timeout(1200)
+        self.assertIn("1.0 s", self.page.inner_text("#clock"))  # Seeking back is not overridden by updates.
+        self.page.click("#return-live")
+        self.assertIn(f"{end:.1f} s", self.page.inner_text("#clock"))
+        self.page.goto(self.base + "?trace=https://example.com/trace.jsonl")
+        self.page.wait_for_selector("[data-banner=import]")
+        self.assertIn("must be served by this Mission Control server", self.page.inner_text("[data-banner=import]"))
+
+    def test_export_current_run(self):
+        self.open()
+        run_id = self.start_run({"generations": 0, "population": 3})
+        self.wait_run(run_id)
+        self.page.evaluate("(id) => MCLab.openSaved(id)", run_id)
+        self.page.wait_for_function("MCApp.state.dataset && MCApp.state.dataset.runId !== null")
+        with self.page.expect_download() as info:
+            self.page.click("text=Export current data")
+        exported = json.loads(Path(info.value.path()).read_text())
+        saved = json.loads((self.runs / f"{run_id}.json").read_text())
+        self.assertEqual(exported, saved)  # Viewer-only fields are not added to the export.
+        path = self.runs / "exported.json"
+        path.write_text(json.dumps(exported))
+        self.page.set_input_files("#import-file", str(path))  # The export reopens as a recorded replay.
+        self.page.wait_for_function("MCApp.state.dataset.sourceKind === 'imported file'")
+        self.assertEqual(self.page.locator("article.card").count(), 3)
+
     def test_narrow_drawer_and_keyboard(self):
         self.page.set_viewport_size({"width": 390, "height": 844})
         self.open("?recording=fixture-four-room", "#/s/handoff/map")
