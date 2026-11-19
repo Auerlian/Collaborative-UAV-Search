@@ -30,7 +30,7 @@ from shared_mapping import FrameTransform, accept_pose, cloud_from_message, grid
 from strategy_race import DYNAMIC_BASELINE, fixture, race_trace
 
 FIXTURE_NAME = "fixture-four-room"
-FIXTURE_VERSION = 4
+FIXTURE_VERSION = 6
 PROFILE = "ros_slam"
 NAMESPACES = {"uav-1": "drone1", "uav-2": "drone2", "uav-3": "drone3"}
 ODOM_ORIGIN = {"uav-1": (1.0, 1.0), "uav-2": (1.5, 1.6), "uav-3": (2.0, 1.0)}  # map <- droneN/odom
@@ -39,8 +39,12 @@ WALL_H = 2.4
 ROOMS = {"hall": (0, 0, 6, 5), "gallery": (6, 0, 12, 5), "office": (0, 5, 6, 10), "store": (6, 5, 12, 10)}
 DOORS = {"door-gallery": ("x", 6.0, 2.0, 3.0), "door-office": ("y", 5.0, 2.0, 3.0),
          "door-store": ("y", 5.0, 8.0, 9.0), "door-office-store": ("x", 6.0, 7.0, 8.0)}
-ROUTES = {"uav-1": ["hall", "office", "store"], "uav-2": ["hall", "gallery", "store"], "uav-3": ["hall", "gallery", "office"]}
 CENTRES = {name: ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2) for name, r in ROOMS.items()}
+# Doorway waypoints so recorded paths never pass through a wall.
+DOOR_POINTS = {("hall", "gallery"): (6.0, 2.5), ("hall", "office"): (2.5, 5.0), ("gallery", "store"): (8.5, 5.0),
+               ("office", "store"): (6.0, 7.5)}
+ROUTES = {"uav-1": ["hall", "office", "store"], "uav-2": ["hall", "gallery", "store"],
+          "uav-3": ["hall", "gallery", "hall", "office"]}
 
 
 # ---------- Geometry ----------
@@ -121,10 +125,22 @@ def occupancy(revision: int, resolution: float = 0.2) -> tuple:
 
 
 # ---------- Poses through feature 2 ----------
-def route_point(uav: str, t: float, end: float) -> tuple:
+def waypoints(uav: str) -> list:
+    offset = 0.5 * (list(NAMESPACES).index(uav) - 1)  # Keeps UAVs in the same room apart; doorways stay central.
     rooms = ROUTES[uav]
-    offset = 0.7 * (list(NAMESPACES).index(uav) - 1)  # Keep UAVs in the same room apart.
-    points = [(1.5 + offset, 1.0)] + [(CENTRES[r][0] + offset, CENTRES[r][1] - 0.8) for r in rooms]
+    points = [(CENTRES[rooms[0]][0] + offset, CENTRES[rooms[0]][1] - 1.0)]
+    for previous, room in zip(rooms, rooms[1:]):
+        points.append(DOOR_POINTS.get((previous, room)) or DOOR_POINTS[(room, previous)])
+        points.append((CENTRES[room][0] + offset, CENTRES[room][1] - 0.8))
+    return points
+
+
+def route_point(uav: str, t: float, end: float, hold: tuple | None = None) -> tuple:
+    """Position along the fixture route. `hold` (start, stop) pauses progress, e.g. while a doorway is blocked."""
+    if hold:
+        paused = max(0.0, min(t, hold[1]) - hold[0])
+        t, end = t - paused, end - (hold[1] - hold[0])
+    points = waypoints(uav)
     s = min(1.0, t / max(end, 0.1)) * (len(points) - 1)
     i = min(int(s), len(points) - 2)
     f = s - i
@@ -132,7 +148,7 @@ def route_point(uav: str, t: float, end: float) -> tuple:
     return x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 1.2
 
 
-def pose_samples(clock: str, end: float, gaps: dict, missing_transform: dict) -> list:
+def pose_samples(clock: str, end: float, gaps: dict, missing_transform: dict, holds: dict) -> list:
     samples = []
     for uav, namespace in NAMESPACES.items():
         sequence = 0
@@ -143,7 +159,7 @@ def pose_samples(clock: str, end: float, gaps: dict, missing_transform: dict) ->
                 t = round(t + 0.5, 3)
                 continue  # No odometry arrives while contact is lost.
             sequence += 1
-            mx, my, mz = route_point(uav, t, end)
+            mx, my, mz = route_point(uav, t, end, holds.get(uav))
             ox, oy = ODOM_ORIGIN[uav]
             sec = int(t)
             message = {"type": "nav_msgs/msg/Odometry",
@@ -298,10 +314,11 @@ def transforms(missing: dict, clock: str) -> list:
 
 
 def simulation(folder: Path, sim_id: str, label: str, run: str, events: list, spacing: float, *, gaps=None,
-               missing_transform=None, cameras=(), grid=False, registered=False, result=None, objective="", notes=()) -> dict:
+               missing_transform=None, holds=None, cameras=(), grid=False, registered=False, result=None, objective="",
+               notes=()) -> dict:
     clock = f"simulation:{run}"
     end = max(e["time_s"] for e in events)
-    samples = pose_samples(clock, end, gaps or {}, missing_transform or {})
+    samples = pose_samples(clock, end, gaps or {}, missing_transform or {}, holds or {})
     record = {"id": sim_id, "label": label, "run": run, "clock_id": clock, "uavs": list(NAMESPACES), "objective": objective,
               "events": events, "end_s": end, "pose_stale_after_s": 1.5, "result": result,
               "map": map_block(folder, sim_id, clock, end, samples, spacing, grid), "poses": samples,
@@ -345,10 +362,11 @@ def write_fixture(directory: Path, spacing: float = 0.07, name: str = FIXTURE_NA
                           "uav-1 sends no pose or frames from 3 to 6 s. uav-3 loses its map transform at 4 s.",
                           "uav-2 advertises a camera whose frames were not recorded."]),
         simulation(folder, "race-blocked", "Blocked doorway race", "race-blocked/0", blocked["events"], spacing,
-                   missing_transform={"uav-3": 0.0}, result=blocked["result"],
+                   missing_transform={"uav-3": 0.0}, holds={"uav-2": (1.5, 10.5)}, result=blocked["result"],
                    objective="Inspect all four rooms with no unresolved incident (strategy_race mock)",
                    notes=["Events from strategy_race.race_trace(Dynamic roles, blocked/0) (feature 7 mock).",
-                          "No camera in this profile. uav-3 never has a map transform, so it appears only in the fleet list."]),
+                          "No camera in this profile. uav-3 never has a map transform, so it appears only in the fleet list.",
+                          "The synthetic uav-2 path waits in the hall while door-gallery is restricted (2 to 10 s)."]),
     ]
     manifest = {"format": "mission-recording-v1", "recording_id": name, "fixture_version": FIXTURE_VERSION,
                 "title": "Viewer fixture · four-room layout", "source_kind": "fixture",
