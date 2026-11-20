@@ -56,6 +56,32 @@
       </link>
     </model>
 
+    <!-- One-sided Ceiling (5.0m high: invisible from above via backface culling, solid to gpu_lidar from below) -->
+    <model name="ceiling">
+      <static>true</static>
+      <pose>8.000 6.000 5.000 0 0 0</pose>
+      <link name="link">
+        <collision name="c">
+          <pose>0 0 0.050 0 0 0</pose>
+          <geometry><box><size>16.150 12.150 0.100</size></box></geometry>
+        </collision>
+        <visual name="v">
+          <pose>0 0 0 3.14159265 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>16.150 12.150</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>0.800 0.800 0.800 1</ambient>
+            <diffuse>0.800 0.800 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
     <!-- Outer Perimeter Walls (5.0m tall) -->
     <model name="south_wall">
       <static>true</static>
