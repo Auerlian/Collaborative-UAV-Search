@@ -24,8 +24,34 @@ failed), the commands it ran, their logs and any result the demo writes. "← Ho
 Mission Control only starts the team's own launchers. Each launch gets its own process group and log folder in
 `mission_runs/launches/<launch id>/`. Stop sends Ctrl+C (SIGINT), as a terminal would. If the launcher has not
 exited after its own timeout (90 s for the MA52 launchers, so the drone can land), Stop sends SIGTERM, then SIGKILL.
-Only one demo that uses Gazebo/ROS can run at a time, and the same demo cannot start twice. A missing tool, asset
-or configuration is listed with its fix before anything starts. ROS commands run through `bash` with
+The same demo cannot start twice (each World & Dataset action is its own slot). Demos may run together unless they
+share a resource, and a refused start names the demo and the shared resource. The resources are:
+
+- **ROS 2 domain.** Combined Mission uses the server's `ROS_DOMAIN_ID` (default 0). MA52 Vision and Room Search force
+  domain 73 from `current_others/project_config.json`. Mission Control gives SLAM, PX4, a real dataset capture, the
+  control panel and the Gazebo world viewer their own domains (31–35 by default, skipping the other two). Topics such as
+  `/clock`, `/drone_0/*` and `/drone1/points`, TF frames and node names therefore never mix. The run panel shows the domain:
+  `export ROS_DOMAIN_ID=<n>` to inspect it from a terminal.
+- **Gazebo partition.** `start.py`, `px4_demo/start.py` and `capture_dataset.py` choose their own. MA52 uses
+  `collaborative_uav_assignment`. Mission Control sets `mission_control_slam` and `mission_control_world_view`.
+- **Ports and locks.** PX4 holds UDP 8888 and SITL instance 0. MA52 holds its simulator lock.
+- **Files.** Combined Mission holds `world.sdf` while it runs, because its saved setup describes that file. Generating
+  into `world.sdf` and the control panel are refused until it stops; a world written to `mission_runs/worlds/` is not.
+  A real capture and the control panel share `used_seeds.txt`.
+
+| With Combined Mission running | Result |
+| --- | --- |
+| Vision, Room Search, SLAM, PX4 Navigation | Runs alongside (separate domain and partition) |
+| World generate to `mission_runs/worlds/`, Open in Gazebo, dataset (plan-only or real) | Runs alongside |
+| World generate to `world.sdf`, native control panel | Refused: `world.sdf` |
+| Strategy Race | Independent (Python job runner, no ROS) |
+
+Other refused pairs: Vision with Room Search (MA52 domain 73, partition and lock), and a real capture with the control
+panel (`used_seeds.txt`). If the server's own `ROS_DOMAIN_ID` is 73, Combined Mission and MA52 are refused together.
+A stopping launch keeps its resources until its processes have exited. Running several Gazebo worlds at once needs
+enough CPU, GPU and memory. Mission Control does not check that.
+
+A missing tool, asset or configuration is listed with its fix before anything starts. ROS commands run through `bash` with
 `/opt/ros/jazzy/setup.bash` and `ros2_ws/install/setup.bash` sourced.
 
 | Button | Entry point | Prerequisites | What you should see | Gap |
