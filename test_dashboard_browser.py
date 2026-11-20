@@ -411,7 +411,7 @@ class BrowserJourneys(unittest.TestCase):
         self.assertIn("unresolved", self.view_text())
 
     def test_legacy_files_and_schematic(self):
-        self.open()
+        self.open(route="#/all")
         self.page.click("text=Recovery trace (JSONL)")
         self.page.wait_for_function("MCApp.state.dataset && MCApp.state.dataset.kind === 'legacy-trace'")
         self.go("#/s/trace/map")
@@ -467,6 +467,77 @@ class BrowserJourneys(unittest.TestCase):
         self.page.wait_for_function("MCApp.state.dataset.sourceKind === 'imported file'")
         self.assertEqual(self.page.locator("article.card").count(), 3)
 
+    def test_home_has_seven_buttons_that_open_their_pages(self):
+        self.open()
+        self.assertTrue(self.page.url.endswith("/") or "#/home" in self.page.url)
+        buttons = self.page.locator(".home-grid > a.home-button")
+        self.assertEqual(buttons.count(), 7)
+        expected = [("world", "Alex · World & Dataset"), ("vision", "Ma · Vision"), ("search", "Fan · Room Search"),
+                    ("slam", "Ahmad · SLAM"), ("px4", "Abdal · PX4 Navigation"), ("strategy", "James · Strategy Race"),
+                    ("combined", "Combined Mission")]
+        for index, (demo, title) in enumerate(expected):
+            self.assertEqual(buttons.nth(index).get_attribute("data-demo"), demo)
+            buttons.nth(index).click()
+            self.page.wait_for_timeout(200)
+            self.assertTrue(self.page.url.endswith(f"#/demo/{demo}"))
+            self.assertEqual(self.page.inner_text("#view h1"), title)
+            self.page.click("#view a:has-text('← Home')")
+            self.page.wait_for_timeout(150)
+            self.assertEqual(self.page.locator(".home-grid > a.home-button").count(), 7)
+        # Keyboard: the buttons are reachable with Tab and open with Enter.
+        self.page.focus(".home-grid > a.home-button >> nth=0")
+        self.page.keyboard.press("Tab")
+        self.assertEqual(self.page.evaluate("document.activeElement.dataset.demo"), "vision")
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_timeout(200)
+        self.assertTrue(self.page.url.endswith("#/demo/vision"))
+
+    def test_demo_pages_show_prerequisites_and_refuse_missing_ones(self):
+        self.allowed = ("status of 400",)  # The refused start request.
+        self.open(route="#/demo/vision")
+        self.page.wait_for_selector("text=Prerequisites")
+        text = self.view_text()
+        self.assertIn("game_figure", text)
+        self.assertIn("Checkpoint `best_optimized.pt`", text)
+        status = self.page.evaluate("MCHome.status.vision")
+        if not status["ready"]:
+            self.assertIn("Fix:", text)
+            self.page.click("text=Start MA52 with detection")
+            self.page.wait_for_selector("text=Not started: Missing prerequisites")
+        self.go("#/demo/search")
+        self.page.wait_for_selector("text=Pose and map sources")
+        self.assertIn("gazebo_ground_truth", self.view_text())
+        self.assertIn("Start, pause or resume", self.view_text())
+        self.go("#/demo/slam")
+        self.assertIn("publish_gt_tf is false", self.view_text())
+        self.go("#/demo/px4")
+        self.assertTrue(self.page.is_disabled("text=Send waypoint"))
+        self.go("#/demo/combined")
+        self.assertIn("Combined runner missing", self.view_text())
+        self.page.click("text=Open Mission Control dashboard")
+        self.page.wait_for_timeout(200)
+        self.assertTrue(self.page.url.endswith("#/all"))
+        self.assertIn("All simulations", self.view_text())
+
+    def test_world_preview_generate_and_strategy_seeds(self):
+        self.open(route="#/demo/world")
+        self.page.click("text=Explicit seed")
+        self.page.fill("label:has-text('Seed') >> input[type=number]", "4242")
+        self.page.click("button:has-text('Preview')")
+        self.page.wait_for_selector("text=Preview · seed 4242")
+        self.assertEqual(self.page.locator("#view svg rect").count() > 10, True)
+        self.page.click("text=No furniture")
+        self.page.click("button:has-text('Generate world')")
+        self.page.wait_for_function("MCHome.logs.world && MCHome.logs.world.result && MCHome.logs.world.result.seed === 4242", timeout=15000)
+        self.page.wait_for_timeout(2200)
+        self.assertIn("4242 (explicit)", self.view_text())
+        self.assertIn("world-seed4242.sdf", self.view_text())
+        self.go("#/demo/strategy")
+        text = self.view_text()
+        self.assertIn("Optimiser seed (breeding and random candidates)", text)
+        self.assertIn("Development scenario seeds", text)
+        self.assertIn("Validation scenario seeds", text)
+
     def test_narrow_drawer_and_keyboard(self):
         self.page.set_viewport_size({"width": 390, "height": 844})
         self.open("?recording=fixture-four-room", "#/s/handoff/map")
@@ -483,7 +554,9 @@ class BrowserJourneys(unittest.TestCase):
         self.assertTrue(self.page.url.endswith("#/s/handoff/fleet"))
         self.assertFalse(self.page.evaluate("document.getElementById('sidebar').classList.contains('open')"))
         self.assertIn("7.5 s", self.page.inner_text("#clock"))  # Selected time kept.
-        for route in ("#/s/handoff/overview", "#/s/handoff/cameras", "#/s/handoff/tasks", "#/s/offline/sources", "#/opt"):
+        for route in ("#/s/handoff/overview", "#/s/handoff/cameras", "#/s/handoff/tasks", "#/s/offline/sources", "#/opt",
+                      "#/home", "#/demo/world", "#/demo/vision", "#/demo/search", "#/demo/slam", "#/demo/px4",
+                      "#/demo/strategy", "#/demo/combined"):
             self.go(route)
             self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), 392, route)
         self.page.click("#menu-toggle")
@@ -499,7 +572,7 @@ class DirectFileMode(unittest.TestCase):
             page = browser.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto((ROOT / "mission_dashboard.html").as_uri())
+            page.goto((ROOT / "mission_dashboard.html").as_uri() + "#/all")
             page.wait_for_selector("[data-banner=direct]")
             self.assertIn("python3 mission_server.py --open", page.inner_text("[data-banner=direct]"))
             self.assertIn("Replay only", page.inner_text("#connection"))

@@ -95,7 +95,9 @@
         return {view: 'area', sim: parts[1], area: parts[2] || 'overview', id: parts[3] || null};
       }
       if (parts[0] === 'opt') return {view: 'optimisation'};
-      return {view: 'all'};
+      if (parts[0] === 'demo' && parts[1]) return {view: 'demo', demo: parts[1]};
+      if (parts[0] === 'all') return {view: 'all'};
+      return {view: 'home'};
     },
     onRoute() {
       const previous = this.state.route;
@@ -105,6 +107,7 @@
       const sim = this.currentSim();
       if (sim && this.state.route.view === 'uav') this.state.selection = {datasetKey: this.state.dataset.key, simKey: sim.key, uav: this.state.route.uav};
       if (this.state.route.view === 'area') this.state.lastArea = this.state.route.area;
+      if (['home', 'demo'].includes(this.state.route.view) && root.MCHome) root.MCHome.refresh();
       this.render();
       const changed = JSON.stringify(previous) !== JSON.stringify(this.state.route);
       if (changed) { const heading = $('view').querySelector('h1'); if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({preventScroll: true}); } window.scrollTo(0, 0); }
@@ -330,6 +333,7 @@
     renderNav() {
       const sim = this.currentSim(); const route = this.state.route;
       $('back-all').setAttribute('aria-current', route.view === 'all' ? 'page' : 'false');
+      $('home-link').setAttribute('aria-current', route.view === 'home' || route.view === 'demo' ? 'page' : 'false');
       $('sim-switch-label').textContent = sim ? sim.label : 'Select a simulation';
       const area = route.view === 'area' ? route.area : route.view === 'uav' ? (route.tab === 'camera' ? 'cameras' : 'fleet') : null;
       const link = ([key, label]) => {
@@ -378,10 +382,14 @@
       const active = document.activeElement; const focusId = active && active.id; const scroll = window.scrollY;
       this.renderTop(); this.renderNav(); this.renderBanners(); this.renderTransport();
       const view = $('view'); const route = this.state.route; const ds = this.state.dataset;
-      let crumbs = [['All simulations', '#/all']];
+      let crumbs = [['Home', '#/home'], ['All simulations', '#/all']];
       let content;
       const sim = this.currentSim();
-      if (route.view === 'all' || !ds) {
+      if (route.view === 'home' || route.view === 'demo') {
+        crumbs = [['Home', '#/home']];
+        if (route.view === 'demo') crumbs.push([root.MCHome.titleOf(route.demo), null]);
+        content = route.view === 'home' ? root.MCHome.viewHome() : root.MCHome.viewDemo(route.demo);
+      } else if (route.view === 'all' || !ds) {
         content = this.viewAll();
       } else if (route.view === 'optimisation') {
         crumbs.push(['Optimisation', null]); content = this.viewOptimisation(null);

@@ -390,11 +390,11 @@
       this.continueButton = h('button', {class: 'btn', type: 'button', onclick: () => this.launch(this.savedSelect.value)}, 'Continue from selected saved run');
       const propose = h('input', {type: 'checkbox', name: 'propose'});
       this.form = h('form', {'aria-label': 'Start a strategy experiment', onsubmit: (event) => { event.preventDefault(); this.launch(null); }},
-        h('div', {class: 'form-grid'}, field('Seed', num('seed', 0, 2147483647)), field('Breeding generations (0 = starting population only)', num('generations', 0, 10)),
+        h('div', {class: 'form-grid'}, field('Optimiser seed (breeding and random candidates)', num('seed', 0, 2147483647)), field('Breeding generations (0 = starting population only)', num('generations', 0, 10)),
           field('Population', num('population', 3, 12)), field('Finalists validated', num('finalists', 1, 5)),
           field('Role-switch time (simulated s, steps of 0.5)', num('switch_s', 0, 3, '0.5'))),
-        h('fieldset', {}, h('legend', {}, 'Development scenarios'), this.devBox, field('Development timing seeds (comma separated)', h('input', {name: 'development_seeds', required: true}))),
-        h('fieldset', {}, h('legend', {}, 'Validation scenarios'), this.valBox, field('Validation timing seeds (comma separated)', h('input', {name: 'validation_seeds', required: true}))),
+        h('fieldset', {}, h('legend', {}, 'Development scenarios'), this.devBox, field('Development scenario seeds (timing variants, comma separated)', h('input', {name: 'development_seeds', required: true}))),
+        h('fieldset', {}, h('legend', {}, 'Validation scenarios'), this.valBox, field('Validation scenario seeds (timing variants, comma separated)', h('input', {name: 'validation_seeds', required: true}))),
         h('fieldset', {}, h('legend', {}, h('label', {class: 'toggle'}, propose, 'Add one proposal to test')), this.genes,
           field('Proposal name', h('input', {name: 'proposal_name', maxlength: '80'})), field('Hypothesis (kept as text, never run)', h('textarea', {name: 'hypothesis', maxlength: '1000', rows: '2'}))),
         h('div', {class: 'chips', style: 'margin-top:10px'}, this.startButton, this.continueButton),
@@ -414,6 +414,7 @@
           h('button', {class: 'btn small', type: 'button', onclick: () => this.openStatic('/viewer_fixtures/recovery-demo.jsonl', 'legacy recovery trace')}, 'Recovery trace (JSONL)'),
           h('button', {class: 'btn small', type: 'button', onclick: () => this.openStatic('/viewer_fixtures/clearance-race-demo.json', 'legacy race')}, 'Clearance race (JSON)'))));
       const startSection = h('details', {class: 'panel', hidden: true}, h('summary', {}, 'Start a strategy experiment'), this.form);
+      this.startSection = startSection;
       this.serverOnly = [serverOpen, startSection];
       this.panelEl = h('section', {class: 'stack', style: 'margin-top:18px', 'aria-labelledby': 'data-h'},
         h('div', {class: 'panel'}, h('h2', {id: 'data-h'}, 'Data and experiments'),
@@ -425,7 +426,11 @@
       document.getElementById('stop-experiment').addEventListener('click', () => this.stop());
     },
 
-    panel() { this.controls(); return this.panelEl; },
+    panel(openForm) {
+      this.controls();
+      if (openForm && this.startSection && !this.startSection.hidden) this.startSection.open = true;
+      return this.panelEl;
+    },
   };
 
   document.addEventListener('DOMContentLoaded', () => Lab.init());

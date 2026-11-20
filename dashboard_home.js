@@ -1,0 +1,361 @@
+/* Mission Control home: seven buttons that open the team's demos.
+ *
+ * The server checks prerequisites, starts the team's own launchers and stops them
+ * with Ctrl+C. This file shows that state, the options each launcher supports,
+ * the native windows to look at and the results the demos write.
+ */
+(function (root) {
+  'use strict';
+  const {h, kv, chip} = root.MCView;
+  const POLL_MS = 2000;
+
+  const KEYS_MA52 = [['T / L', 'Take off / controlled landing'], ['W A S D', 'Move'], ['Q / E', 'Yaw'], ['R / F', 'Up / down'],
+    ['M', 'Keyboard or mouse yaw'], ['Space', 'Save the original RGB image'], ['Esc', 'Release controls']];
+  const KEYS_SEARCH = [['T', 'Take off, then wait for a stable hover'], ['H', 'Start, pause or resume the search of the current room'],
+    ['X', 'Cancel automatic movement'], ['G', 'Go to the next recommended viewpoint'], ['L', 'Controlled landing'], ['W A S D / Q E / R F', 'Take back manual control']];
+
+  const BUTTONS = [
+    {id: 'world', owner: 'Alex', title: 'World & Dataset', text: 'Configure a world, preview it, generate it and capture a small dataset.'},
+    {id: 'vision', owner: 'Ma', title: 'Vision', text: 'Fly the MA52 drone by hand with live YOLO detections in the camera window.'},
+    {id: 'search', owner: 'Fan', title: 'Room Search', text: 'Search an MA52 room with the planner; watch coverage in RViz.'},
+    {id: 'slam', owner: 'Ahmad', title: 'SLAM', text: 'Fly the scripted three-room route and build the LiDAR map in RViz.'},
+    {id: 'px4', owner: 'Abdal', title: 'PX4 Navigation', text: 'Send one PX4 drone to a waypoint with 3D-VFH on the SLAM map.'},
+    {id: 'strategy', owner: 'James', title: 'Strategy Race', text: 'Run or replay strategy experiments and their lane timelines.'},
+    {id: 'combined', owner: 'Team', title: 'Combined Mission', text: 'Open the Mission Control dashboard with world and fleet setup.'},
+  ];
+
+  const Home = {
+    status: null, error: null, logs: {}, preview: null, timer: null, busy: false, messages: {}, setups: [],
+    form: {world: {seed_mode: 'random', seed: 0, width: 20, depth: 15, min_room: 3, max_room: 9, detail: 'full', target_difficulty: 'easy',
+      min_targets: 3, no_furniture: false, colour_rooms: false, use_for_simulator: false},
+    dataset: {mode: 'objects', count: 3, scan: 50, plan_only: true, names: 'Sofa'},
+    slam: {loops: 1, gazebo_gui: false}, px4: {px4_dir: '', gazebo_gui: true}, goal: {x: 2, y: 2, z: 1},
+    combined: {seed_mode: 'random', seed: 0, drones: 3, gazebo_gui: true}, view: {world_file: 'world.sdf'}},
+
+    served() { return root.MCLab && root.MCLab.served; },
+    get message() { const r = root.MCApp.state.route; return this.messages[r.demo || 'home'] || ''; },
+    set message(value) { const r = root.MCApp.state.route; this.messages[r.demo || 'home'] = value; },
+    token() { return root.MCLab && root.MCLab.token; },
+
+    async refresh() {
+      clearTimeout(this.timer);
+      if (!this.served()) return;
+      const route = root.MCApp.state.route;
+      try {
+        const response = await fetch('/api/demos', {cache: 'no-store'});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        this.status = await response.json(); this.error = null;
+        const demo = route.view === 'demo' ? route.demo : null;
+        for (const key of demo === 'px4' ? ['px4', 'px4-goal'] : demo ? [demo] : []) {
+          const name = key === 'px4-goal' ? 'px4' : key;
+          if (!this.status[name]) continue;
+          if (key === 'px4-goal' ? !this.status.px4.goal : !this.status[name].launch) continue; // Nothing launched yet.
+          const log = await fetch(`/api/demos/${key}/log`, {cache: 'no-store'});
+          this.logs[key] = log.ok ? await log.json() : null;
+        }
+        if (demo === 'combined') { const r = await fetch('/api/combined', {cache: 'no-store'}); this.setups = r.ok ? await r.json() : []; }
+      } catch (error) { this.error = error.message; }
+      if (['home', 'demo'].includes(root.MCApp.state.route.view)) this.rerender();
+      this.timer = setTimeout(() => this.refresh(), POLL_MS);
+    },
+    rerender() {
+      const active = document.activeElement;
+      if (active && active.closest && active.closest('#view form') && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName)) return; // Do not disturb typing.
+      root.MCApp.render();
+    },
+
+    async post(path, body) {
+      const response = await fetch(path, {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json', 'X-Lab-Token': this.token() || ''},
+        body: JSON.stringify(body)});
+      let data = null; try { data = await response.json(); } catch (error) { data = null; }
+      if (!response.ok) throw new Error((data && data.error) || `HTTP ${response.status}`);
+      return data;
+    },
+    async act(demo, action, options) {
+      if (this.busy) return;
+      this.busy = true; this.message = `Starting ${action}…`; root.MCApp.render();
+      try {
+        const launch = await this.post(`/api/demos/${demo}/start`, {action, options});
+        this.message = `Started: ${launch.steps.map((s) => s.name).join(', ')}. Logs in ${launch.logs}.`;
+      } catch (error) { this.message = `Not started: ${error.message}`; }
+      this.busy = false;
+      this.refresh();
+    },
+    async stop(demo, goal) {
+      try { await this.post(`/api/demos/${demo}/stop`, goal ? {goal: true} : {}); this.message = 'Stop requested (Ctrl+C sent to the launcher). Waiting for it to close.'; }
+      catch (error) { this.message = `Stop failed: ${error.message}`; }
+      this.refresh();
+    },
+    async previewWorld() {
+      try {
+        this.preview = await this.post('/api/world/preview', {options: this.worldOptions(this.form.world)});
+        this.message = `Preview of seed ${this.preview.seed} (${this.preview.seed_mode}). Generate with this seed to write the same world.`;
+        this.form.world.seed_mode = 'explicit'; this.form.world.seed = this.preview.seed;
+      } catch (error) { this.message = `Preview failed: ${error.message}`; }
+      root.MCApp.render();
+    },
+    worldOptions(f) {
+      const out = {seed_mode: f.seed_mode};
+      if (f.seed_mode === 'explicit') out.seed = Number(f.seed);
+      for (const key of ['width', 'depth', 'min_room', 'max_room']) out[key] = Number(f[key]);
+      out.min_targets = Number(f.min_targets);
+      for (const key of ['detail', 'target_difficulty']) out[key] = f[key];
+      for (const key of ['no_furniture', 'colour_rooms', 'use_for_simulator']) if (key in f) out[key] = !!f[key];
+      return out;
+    },
+
+    // ---------- Shared pieces ----------
+    stateOf(name) {
+      const s = this.status && this.status[name];
+      if (!s) return {label: this.served() ? 'Checking…' : 'Needs the server', tone: 'neutral'};
+      const launch = s.launch;
+      if (launch && ['starting', 'running', 'stopping'].includes(launch.state)) return {label: launch.state[0].toUpperCase() + launch.state.slice(1), tone: launch.state === 'running' ? 'live' : 'warn'};
+      if (launch && launch.state === 'failed') return {label: 'Failed', tone: 'bad'};
+      if (launch && ['finished', 'stopped'].includes(launch.state)) return {label: launch.state === 'finished' ? 'Finished' : 'Stopped', tone: 'done'};
+      return s.ready ? {label: 'Ready', tone: 'live'} : {label: 'Needs setup', tone: 'warn'};
+    },
+    homeLink() { return h('p', {}, h('a', {href: '#/home', class: 'btn small', style: 'text-decoration:none'}, '← Home')); },
+    field(group, key, label, attrs = {}) {
+      const value = this.form[group][key];
+      if (attrs.type === 'checkbox') {
+        const input = h('input', {type: 'checkbox', onchange: () => { this.form[group][key] = input.checked; }});
+        input.checked = !!value;
+        return h('label', {class: 'toggle'}, input, label);
+      }
+      if (attrs.options) {
+        const select = h('select', {onchange: () => { this.form[group][key] = attrs.number ? Number(select.value) : select.value; }},
+          attrs.options.map((o) => { const opt = new Option(String(o), String(o)); opt.selected = String(o) === String(value); return opt; }));
+        return h('label', {}, label, select);
+      }
+      const input = h('input', Object.assign({value: String(value), oninput: () => { this.form[group][key] = attrs.type === 'number' ? Number(input.value) : input.value; }}, attrs));
+      return h('label', {}, label, input);
+    },
+    checks(name) {
+      const s = this.status && this.status[name];
+      if (!this.served()) return h('div', {class: 'notice info'}, h('div', {}, h('strong', {}, 'Mission Control server needed'), h('span', {}, ' Start python3 mission_server.py --open so this page can check prerequisites and start the demo.')));
+      if (!s) return h('p', {class: 'muted'}, this.error ? `Could not read demo status: ${this.error}` : 'Checking prerequisites…');
+      return h('section', {class: 'panel'}, h('h2', {}, 'Prerequisites'), h('ul', {class: 'list'}, s.checks.map((c) => h('li', {},
+        h('span', {}, h('strong', {}, `${c.ok ? '✓' : '✗'} ${c.name}`), h('br'), h('span', {class: 'small'}, c.detail), c.ok || !c.fix ? null : h('div', {class: 'small mono'}, `Fix: ${c.fix}`)),
+        chip(c.ok ? 'OK' : 'Missing', c.ok ? 'done' : 'warn')))),
+      h('p', {class: 'small muted'}, `Entry point: ${s.entry || '—'}`));
+    },
+    controls(name, action, options, label, startable = true) {
+      const s = this.status && this.status[name];
+      const launch = s && s.launch;
+      const running = launch && ['starting', 'running', 'stopping'].includes(launch.state);
+      return h('div', {class: 'chips'},
+        h('button', {class: 'btn primary', type: 'button', disabled: !this.served() || this.busy || running || !startable,
+          onclick: () => this.act(name, action, typeof options === 'function' ? options() : options)}, label),
+        h('button', {class: 'btn', type: 'button', disabled: !running || (launch && launch.state === 'stopping'), onclick: () => this.stop(name)},
+          launch && launch.state === 'stopping' ? 'Stopping…' : 'Stop'));
+    },
+    launchPanel(name, key = name) {
+      const s = this.status && this.status[name];
+      const entry = this.logs[key];
+      const launch = (entry && entry.launch) || (s && s.launch);
+      if (!launch) return h('section', {class: 'panel'}, h('h2', {}, 'Run'), h('p', {class: 'muted'}, 'Not started in this server session.'), this.message ? h('p', {role: 'status'}, this.message) : null);
+      const state = this.stateOf(name);
+      const logs = entry ? entry.logs : {};
+      return h('section', {class: 'panel'}, h('div', {class: 'head-row'}, h('h2', {}, `Run · ${launch.action}`), chip(launch.state, state.tone)),
+        this.message ? h('p', {role: 'status', class: 'small'}, this.message) : null,
+        kv([['Launch ID', launch.id], ['Started', new Date(launch.started).toLocaleString()], ['Detail', launch.detail], ['Logs', launch.logs]]),
+        h('details', {}, h('summary', {}, 'Commands'), h('ul', {class: 'list'}, launch.steps.map((step) => h('li', {}, h('span', {class: 'mono small'}, step.command),
+          h('span', {class: 'small'}, step.running ? 'running' : step.exit_code === null || step.exit_code === undefined ? 'waiting' : `exit ${step.exit_code}`))))),
+        Object.entries(logs).map(([step, textValue]) => h('details', {open: Object.keys(logs).length === 1 || launch.state === 'failed'},
+          h('summary', {}, `Log · ${step}`), h('pre', {class: 'small', style: 'max-height:260px;overflow:auto;white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:6px'},
+            textValue.split('\n').slice(-120).join('\n') || '(no output yet)'))));
+    },
+    page(name, intro, see, body) {
+      const button = BUTTONS.find((b) => b.id === name);
+      const state = this.stateOf(name);
+      return h('div', {}, this.homeLink(),
+        h('div', {class: 'head-row'}, h('h1', {}, `${button.owner} · ${button.title}`), chip(state.label, state.tone)),
+        h('p', {class: 'muted'}, intro),
+        h('div', {class: 'grid-2'}, h('div', {class: 'stack'}, body),
+          h('div', {class: 'stack'}, h('section', {class: 'panel'}, h('h2', {}, 'What you will see'), h('ul', {}, see.map((item) => h('li', {}, item)))), this.checks(name))));
+    },
+    keyTable(rows) { return h('table', {}, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', {scope: 'row', class: 'mono'}, k), h('td', {}, v))))); },
+
+    // ---------- Home ----------
+    viewHome() {
+      return h('div', {}, h('h1', {}, 'Mission Control'),
+        h('p', {class: 'muted'}, 'Open a team demo. Each one uses that person\'s own launcher and windows. Live demos need Ubuntu with ROS 2 Jazzy and Gazebo; the Strategy Race and recorded replays also work without them.'),
+        !this.served() ? h('div', {class: 'notice info'}, h('div', {}, h('strong', {}, 'Replay only'), h('span', {}, ' The page was opened as a file. Start python3 mission_server.py --open to check and launch demos.'))) : null,
+        h('nav', {class: 'home-grid', 'aria-label': 'Demos'}, BUTTONS.map((b) => {
+          let state = b.id === 'strategy' ? (this.served() ? {label: 'Ready (Python)', tone: 'live'} : {label: 'Replays only', tone: 'neutral'}) : this.stateOf(b.id);
+          if (b.id === 'combined' && state.label === 'Needs setup') state = {label: 'Dashboard ready · live fleet needs setup', tone: 'warn'};
+          return h('a', {class: 'home-button', href: `#/demo/${b.id}`, 'data-demo': b.id},
+            h('span', {class: 'owner'}, b.owner), h('strong', {}, b.title), h('span', {class: 'small'}, b.text), chip(state.label, state.tone));
+        })));
+    },
+
+    // ---------- Pages ----------
+    viewDemo(name) {
+      const views = {world: this.viewWorld, vision: this.viewVision, search: this.viewSearch, slam: this.viewSlam, px4: this.viewPx4,
+        strategy: this.viewStrategy, combined: this.viewCombined};
+      if (!views[name]) return h('div', {}, this.homeLink(), h('h1', {}, 'Unknown demo'));
+      return views[name].call(this);
+    },
+
+    viewWorld() {
+      const w = this.form.world; const d = this.form.dataset;
+      const seedRadio = (mode, label) => { const input = h('input', {type: 'radio', name: 'seed_mode', value: mode, onchange: () => { w.seed_mode = mode; root.MCApp.render(); }}); input.checked = w.seed_mode === mode; return h('label', {class: 'toggle'}, input, label); };
+      const entry = this.logs.world; const result = entry && entry.result; const record = entry && entry.launch.record;
+      const s = this.status && this.status.world; const launch = s && s.launch;
+      const running = launch && ['starting', 'running', 'stopping'].includes(launch.state);
+      const form = h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'World'),
+        h('div', {class: 'chips', role: 'radiogroup', 'aria-label': 'Seed'}, seedRadio('random', 'Random seed'), seedRadio('explicit', 'Explicit seed'),
+          w.seed_mode === 'explicit' ? this.field('world', 'seed', 'Seed', {type: 'number', min: '0', max: '2147483647'}) : null),
+        h('div', {class: 'form-grid'}, this.field('world', 'width', 'Width (m, x)', {type: 'number', step: '0.5', min: '6'}),
+          this.field('world', 'depth', 'Depth (m, y)', {type: 'number', step: '0.5', min: '6'}),
+          this.field('world', 'min_room', 'Smallest room side (m)', {type: 'number', step: '0.5'}),
+          this.field('world', 'max_room', 'Rooms above this are split (m)', {type: 'number', step: '0.5'}),
+          this.field('world', 'min_targets', 'Fewest targets', {type: 'number', min: '0', max: '20'}),
+          this.field('world', 'detail', 'Detail', {options: ['basic', 'decorated', 'full']}),
+          this.field('world', 'target_difficulty', 'Target difficulty', {options: ['easy', 'medium', 'hard']})),
+        h('div', {class: 'chips'}, this.field('world', 'no_furniture', 'No furniture (no Fuel download)', {type: 'checkbox'}),
+          this.field('world', 'colour_rooms', 'Tint rooms by type', {type: 'checkbox'}),
+          this.field('world', 'use_for_simulator', 'Write to world.sdf for start.py', {type: 'checkbox'})),
+        h('div', {class: 'chips'}, h('button', {class: 'btn', type: 'button', disabled: !this.served(), onclick: () => this.previewWorld()}, 'Preview'),
+          h('button', {class: 'btn primary', type: 'button', disabled: !this.served() || running || this.busy, onclick: () => this.act('world', 'generate', this.worldOptions(w))}, 'Generate world'),
+          h('button', {class: 'btn', type: 'button', disabled: !this.served() || running, onclick: () => this.act('world', 'view', {world_file: result && result.world_file ? result.world_file.split('/').pop() : 'world.sdf'})}, 'Open in Gazebo'),
+          h('button', {class: 'btn', type: 'button', disabled: !this.served() || running, onclick: () => this.act('world', 'control_panel', {})}, 'Open native control panel'),
+          h('button', {class: 'btn', type: 'button', disabled: !running, onclick: () => this.stop('world')}, 'Stop')));
+      const datasetForm = h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Small dataset'),
+        h('div', {class: 'form-grid'}, this.field('dataset', 'mode', 'Photograph', {options: ['objects', 'rooms']}),
+          this.field('dataset', 'count', 'Images per class (1–50)', {type: 'number', min: '1', max: '50'}),
+          this.field('dataset', 'scan', 'Seeds to plan from (1–3000)', {type: 'number', min: '1', max: '3000'}),
+          this.field('dataset', 'names', 'Assets or room types (comma separated, empty = all)')),
+        this.field('dataset', 'plan_only', 'Plan only (no Gazebo, no seeds recorded)', {type: 'checkbox'}),
+        h('p', {class: 'small muted'}, 'capture_dataset.py picks its own unused world seeds and records them in used_seeds.txt, shared with the control panel.'),
+        h('button', {class: 'btn primary', type: 'button', disabled: !this.served() || running || this.busy, onclick: () => {
+          const names = d.names.split(',').map((x) => x.trim()).filter(Boolean);
+          this.act('world', 'dataset', {mode: d.mode, count: Number(d.count), scan: Number(d.scan), plan_only: !!d.plan_only, [d.mode === 'objects' ? 'assets' : 'types']: names});
+        }}, 'Capture dataset'));
+      const outputs = h('section', {class: 'panel'}, h('h2', {}, 'Resolved seed and outputs'),
+        record ? kv([['Action', entry.launch.action], ['Seed', record.seed !== undefined ? `${record.seed} (${record.seed_mode})` : '—'], ['World file', record.world_file || (result && result.world_file)],
+          ['Rooms / doors', result && result.rooms !== undefined ? `${result.rooms} rooms, ${result.doors} doors` : '—'], ['Dataset folder', record.output], ['Images saved', result && result.images !== undefined ? result.images : '—'],
+          ['Used seeds file', record.used_seeds]]) : h('p', {class: 'muted'}, 'Generate a world or capture a dataset to see the resolved seed and output locations.'));
+      return this.page('world', 'Uses generate_world.py, capture_dataset.py and control_panel.py unchanged. The preview runs the same generator without writing a file.',
+        ['A top-down preview of the rooms, doors, furniture, targets and drone start points.', 'The resolved seed and the .sdf path after Generate.',
+          'Gazebo with the world (Open in Gazebo) or the native Tk control panel.', 'The dataset folder and how many images it holds; plan-only prints the shot plan.'],
+        [form, this.previewBlock(), datasetForm, outputs, this.launchPanel('world')]);
+    },
+
+    previewBlock() {
+      const p = this.preview;
+      if (!p) return h('section', {class: 'panel'}, h('h2', {}, 'Preview'), h('p', {class: 'muted'}, 'Press Preview to draw the layout from generate_world.py.'));
+      const xs = p.rooms.flatMap((r) => [r.x, r.x + r.w]); const ys = p.rooms.flatMap((r) => [r.y, r.y + r.h]);
+      const minX = Math.min(...xs); const maxX = Math.max(...xs); const minY = Math.min(...ys); const maxY = Math.max(...ys);
+      const sc = 600 / Math.max(1, maxX - minX); const H = (maxY - minY) * sc + 20;
+      const X = (x) => 10 + (x - minX) * sc; const Y = (y) => H - 10 - (y - minY) * sc;
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg'); svg.setAttribute('viewBox', `0 0 620 ${H}`); svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', `Preview of seed ${p.seed}: ${p.rooms.length} rooms, ${p.doors.length} doors, ${p.targets.length} targets`);
+      svg.style.width = '100%'; svg.style.background = '#fff';
+      const add = (tag, attrs, textValue) => { const n = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (textValue) n.textContent = textValue; svg.append(n); return n; };
+      for (const r of p.rooms) add('rect', {x: X(r.x), y: Y(r.y + r.h), width: r.w * sc, height: r.h * sc, fill: r.type === 'corridor' ? '#f4f4f4' : '#fff', stroke: '#111', 'stroke-width': 2});
+      for (const d of p.doors) {
+        const [x1, y1, x2, y2] = d.axis === 'x' ? [d.coord, d.centre - 0.45, d.coord, d.centre + 0.45] : [d.centre - 0.45, d.coord, d.centre + 0.45, d.coord];
+        add('line', {x1: X(x1), y1: Y(y1), x2: X(x2), y2: Y(y2), stroke: '#fff', 'stroke-width': 5});
+      }
+      for (const items of p.furniture) for (const f of items) add('rect', {x: X(f.rect[0]), y: Y(f.rect[3]), width: (f.rect[2] - f.rect[0]) * sc, height: (f.rect[3] - f.rect[1]) * sc, fill: '#ddd'});
+      for (const r of p.rooms) add('text', {x: X(r.x + r.w / 2), y: Y(r.y + r.h / 2), 'text-anchor': 'middle', 'font-size': 11, fill: '#333', 'paint-order': 'stroke', stroke: '#fff', 'stroke-width': 3}, r.type);
+      for (const t of p.targets) add('circle', {cx: X(t.x), cy: Y(t.y), r: 5, fill: '#c22d1a'});
+      p.spawns.forEach((s, i) => { add('rect', {x: X(s.x) - 5, y: Y(s.y) - 5, width: 10, height: 10, fill: '#111'}); add('text', {x: X(s.x) + 8, y: Y(s.y) + 4, 'font-size': 11}, `drone_${i}`); });
+      return h('section', {class: 'panel'}, h('h2', {}, `Preview · seed ${p.seed}`), svg,
+        h('p', {class: 'small muted'}, `${p.rooms.length} rooms, ${p.doors.length} doors, ${p.targets.length} targets (red), ${p.spawns.length} drone starts (black). Grey boxes are furniture footprints. Drawn from generate_world.generate; nothing written.`),
+        p.notes.length ? h('ul', {}, p.notes.map((n) => h('li', {class: 'small'}, n))) : null);
+    },
+
+    viewVision() {
+      const s = this.status && this.status.vision;
+      const scope = s && s.model_scope;
+      return this.page('vision', 'Runs mission_planner_handoff/run_ma52.sh: MA52 scene, one drone, manual flight and live detection.',
+        ['Gazebo with the MA52 indoor scene and one drone.', 'The native camera window with bounding boxes, class labels and confidence.', 'Saved images under mission_planner_handoff/raw_photo/session_*/ (Space).'],
+        [h('section', {class: 'panel'}, h('h2', {}, 'Detector scope'), scope ? kv([['Classes', Object.entries(scope.classes).map(([k, v]) => `${k}: ${v}`).join(', ')], ['Recorded in', scope.source], ['Limit', scope.note]]) : h('p', {class: 'muted'}, 'Reading…')),
+          h('section', {class: 'panel'}, h('h2', {}, 'Start and fly'), this.controls('vision', 'start', {}, 'Start MA52 with detection'),
+            h('p', {class: 'small'}, 'Wait for the camera window, click it, then use these keys:'), this.keyTable(KEYS_MA52),
+            h('p', {class: 'small muted'}, 'Stop lands the drone through the launcher\'s Ctrl+C path and closes Gazebo. Allow up to a minute for the landing confirmation.')),
+          this.launchPanel('vision')]);
+    },
+
+    viewSearch() {
+      const s = this.status && this.status.search; const entry = this.logs.search; const result = entry && entry.result;
+      const sources = s && s.sources;
+      return this.page('search', 'Runs mission_planner_handoff/start_search.sh: the validated MA52 setup with the room-search planner, target mapping, RViz and the camera window.',
+        ['The camera window (controls below) and RViz with room coverage, search priorities, the current viewpoint and target observations.', 'A completion badge in the camera window and "COVERAGE COMPLETE" in RViz when the room is done.', 'Results in mission_planner_handoff/mission_planner/outputs/search_*/.'],
+        [h('section', {class: 'panel'}, h('h2', {}, 'Pose and map sources'), sources ? kv([['Pose', sources.pose_source], ['Map', sources.map_source], ['ROS domain', sources.ros_domain_id], ['Note', sources.note]]) : h('p', {class: 'muted'}, 'Reading…')),
+          h('section', {class: 'panel'}, h('h2', {}, 'Start, pause and cancel'), this.controls('search', 'start', {}, 'Start room search setup'),
+            h('p', {class: 'small'}, 'Wait for MANUAL READY, click the camera window, then:'), this.keyTable(KEYS_SEARCH)),
+          h('section', {class: 'panel'}, h('h2', {}, 'Search result'), result && result.output ? kv([['Output folder', result.output], ['Planner state', result.state], ['Coverage', typeof result.coverage === 'number' ? `${(result.coverage * 100).toFixed(1)} %` : '—'],
+            ['Room', result.region], ['Reason', result.reason], ['Map / frame', `${result.map_source || '—'} / ${result.frame || '—'}`], ['Launcher stages', (result.stages || []).join(' → ')]]) : h('p', {class: 'muted'}, 'No search folder from this launch yet.')),
+          this.launchPanel('search')]);
+    },
+
+    viewSlam() {
+      return this.page('slam', 'Runs drone_slam_sim (three-room world, scripted route) with ground-truth TF off, the single-drone SLAM stack and RViz.',
+        ['Gazebo (optional window) with the drone flying room1 → room2 → room3 → room1.', 'RViz fixed on map: /map/cloud, OctoMap occupied cells and the estimated trajectory /map/drone1/path.',
+          'TF map → drone1/odom (slam_backend) → drone1/base_link (KISS-ICP): SLAM owns the chain; publish_gt_tf is false.'],
+        [h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Options'), h('div', {class: 'form-grid'},
+          this.field('slam', 'loops', 'Route loops (0 = forever)', {type: 'number', min: '0', max: '5'})), this.field('slam', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}),
+        this.controls('slam', 'start', () => ({loops: Number(this.form.slam.loops), gazebo_gui: !!this.form.slam.gazebo_gui}), 'Start simulator, SLAM and RViz'),
+        h('p', {class: 'small muted'}, 'The route takes about 2.5 minutes of simulated time per loop. Ground truth stays on /drone1/ground_truth/* for evaluation only.')),
+        this.launchPanel('slam')]);
+    },
+
+    viewPx4() {
+      const goalEntry = this.logs['px4-goal']; const result = goalEntry && goalEntry.result;
+      const s = this.status && this.status.px4; const running = s && s.launch && ['starting', 'running'].includes(s.launch.state);
+      const goalRunning = goalEntry && ['starting', 'running'].includes(goalEntry.launch.state);
+      return this.page('px4', 'Follows px4_demo/README.md: DDS agent, px4_demo/start.py with one PX4 drone in the test room, the SLAM stack, RViz and the drone_flight 3D-VFH navigator.',
+        ['Gazebo with the PX4 x500 in the test room, and RViz with the SLAM map.', 'Waypoint feedback (current x, y, z) from /target_setpoint_coordinates.', 'The action result: reached and holding, or blocked.'],
+        [h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Start'), this.field('px4', 'px4_dir', 'PX4-Autopilot checkout path', {placeholder: '/home/you/PX4-Autopilot'}),
+          this.field('px4', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}),
+          this.controls('px4', 'start', () => ({px4_dir: this.form.px4.px4_dir, gazebo_gui: !!this.form.px4.gazebo_gui}), 'Start PX4 demo'),
+          h('p', {class: 'small muted'}, 'The root simulator (python3 start.py) is a separate entry point and is not changed.')),
+        h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Waypoint (map frame, metres)'),
+          h('p', {class: 'small'}, 'Check in RViz that the map and drone1/base_link transform are there, then pick a reachable point on the map.'),
+          h('div', {class: 'form-grid'}, this.field('goal', 'x', 'x', {type: 'number', step: '0.1'}), this.field('goal', 'y', 'y', {type: 'number', step: '0.1'}), this.field('goal', 'z', 'z', {type: 'number', step: '0.1', min: '0.2', max: '5'})),
+          h('div', {class: 'chips'}, h('button', {class: 'btn primary', type: 'button', disabled: !running || goalRunning, onclick: () => this.act('px4', 'goal', {x: Number(this.form.goal.x), y: Number(this.form.goal.y), z: Number(this.form.goal.z)})}, 'Send waypoint'),
+            h('button', {class: 'btn', type: 'button', disabled: !goalRunning, onclick: () => this.stop('px4', true)}, 'Cancel waypoint'))),
+        h('section', {class: 'panel'}, h('h2', {}, 'Waypoint result'), result ? kv([['Goal', JSON.stringify(goalEntry.launch.record.goal)], ['Accepted', result.rejected ? 'rejected' : result.accepted ? 'yes' : 'waiting'],
+          ['Latest feedback', result.feedback.length ? result.feedback[result.feedback.length - 1].map((v) => v.toFixed(2)).join(', ') : '—'],
+          ['Result', result.result ? `${result.result}${result.outcome ? ` (${result.outcome})` : ''}` : 'pending'], ['Action status', result.status]]) : h('p', {class: 'muted'}, 'No waypoint sent yet.')),
+        this.launchPanel('px4'), goalEntry ? this.launchPanel('px4', 'px4-goal') : null]);
+    },
+
+    viewStrategy() {
+      const lab = root.MCLab;
+      return h('div', {}, this.homeLink(), h('div', {class: 'head-row'}, h('h1', {}, 'James · Strategy Race'), chip(this.served() ? 'Ready (Python)' : 'Replays only', this.served() ? 'live' : 'neutral')),
+        h('p', {class: 'muted'}, 'Runs strategy_search through strategy_jobs.StrategyJobs (mock missions in Python, no ROS). The optimiser seed drives breeding; the development and validation timing seeds choose the scenario variants.'),
+        h('div', {class: 'chips'}, h('a', {class: 'btn primary', href: '#/all', style: 'text-decoration:none'}, 'Open race lanes (role and task timeline)'),
+          h('a', {class: 'btn', href: '#/opt', style: 'text-decoration:none'}, 'Race results and promotion')),
+        lab ? lab.panel(true) : null);
+    },
+
+    viewCombined() {
+      const c = this.form.combined; const entry = this.logs.combined; const s = this.status && this.status.combined;
+      const seedRadio = (mode, label) => { const input = h('input', {type: 'radio', name: 'combined_seed', value: mode, onchange: () => { c.seed_mode = mode; root.MCApp.render(); }}); input.checked = c.seed_mode === mode; return h('label', {class: 'toggle'}, input, label); };
+      return h('div', {}, this.homeLink(), h('div', {class: 'head-row'}, h('h1', {}, 'Combined Mission'), chip(this.stateOf('combined').label, this.stateOf('combined').tone)),
+        h('div', {class: 'chips'}, h('a', {class: 'btn primary', href: '#/all', style: 'text-decoration:none'}, 'Open Mission Control dashboard'),
+          h('a', {class: 'btn', href: '#/demo/strategy', style: 'text-decoration:none'}, 'Saved runs and recordings')),
+        h('div', {class: 'notice warn'}, h('div', {}, h('strong', {}, 'Combined runner missing'), h('span', {}, ` ${(s && s.gap) || 'No verified combined mission runner exists yet.'}`),
+          h('p', {class: 'small'}, 'The dashboard opens live experiments, saved runs and recordings (live, recorded and fixture views are labelled). When a runner writes a mission record, open it with /?run=<id> or /?recording=<folder>.'))),
+        h('div', {class: 'grid-2'}, h('div', {class: 'stack'},
+          h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'World and fleet setup'),
+            h('div', {class: 'chips', role: 'radiogroup', 'aria-label': 'World seed'}, seedRadio('random', 'Fresh random world (default for live)'), seedRadio('explicit', 'Fixed seed (tests and replays)'),
+              c.seed_mode === 'explicit' ? this.field('combined', 'seed', 'Seed', {type: 'number', min: '0'}) : null),
+            h('div', {class: 'form-grid'}, this.field('combined', 'drones', 'Drones', {options: [1, 3], number: true})), this.field('combined', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}),
+            h('p', {class: 'small muted'}, 'Generates world.sdf with generate_world.py, then starts the root simulator python3 start.py. The resolved seed and settings are saved in mission_runs/combined/.'),
+            this.controls('combined', 'setup', () => { const o = {seed_mode: c.seed_mode, drones: Number(c.drones), gazebo_gui: !!c.gazebo_gui}; if (c.seed_mode === 'explicit') o.seed = Number(c.seed); return o; }, 'Generate world and start fleet')),
+          this.launchPanel('combined')),
+        h('div', {class: 'stack'}, this.checks('combined'), h('section', {class: 'panel'}, h('h2', {}, 'Saved setups'), this.setups.length ? h('ul', {class: 'list'}, this.setups.slice(0, 10).map((r) => h('li', {},
+          h('span', {}, h('strong', {}, `seed ${r.world.seed}`), ` (${r.world.seed_mode}) · ${r.fleet.drones} drone(s) · ${new Date(r.created).toLocaleString()}`), h('span', {class: 'small mono'}, r.setup_id)))) : h('p', {class: 'muted'}, 'None yet.')))));
+    },
+  };
+
+  Home.titleOf = (id) => { const b = BUTTONS.find((x) => x.id === id); return b ? b.title : 'Unknown demo'; };
+  root.MCHome = Home;
+  document.addEventListener('DOMContentLoaded', () => setTimeout(() => Home.refresh(), 50));
+})(window);

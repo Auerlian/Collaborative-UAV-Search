@@ -214,6 +214,18 @@
     .map-stage { height: 340px; }
   }
   .narrow-only { display: none; }
+  .home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 14px; margin-top: 14px; }
+  .home-button { display: grid; gap: 6px; align-content: start; padding: 18px; min-height: 150px; border: 1px solid var(--line); border-radius: 12px;
+    background: #fff; color: var(--ink); text-decoration: none; }
+  .home-button:hover { border-color: var(--coral); box-shadow: 0 0 0 1px var(--coral); }
+  .home-button strong { font-size: 20px; }
+  .home-button .owner { color: var(--coral-text); font-weight: 700; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+  .home-button .chip { justify-self: start; }
+  pre { max-width: 100%; }
+  .list li > *, .mono, .notice span { min-width: 0; overflow-wrap: anywhere; }
+  .list li { flex-wrap: wrap; }
+  #view li, #view p, #view dd { overflow-wrap: anywhere; }
+  .list li > span:first-child { flex: 1 1 12em; }
   @media (prefers-reduced-motion: reduce) { #sidebar { transition: none; } }
 </style>
 </head>
@@ -222,9 +234,9 @@
 <header class="topbar">
   <button id="menu-toggle" class="btn narrow-only" type="button" aria-controls="sidebar" aria-expanded="false">
     <span aria-hidden="true">☰</span><span class="sr">Open navigation</span></button>
-  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#ff604d" stroke-width="2.4">
+  <a class="brand" href="#/home" aria-label="Mission Control home" style="color:inherit;text-decoration:none"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="#ff604d" stroke-width="2.4">
     <circle cx="7" cy="7" r="4"/><circle cx="25" cy="7" r="4"/><circle cx="7" cy="25" r="4"/><circle cx="25" cy="25" r="4"/>
-    <path d="M10 10l12 12M22 10L10 22"/></g></svg>Mission Control</div>
+    <path d="M10 10l12 12M22 10L10 22"/></g></svg>Mission Control</a>
   <div class="data-title"><strong id="data-title">No mission data loaded</strong><span id="source-badge" class="badge" hidden></span></div>
   <div class="status-group">
     <span id="connection" class="chip tone-neutral" role="status"><span class="dot"></span><span>Starting</span></span>
@@ -236,6 +248,7 @@
 <div class="layout">
   <nav id="sidebar" aria-label="Mission viewer navigation">
     <div class="drawer-head"><button id="drawer-close" class="btn small" type="button">Close <span class="sr">navigation</span></button></div>
+    <a class="back-all" id="home-link" href="#/home"><span aria-hidden="true">⌂</span> Home</a>
     <a class="back-all" id="back-all" href="#/all"><span aria-hidden="true">←</span> All simulations</a>
     <div class="switcher">
       <button id="sim-switch" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="sim-menu">
@@ -267,6 +280,7 @@
 <script src="dashboard_data.js"></script>
 <script src="dashboard_map.js"></script>
 <script src="dashboard_view.js"></script>
+<script src="dashboard_home.js"></script>
 <script src="dashboard_lab.js"></script>
 </body>
 </html>
