@@ -296,7 +296,8 @@ def world_plan(action: str, options: dict, runs: Path) -> dict:
                            "used_seeds": str(ROOT / "used_seeds.txt")}}
     if action == "control_panel":
         only(options, set())
-        return {"steps": [Step("control_panel", ["python3", "control_panel.py"], ros=ROS_SETUP.is_file())], "simulator": False,
+        # Tk ignores Ctrl+C until its next event, so Stop escalates after 5 s. Close the window to stop the panel's own jobs.
+        return {"steps": [Step("control_panel", ["python3", "control_panel.py"], ros=ROS_SETUP.is_file(), stop_timeout_s=5)], "simulator": False,
                 "record": {}}
     raise LaunchError(f"Unknown action {action}")
 
