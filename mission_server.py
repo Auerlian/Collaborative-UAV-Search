@@ -121,6 +121,8 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
+        if self.command == "HEAD":
+            return  # Same headers as GET, no body.
         try:
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError):
@@ -181,6 +183,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(413, {"error": "Recording file is larger than the viewer limit"})
             return
         self.reply(200, path.read_bytes(), TYPES[path.suffix])
+
+    def do_HEAD(self):
+        # Desktop openers such as gio check the page with HEAD before opening the browser.
+        self.do_GET()
 
     def do_POST(self):
         origin = self.headers.get("Origin")
