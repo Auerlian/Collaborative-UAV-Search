@@ -214,8 +214,13 @@ class Handler(BaseHTTPRequestHandler):
                 if demo not in DEMOS or verb not in ("start", "stop"):
                     raise FileNotFoundError(path)
                 if verb == "stop":
-                    key = "px4:goal" if demo == "px4" and isinstance(request, dict) and request.get("goal") is True else demo
-                    self.reply(202, self.server.launches.stop(key))
+                    if not isinstance(request, dict) or set(request) - {"goal", "action"}:
+                        raise ValueError("Expected an optional action or goal flag")
+                    action = request.get("action")
+                    if action is not None and action not in DEMOS[demo]["actions"]:
+                        raise ValueError("Unknown action")
+                    key = "px4:goal" if demo == "px4" and request.get("goal") is True else demo
+                    self.reply(202, self.server.launches.stop(key, action))
                 else:
                     if not isinstance(request, dict) or set(request) - {"action", "options"} or not isinstance(request.get("action"), str):
                         raise ValueError("Expected action and options")

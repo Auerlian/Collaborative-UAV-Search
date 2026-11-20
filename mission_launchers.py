@@ -207,6 +207,56 @@ def resolve_seed(options: dict) -> tuple:
     return integer(options, "seed", 0, MAX_SEED, 0), "explicit"
 
 
+# ---------- Shared resources and isolation ----------
+# Two launches may run together only if their resource sets do not overlap. A resource
+# is something that cannot be shared safely: a ROS 2 domain (topics such as /clock,
+# /drone_0/* and /drone1/points and TF frames would mix), a Gazebo partition, a fixed
+# port, a lock or a file that one launch writes and another reads.
+RESOURCE_TEXT = {
+    "ros-domain": "ROS 2 domain {} (their /clock, drone topics, TF frames and node names would mix)",
+    "gz-partition": "Gazebo partition {} (both worlds would publish on the same Gazebo transport)",
+    "file": "the file {} (one launch writes it while the other depends on it)",
+    "udp-port": "UDP port {} (the PX4 Micro XRCE-DDS agent)",
+    "px4-sitl": "PX4 SITL instance {} (fixed MAVLink and simulator ports)",
+    "lock": "the {} lock (the launcher itself refuses a second copy)",
+}
+DOMAIN_ORDER = ("slam", "px4", "dataset", "control_panel", "world_view")
+
+
+def describe_resource(resource: str) -> str:
+    kind, _, value = resource.partition(":")
+    return RESOURCE_TEXT.get(kind, "{}").format(value or resource)
+
+
+def ros_domains() -> dict:
+    """The ROS 2 domain of every launch Mission Control can start.
+
+    Combined Mission keeps the server's own domain (ROS_DOMAIN_ID, default 0), so the
+    team's default graph is the combined fleet. MA52 forces the domain in its
+    project_config.json. Every other ROS demo gets its own domain, so its topics and TF
+    frames never reach the combined fleet or each other.
+    """
+    try:
+        base = int(os.environ.get("ROS_DOMAIN_ID", "0"))
+    except ValueError:
+        base = 0
+    planner = planner_sources().get("ros_domain_id")
+    planner = planner if isinstance(planner, int) else 73
+    taken = {base, planner}
+    spare = iter(d for d in range(31, 100) if d not in taken)
+    domains = {"combined": base, "planner": planner}
+    for name in DOMAIN_ORDER:
+        domains[name] = next(spare)
+    return domains
+
+
+def isolated(domain: int, partition: str | None) -> dict:
+    env = {"ROS_DOMAIN_ID": str(domain)}
+    if partition:
+        env["GZ_PARTITION"] = partition
+    return env
+
+
 # ---------- World generation (Alex) ----------
 def world_settings(options: dict):
     import generate_world as gw
@@ -267,13 +317,16 @@ def world_plan(action: str, options: dict, runs: Path) -> dict:
         if flag(options, "colour_rooms"):
             argv.append("--colour-rooms")
         argv += ["--output", str(target)]
-        return {"steps": [Step("generate", argv, finish_first=True)], "simulator": False,
+        return {"steps": [Step("generate", argv, finish_first=True)], "resources": {f"file:{target.relative_to(ROOT) if target.is_relative_to(ROOT) else target}"},
                 "record": {"seed": seed, "seed_mode": how, "settings": asdict(settings), "world_file": str(target)}}
     if action == "view":
         options = only(options, {"world_file"})
         world = _world_file(options.get("world_file"), runs)
-        return {"steps": [Step("gazebo", ["gz", "sim", str(world)], ros=True)], "simulator": True,
-                "record": {"world_file": str(world)}}
+        domain = ros_domains()["world_view"]
+        # Its own Gazebo partition, so this viewer never joins another demo's world.
+        return {"steps": [Step("gazebo", ["gz", "sim", str(world)], ros=True, env=isolated(domain, "mission_control_world_view"))],
+                "resources": {"gz-partition:mission_control_world_view"},
+                "record": {"world_file": str(world), "ros_domain": domain, "gz_partition": "mission_control_world_view"}}
     if action == "dataset":
         options = only(options, {"mode", "count", "scan", "plan_only", "assets", "types"})
         mode = choice(options, "mode", ("objects", "rooms"), "objects")
@@ -291,14 +344,20 @@ def world_plan(action: str, options: dict, runs: Path) -> dict:
             argv += ["--assets" if mode == "objects" else "--types", *names]
         if plan_only:
             argv.append("--plan-only")
-        return {"steps": [Step("capture", argv, ros=not plan_only, stop_timeout_s=30)], "simulator": not plan_only,
+        domain = ros_domains()["dataset"]
+        # capture_dataset.py sets its own Gazebo partition; its camera bridge gets a private ROS domain.
+        return {"steps": [Step("capture", argv, ros=not plan_only, stop_timeout_s=30, env={} if plan_only else isolated(domain, None))],
+                "resources": set() if plan_only else {"file:used_seeds.txt", f"ros-domain:{domain}"},
                 "record": {"mode": mode, "count": count, "plan_only": plan_only, "output": str(out),
-                           "used_seeds": str(ROOT / "used_seeds.txt")}}
+                           "used_seeds": str(ROOT / "used_seeds.txt"), "ros_domain": None if plan_only else domain}}
     if action == "control_panel":
         only(options, set())
         # Tk ignores Ctrl+C until its next event, so Stop escalates after 5 s. Close the window to stop the panel's own jobs.
-        return {"steps": [Step("control_panel", ["python3", "control_panel.py"], ros=ROS_SETUP.is_file(), stop_timeout_s=5)], "simulator": False,
-                "record": {}}
+        domain = ros_domains()["control_panel"]
+        # The panel can write world.sdf, record capture seeds and run start.py, so it holds those files.
+        return {"steps": [Step("control_panel", ["python3", "control_panel.py"], ros=ROS_SETUP.is_file(), stop_timeout_s=5,
+                               env=isolated(domain, None))],
+                "resources": {"file:world.sdf", "file:used_seeds.txt", f"ros-domain:{domain}"}, "record": {"ros_domain": domain}}
     raise LaunchError(f"Unknown action {action}")
 
 
@@ -331,11 +390,22 @@ def world_checks(action: str, options: dict) -> list:
     return checks
 
 
+def ma52_resources() -> set:
+    """run_ma52.sh and start_search.sh force the domain and partition in project_config.json and share its locks."""
+    try:
+        config = json.loads((PLANNER / "current_others" / "project_config.json").read_text())
+    except (OSError, ValueError):
+        config = {}
+    domain = config.get("ros_domain_id", 73)
+    return {f"ros-domain:{domain}", f"gz-partition:{config.get('gz_partition', 'collaborative_uav_assignment')}",
+            "lock:MA52 simulator (current_others/logs/simulate.lock)"}
+
+
 def vision_plan(action: str, options: dict, runs: Path) -> dict:
     if action != "start":
         raise LaunchError(f"Unknown action {action}")
     only(options, set())
-    return {"steps": [Step("ma52", ["bash", "run_ma52.sh"], cwd=PLANNER, stop_timeout_s=90)], "simulator": True,
+    return {"steps": [Step("ma52", ["bash", "run_ma52.sh"], cwd=PLANNER, stop_timeout_s=90)], "resources": ma52_resources(),
             "record": {"model_scope": model_scope(), "outputs": str(PLANNER / "raw_photo")}}
 
 
@@ -347,7 +417,7 @@ def search_plan(action: str, options: dict, runs: Path) -> dict:
     if action != "start":
         raise LaunchError(f"Unknown action {action}")
     only(options, set())
-    return {"steps": [Step("search", ["bash", "start_search.sh"], cwd=PLANNER, stop_timeout_s=90)], "simulator": True,
+    return {"steps": [Step("search", ["bash", "start_search.sh"], cwd=PLANNER, stop_timeout_s=90)], "resources": ma52_resources(),
             "record": {"sources": planner_sources(), "outputs": str(PLANNER / "mission_planner" / "outputs")}}
 
 
@@ -365,13 +435,16 @@ def slam_plan(action: str, options: dict, runs: Path) -> dict:
     options = only(options, {"loops", "gazebo_gui"})
     loops = integer(options, "loops", 0, 5, 1)
     gui = flag(options, "gazebo_gui", False)
+    domain = ros_domains()["slam"]
+    env = isolated(domain, "mission_control_slam")  # sim.launch.py keeps whatever partition it is given.
     return {"steps": [
         # Ground-truth TF is off so KISS-ICP and the SLAM backend own map -> drone1/odom -> drone1/base_link.
         Step("simulator", ["ros2", "launch", "drone_slam_sim", "sim.launch.py", "publish_gt_tf:=false", "rviz:=false",
-                           f"gui:={'true' if gui else 'false'}", f"loops:={loops}"], ros=True),
-        Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py"], ros=True, delay_s=5),
-        Step("rviz", ["rviz2", "-d", str(SLAM_RVIZ), "--ros-args", "-p", "use_sim_time:=true"], ros=True, delay_s=3),
-    ], "simulator": True, "record": {"loops": loops, "gazebo_gui": gui, "publish_gt_tf": False}}
+                           f"gui:={'true' if gui else 'false'}", f"loops:={loops}"], ros=True, env=env),
+        Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py"], ros=True, delay_s=5, env=env),
+        Step("rviz", ["rviz2", "-d", str(SLAM_RVIZ), "--ros-args", "-p", "use_sim_time:=true"], ros=True, delay_s=3, env=env),
+    ], "resources": {f"ros-domain:{domain}", "gz-partition:mission_control_slam"},
+        "record": {"loops": loops, "gazebo_gui": gui, "publish_gt_tf": False, "ros_domain": domain, "gz_partition": "mission_control_slam"}}
 
 
 def slam_checks(action: str, options: dict) -> list:
@@ -398,21 +471,27 @@ def px4_plan(action: str, options: dict, runs: Path) -> dict:
         if not (folder / "Tools" / "simulation" / "gz").is_dir():
             raise LaunchError(f"PX4 Gazebo sources are missing from {folder}")
         gui = flag(options, "gazebo_gui", True)
+        domain = ros_domains()["px4"]
+        env = isolated(domain, None)  # px4_demo/start.py chooses its own Gazebo partition (robotics_starter_<pid>).
         return {"steps": [
-            Step("dds_agent", ["MicroXRCEAgent", "udp4", "-p", "8888"]),
+            Step("dds_agent", ["MicroXRCEAgent", "udp4", "-p", "8888"], env=env),
             Step("px4_world", ["python3", "px4_demo/start.py", "--px4-dir", str(folder)] + ([] if gui else ["--no-gui"]),
-                 ros=True, delay_s=1, stop_timeout_s=30),
-            Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py", "rviz:=false"], ros=True, delay_s=15),
-            Step("rviz", ["rviz2", "-d", str(SLAM_RVIZ), "--ros-args", "-p", "use_sim_time:=true"], ros=True, delay_s=2),
-            Step("navigator", ["ros2", "run", "drone_flight", "drone_flight"], ros=True, delay_s=5),
-        ], "simulator": True, "record": {"px4_dir": str(folder), "gazebo_gui": gui}}
+                 ros=True, delay_s=1, stop_timeout_s=30, env=env),
+            Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py", "rviz:=false"], ros=True, delay_s=15, env=env),
+            Step("rviz", ["rviz2", "-d", str(SLAM_RVIZ), "--ros-args", "-p", "use_sim_time:=true"], ros=True, delay_s=2, env=env),
+            Step("navigator", ["ros2", "run", "drone_flight", "drone_flight"], ros=True, delay_s=5, env=env),
+        ], "resources": {f"ros-domain:{domain}", "udp-port:8888", "px4-sitl:0"},
+            "record": {"px4_dir": str(folder), "gazebo_gui": gui, "ros_domain": domain}}
     if action == "goal":
         options = only(options, {"x", "y", "z"})
         goal = {k: number(options, k, -100.0, 100.0, 0.0) for k in ("x", "y")}
         goal["z"] = number(options, "z", 0.2, 5.0, 1.0)
         text = "{x: %s, y: %s, z: %s}" % (goal["x"], goal["y"], goal["z"])
+        domain = ros_domains()["px4"]
+        # Sent in the PX4 demo's own domain; it uses no resource of its own.
         return {"steps": [Step("goal", ["ros2", "action", "send_goal", "/target_setpoint_coordinates", ACTION_TYPE, text, "--feedback"],
-                               ros=True, stop_timeout_s=10)], "simulator": False, "attach": "px4", "record": {"goal": goal}}
+                               ros=True, stop_timeout_s=10, env=isolated(domain, None))], "resources": set(), "attach": "px4",
+                "record": {"goal": goal, "ros_domain": domain}}
     raise LaunchError(f"Unknown action {action}")
 
 
@@ -442,9 +521,14 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
     record = {"setup_id": setup_id, "kind": "combined-setup", "created": datetime.now(timezone.utc).isoformat(),
               "world": world["record"], "fleet": {"drones": drones, "launcher": "start.py", "gazebo_gui": gui},
               "mission_runner": None, "missing": COMBINED_GAP}
+    domain = ros_domains()["combined"]
+    record["fleet"]["ros_domain"] = domain
+    # start.py picks its own Gazebo partition (robotics_starter_<pid>). The fleet uses the server's ROS domain and
+    # holds world.sdf for as long as it runs, because its saved setup describes that file.
     return {"steps": world["steps"] + [Step("root_simulator", ["python3", "start.py", "--drones", str(drones)]
-                                            + ([] if gui else ["--no-gui"]), ros=True, delay_s=1, stop_timeout_s=20)],
-            "simulator": True, "record": record, "save_setup": True}
+                                            + ([] if gui else ["--no-gui"]), ros=True, delay_s=1, stop_timeout_s=20,
+                                            env=isolated(domain, None))],
+            "resources": {"file:world.sdf", f"ros-domain:{domain}"}, "record": record, "save_setup": True}
 
 
 def combined_checks(action: str, options: dict) -> list:
@@ -457,7 +541,8 @@ COMBINED_GAP = ("No verified combined mission runner exists. Nothing yet runs th
 
 
 DEMOS = {
-    "world": {"title": "World & Dataset", "owner": "Alex", "plan": world_plan, "checks": world_checks,
+    # World actions are separate slots: a preview/generate does not wait for a dataset capture, for example.
+    "world": {"title": "World & Dataset", "owner": "Alex", "plan": world_plan, "checks": world_checks, "independent_actions": True,
               "actions": ["generate", "view", "dataset", "control_panel"],
               "entry": "generate_world.py, capture_dataset.py, control_panel.py"},
     "vision": {"title": "Vision", "owner": "Ma", "plan": vision_plan, "checks": vision_checks, "actions": ["start"],
@@ -570,14 +655,47 @@ def command_for(step: Step) -> list:
     return ["bash", "-c", " && ".join(sources + ["exec " + " ".join(shlex.quote(str(a)) for a in step.argv)])]
 
 
+ACTIVE = ("starting", "running", "stopping")
+
+
 class LaunchManager:
-    """Start, watch and stop the demos. One simulator demo runs at a time."""
+    """Start, watch and stop the demos.
+
+    Each launch occupies one slot (the demo, or demo:action for demos whose actions are
+    independent), so the same thing cannot start twice. Launches in different slots run
+    together unless their plans name a shared resource (see RESOURCE_TEXT).
+    """
     def __init__(self, runs: Path, demos: dict | None = None):
         self.runs = runs
         self.folder = runs / "launches"
         self.demos = demos if demos is not None else DEMOS
         self.lock = Lock()
-        self.launches = {}  # demo -> latest Launch
+        self.launches = {}  # slot -> latest Launch in that slot
+        self.latest = {}    # demo -> latest Launch of that demo (any slot), for the demo page
+
+    def slot(self, demo: str, action: str, plan: dict) -> str:
+        if plan.get("attach"):
+            return f"{plan['attach']}:{action}"
+        return f"{demo}:{action}" if self.demos[demo].get("independent_actions") else demo
+
+    def title(self, launch: "Launch") -> str:
+        spec = self.demos[launch.demo]
+        return f"{spec['title']} ({launch.action})" if spec.get("independent_actions") or launch.plan.get("attach") else spec["title"]
+
+    def active(self, launch: "Launch | None") -> bool:
+        """Starting, running or stopping, or any of its processes still alive."""
+        launch = self._refresh(launch)
+        return bool(launch) and (launch.state in ACTIVE or any(p.poll() is None for p in launch.processes.values()))
+
+    def conflicts(self, plan: dict) -> list:
+        """Active launches that share a resource with this plan, with the shared resources."""
+        wanted = set(plan.get("resources", ()))
+        found = []
+        for launch in self.launches.values():
+            shared = wanted & set(launch.plan.get("resources", ()))
+            if shared and self.active(launch):
+                found.append((launch, sorted(shared)))
+        return found
 
     def checks(self, demo: str, action: str, options: dict) -> list:
         spec = self._spec(demo, action)
@@ -587,16 +705,20 @@ class LaunchManager:
         with self.lock:
             out = {}
             for name, spec in self.demos.items():
-                launch = self.launches.get(name)
+                launch = self.latest.get(name)
                 checks = [asdict(c) for c in spec["checks"](spec["actions"][0], {})]
                 out[name] = {"title": spec["title"], "owner": spec["owner"], "actions": spec["actions"], "entry": spec.get("entry"),
                              "checks": checks, "ready": all(c["ok"] for c in checks),
                              "launch": self._refresh(launch).summary() if launch else None}
-            out["vision"]["model_scope"] = model_scope()
-            out["search"]["sources"] = planner_sources()
-            out["combined"]["gap"] = COMBINED_GAP
-            goal = self.launches.get("px4:goal")
-            out["px4"]["goal"] = self._refresh(goal).summary() if goal else None
+            if self.demos is DEMOS:
+                out["vision"]["model_scope"] = model_scope()
+                out["search"]["sources"] = planner_sources()
+                out["combined"]["gap"] = COMBINED_GAP
+                goal = self.launches.get("px4:goal")
+                out["px4"]["goal"] = self._refresh(goal).summary() if goal else None
+                out["policy"] = {"ros_domains": ros_domains(),
+                                 "active": [{"slot": slot, "title": self.title(l), "resources": sorted(l.plan.get("resources", ()))}
+                                            for slot, l in self.launches.items() if self.active(l)]}
             return out
 
     def _spec(self, demo: str, action: str) -> dict:
@@ -619,20 +741,22 @@ class LaunchManager:
             if attach:
                 parent = self._refresh(self.launches.get(attach))
                 if not parent or parent.state not in ("running", "starting"):
-                    raise RuntimeError("Start the PX4 navigation demo before sending a waypoint")
-                goal = self.launches.get(f"{attach}:goal")
-                if goal and self._refresh(goal).state in ("starting", "running"):
-                    raise RuntimeError("A waypoint goal is already active. Wait for its result or cancel it.")
-            current = self._refresh(self.launches.get(demo))
-            if not attach and current and current.state in ("starting", "running", "stopping"):
-                raise RuntimeError(f"{spec['title']} is already {current.state}. Stop it first.")
-            if plan["simulator"]:
-                for other, launch in self.launches.items():
-                    launch = self._refresh(launch)
-                    if other != demo and launch and launch.plan["simulator"] and launch.state in ("starting", "running", "stopping"):
-                        raise RuntimeError(f"{self.demos[other.split(':')[0]]['title']} is using Gazebo/ROS. Stop it before starting another simulator demo.")
+                    raise RuntimeError(f"Start {self.demos[attach]['title']} before sending a waypoint")
+            slot = self.slot(demo, action, plan)
+            current = self.launches.get(slot)
+            if self.active(current):
+                what = "A waypoint goal" if attach else self.title(current)
+                raise RuntimeError(f"{what} is already {current.state}. Wait for it to finish or stop it first.")
+            clashes = self.conflicts(plan)
+            if clashes:
+                name = f"{spec['title']} ({action})" if spec.get("independent_actions") else spec["title"]
+                reasons = "; ".join(f"{self.title(other)} is {other.state} and also uses "
+                                    + ", ".join(describe_resource(r) for r in shared) for other, shared in clashes)
+                raise RuntimeError(f"{name} cannot start alongside the running demo: {reasons}. Stop it first.")
             launch = Launch(demo, action, plan, self.folder)
-            self.launches[f"{attach}:goal" if attach else demo] = launch
+            self.launches[slot] = launch
+            if not attach:
+                self.latest[demo] = launch
         if plan.get("save_setup"):
             setups = self.runs / "combined"
             setups.mkdir(parents=True, exist_ok=True)
@@ -717,10 +841,21 @@ class LaunchManager:
                 continue
         return False
 
-    def stop(self, demo: str) -> dict:
+    def find(self, key: str) -> "Launch | None":
+        """A slot (world:dataset, px4:goal) or a demo name (its latest launch)."""
+        return self.launches.get(key) or self.latest.get(key)
+
+    def stop(self, key: str, action: str | None = None) -> dict:
         with self.lock:
-            launch = self._refresh(self.launches.get(demo))
-        if launch is None or launch.state not in ("starting", "running", "failed"):
+            if action is not None:
+                launch = self.launches.get(f"{key}:{action}") or self.launches.get(key)
+            else:
+                launch = self.launches.get(key) if ":" in key else self.latest.get(key)
+                if key in self.demos and not self.active(launch):
+                    # Stop whichever launch of this demo is still active (independent actions).
+                    launch = next((l for l in self.launches.values() if l.demo == key and not l.plan.get("attach") and self.active(l)), launch)
+            launch = self._refresh(launch)
+        if launch is None or not self.active(launch) or launch.stop_requested:
             raise RuntimeError("Nothing from this demo is running")
         Thread(target=self.stop_launch, args=(launch,), daemon=True).start()
         return launch.summary()
@@ -752,12 +887,12 @@ class LaunchManager:
 
     def stop_all(self) -> None:
         for launch in list(self.launches.values()):
-            if self._refresh(launch).state in ("starting", "running"):
+            if self.active(launch) and not launch.stop_requested:
                 self.stop_launch(launch)
 
     def log(self, demo: str, step: str | None) -> dict:
         with self.lock:
-            launch = self._refresh(self.launches.get(demo))
+            launch = self._refresh(self.find(demo))
         if launch is None:
             raise LaunchError("This demo has not been launched in this session")
         names = [s.name for s in launch.plan["steps"]]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -26,10 +27,10 @@ while True:
 """
 
 
-def fake_demo(name: str, simulator: bool = True, script: str = SIGINT_AWARE, ready: str | None = "READY") -> dict:
+def fake_demo(name: str, resources=("ros-domain:0",), script: str = SIGINT_AWARE, ready: str | None = "READY") -> dict:
     def plan(action, options, runs):
         ml.only(options, {"x"})
-        return {"steps": [ml.Step("main", [sys.executable, "-c", script], stop_timeout_s=5)], "simulator": simulator, "record": {}}
+        return {"steps": [ml.Step("main", [sys.executable, "-c", script], stop_timeout_s=5)], "resources": set(resources), "record": {}}
     spec = {"title": name, "owner": "test", "plan": plan, "checks": lambda action, options: [ml.Check("always", True, "ok")],
             "actions": ["start"]}
     if ready:
@@ -40,7 +41,7 @@ def fake_demo(name: str, simulator: bool = True, script: str = SIGINT_AWARE, rea
 def wait_for(manager, demo, states, timeout=10):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        launch = manager._refresh(manager.launches.get(demo))
+        launch = manager._refresh(manager.find(demo))
         if launch and launch.state in states:
             return launch
         time.sleep(0.05)
@@ -57,8 +58,8 @@ class LaunchGlueTests(unittest.TestCase):
 
     def test_every_demo_reports_its_prerequisites(self):
         status = ml.LaunchManager(self.runs).status()
-        self.assertEqual(set(status), {"world", "vision", "search", "slam", "px4", "combined"})
-        for name, entry in status.items():
+        self.assertEqual(set(status), {"world", "vision", "search", "slam", "px4", "combined", "policy"})
+        for name, entry in ((k, v) for k, v in status.items() if k != "policy"):
             self.assertTrue(entry["checks"], name)
             for check in entry["checks"]:
                 self.assertEqual(set(check), {"name", "ok", "detail", "fix"})
@@ -130,29 +131,55 @@ class LaunchGlueTests(unittest.TestCase):
                 manager.start("slam", "start", {})
         self.assertIn("ROS 2 Jazzy (missing /opt/ros/jazzy/setup.bash)", str(error.exception))
 
-    def test_duplicates_and_simulator_conflicts_are_refused_and_stop_is_graceful(self):
+    def test_duplicates_and_shared_resources_are_refused_and_stop_is_graceful(self):
         manager = ml.LaunchManager(self.runs, {"sim_a": fake_demo("Sim A"), "sim_b": fake_demo("Sim B"),
-                                               "python": fake_demo("Python demo", simulator=False)})
+                                               "other": fake_demo("Other domain", resources=("ros-domain:31",))})
         manager.start("sim_a", "start", {})
         wait_for(manager, "sim_a", {"running"})
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(RuntimeError) as duplicate:
             manager.start("sim_a", "start", {})
+        self.assertIn("already running", str(duplicate.exception))
         with self.assertRaises(RuntimeError) as conflict:
             manager.start("sim_b", "start", {})
-        self.assertIn("Sim A is using Gazebo/ROS", str(conflict.exception))
-        manager.start("python", "start", {})  # A non-simulator demo can run beside it.
-        wait_for(manager, "python", {"running"})
+        self.assertIn("Sim A is running and also uses ROS 2 domain 0", str(conflict.exception))
+        manager.start("other", "start", {})  # No shared resource, so it runs alongside.
+        wait_for(manager, "other", {"running"})
         manager.stop("sim_a")
         launch = wait_for(manager, "sim_a", {"stopped"})
         self.assertEqual(launch.exit_codes["main"], 0)
         self.assertIn("graceful stop", manager.log("sim_a", None)["logs"]["main"])
-        manager.start("sim_b", "start", {})  # The simulator slot is free again.
+        self.assertEqual(manager._refresh(manager.find("other")).state, "running")  # Stopping one leaves the other.
+        manager.start("sim_b", "start", {})  # The domain is free again.
         wait_for(manager, "sim_b", {"running"})
         manager.stop_all()
         wait_for(manager, "sim_b", {"stopped"})
-        wait_for(manager, "python", {"stopped"})
+        wait_for(manager, "other", {"stopped"})
         with self.assertRaises(RuntimeError):
             manager.stop("sim_b")
+
+    def test_a_stopping_launch_still_holds_its_resources(self):
+        slow = """
+import signal, time
+signal.signal(signal.SIGINT, lambda *_: None)  # Ignores Ctrl+C, like a launcher waiting for a landing.
+print('READY', flush=True)
+while True:
+    time.sleep(0.05)
+"""
+        demos = {"slow": fake_demo("Slow", script=slow), "next": fake_demo("Next")}
+        demos["slow"]["plan"] = (lambda plan: lambda a, o, r: {**plan(a, o, r), "steps": [ml.Step("main", [sys.executable, "-c", slow], stop_timeout_s=1.5)]})(demos["slow"]["plan"])
+        manager = ml.LaunchManager(self.runs, demos)
+        manager.start("slow", "start", {})
+        wait_for(manager, "slow", {"running"})
+        manager.stop("slow")
+        wait_for(manager, "slow", {"stopping"})
+        with self.assertRaises(RuntimeError) as conflict:
+            manager.start("next", "start", {})
+        self.assertIn("Slow is stopping", str(conflict.exception))
+        launch = wait_for(manager, "slow", {"stopped"}, timeout=20)  # SIGTERM after the 1.5 s Ctrl+C timeout.
+        self.assertNotEqual(launch.exit_codes["main"], 0)
+        manager.start("next", "start", {})
+        wait_for(manager, "next", {"running"})
+        manager.stop_all()
 
     def test_failures_are_reported(self):
         manager = ml.LaunchManager(self.runs, {"bad": fake_demo("Bad", script="import sys; print('boom'); sys.exit(3)", ready=None)})
@@ -209,6 +236,131 @@ Goal finished with status: SUCCEEDED
         self.assertAlmostEqual(found["coverage"], 0.97)
 
 
+class CompatibilityPolicyTests(unittest.TestCase):
+    """The real demo plans, with process start-up disabled: nothing launches Gazebo or a UAV."""
+
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.runs = Path(self.temp.name)
+        self.px4 = self.runs / "PX4-Autopilot"
+        (self.px4 / "Tools" / "simulation" / "gz").mkdir(parents=True)
+        world = self.runs / "world.sdf"
+        world.write_text("<sdf/>")
+        passing = {name: {**spec, "checks": lambda action, options: [ml.Check("test", True, "ok")]} for name, spec in ml.DEMOS.items()}
+        self.patches = [mock.patch.object(ml.LaunchManager, "_run", lambda self, launch: None),
+                        mock.patch.object(ml, "_world_file", lambda value, runs: world),
+                        mock.patch.dict(os.environ, {"ROS_DOMAIN_ID": "0"})]
+        for patch in self.patches:
+            patch.start()
+        self.demos = passing
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.temp.cleanup()
+
+    def options(self, demo):
+        return {"px4": {"px4_dir": str(self.px4)}, "combined": {"seed_mode": "explicit", "seed": 5}}.get(demo, {})
+
+    def start(self, manager, demo, action, options=None):
+        return manager.start(demo, action, self.options(demo) if options is None else options)
+
+    def pair(self, first, second):
+        """Start `first`, then try `second`. Returns None if allowed, else the error text."""
+        manager = ml.LaunchManager(self.runs, self.demos)
+        self.start(manager, *first)
+        try:
+            self.start(manager, *second)
+            return None
+        except RuntimeError as error:
+            return str(error)
+
+    CASES = [
+        (("vision", "start"), True),
+        (("search", "start"), True),
+        (("slam", "start"), True),
+        (("px4", "start"), True),
+        (("world", "generate", {"seed_mode": "explicit", "seed": 3}), True),
+        (("world", "generate", {"seed_mode": "explicit", "seed": 3, "use_for_simulator": True}), False),
+        (("world", "view", {}), True),
+        (("world", "dataset", {"plan_only": True}), True),
+        (("world", "dataset", {"plan_only": False}), True),
+        (("world", "control_panel", {}), False),
+    ]
+
+    def test_combined_mission_paired_with_each_demo_in_both_orders(self):
+        combined = ("combined", "setup")
+        for other, allowed in self.CASES:
+            for first, second in ((combined, other), (other, combined)):
+                with self.subTest(first=first, second=second):
+                    error = self.pair(first, second)
+                    if allowed:
+                        self.assertIsNone(error)
+                    else:
+                        self.assertIn("world.sdf", error)
+                        self.assertIn("Stop it first", error)
+
+    def test_combined_and_the_demos_it_allows_get_separate_ros_domains_and_partitions(self):
+        manager = ml.LaunchManager(self.runs, self.demos)
+        launches = [self.start(manager, "combined", "setup"), self.start(manager, "slam", "start"),
+                    self.start(manager, "px4", "start"), self.start(manager, "vision", "start")]
+        domains = [manager.find(name).plan["record"].get("ros_domain") or manager.find(name).plan["record"].get("fleet", {}).get("ros_domain")
+                   for name in ("combined", "slam", "px4")]
+        self.assertEqual(domains[0], 0)
+        self.assertEqual(len(set(domains + [73])), 4)  # Combined, SLAM, PX4 and MA52 (73) are all different.
+        slam_steps = manager.find("slam").plan["steps"]
+        self.assertTrue(all(step.env["ROS_DOMAIN_ID"] == "31" and step.env["GZ_PARTITION"] == "mission_control_slam" for step in slam_steps))
+        px4_steps = manager.find("px4").plan["steps"]
+        self.assertTrue(all(step.env["ROS_DOMAIN_ID"] == "32" for step in px4_steps))
+        self.assertEqual(manager.find("combined").plan["steps"][-1].env["ROS_DOMAIN_ID"], "0")
+        self.assertEqual(len(launches), 4)
+        goal = manager.start("px4", "goal", {"x": 1, "y": 1, "z": 1})
+        self.assertEqual(manager.find("px4:goal").plan["steps"][0].env["ROS_DOMAIN_ID"], "32")  # The goal goes to the PX4 graph.
+        self.assertEqual(goal["record"]["ros_domain"], 32)
+
+    def test_rejected_combinations_explain_the_shared_resource(self):
+        cases = [
+            (("vision", "start"), ("search", "start"), ["ROS 2 domain 73", "Gazebo partition collaborative_uav_assignment", "MA52 simulator"]),
+            (("search", "start"), ("vision", "start"), ["ROS 2 domain 73"]),
+            (("world", "dataset", {"plan_only": False}), ("world", "control_panel", {}), ["used_seeds.txt"]),
+            (("world", "control_panel", {}), ("world", "generate", {"seed_mode": "explicit", "seed": 1, "use_for_simulator": True}), ["world.sdf"]),
+        ]
+        for first, second, words in cases:
+            with self.subTest(first=first, second=second):
+                error = self.pair(first, second)
+                self.assertIsNotNone(error)
+                for word in words:
+                    self.assertIn(word, error)
+
+    def test_other_supported_combinations(self):
+        for first, second in ((("slam", "start"), ("px4", "start")), (("slam", "start"), ("vision", "start")),
+                              (("px4", "start"), ("search", "start")), (("world", "dataset", {"plan_only": False}), ("slam", "start")),
+                              (("world", "generate", {"seed_mode": "explicit", "seed": 2}), ("world", "dataset", {"plan_only": True}))):
+            with self.subTest(first=first, second=second):
+                self.assertIsNone(self.pair(first, second))
+
+    def test_duplicates_and_waypoints_without_px4_are_refused(self):
+        manager = ml.LaunchManager(self.runs, self.demos)
+        with self.assertRaises(RuntimeError) as early:
+            manager.start("px4", "goal", {"x": 1, "y": 1, "z": 1})
+        self.assertIn("Start PX4 Navigation", str(early.exception))
+        for demo, action in (("combined", "setup"), ("slam", "start"), ("px4", "start"), ("vision", "start"), ("world", "dataset")):
+            self.start(manager, demo, action)
+            with self.assertRaises(RuntimeError, msg=demo) as again:
+                self.start(manager, demo, action)
+            self.assertIn("already", str(again.exception))
+        manager.start("px4", "goal", {"x": 1, "y": 1, "z": 1})
+        with self.assertRaises(RuntimeError) as second_goal:
+            manager.start("px4", "goal", {"x": 2, "y": 1, "z": 1})
+        self.assertIn("A waypoint goal is already", str(second_goal.exception))
+
+    def test_a_server_domain_shared_with_ma52_is_refused(self):
+        with mock.patch.dict(os.environ, {"ROS_DOMAIN_ID": "73"}):
+            error = self.pair(("combined", "setup"), ("vision", "start"))
+            self.assertIn("ROS 2 domain 73", error)
+            self.assertNotIn(73, [ml.ros_domains()[name] for name in ml.DOMAIN_ORDER])
+
+
 class LaunchEndpointTests(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
@@ -256,6 +408,21 @@ class LaunchEndpointTests(unittest.TestCase):
         self.assertEqual(self.call("/api/demos/world/start", {"action": 3})[0], 400)
         self.assertEqual(self.call("/api/demos/vision/log")[0], 400)  # Not launched in this session.
         self.assertEqual(self.call("/api/combined")[1], [])
+        self.assertIn("ros_domains", self.call("/api/demos")[1]["policy"])
+
+    def test_conflicts_return_409_with_the_reason(self):
+        self.server.launches.demos = {**ml.DEMOS, "sim_a": fake_demo("Sim A"), "sim_b": fake_demo("Sim B")}
+        with mock.patch.dict("mission_server.DEMOS", {"sim_a": {"actions": ["start"]}, "sim_b": {"actions": ["start"]}}):
+            self.assertEqual(self.call("/api/demos/sim_a/start", {"action": "start"})[0], 202)
+            code, body = self.call("/api/demos/sim_b/start", {"action": "start"})
+            self.assertEqual(code, 409)
+            self.assertIn("also uses ROS 2 domain 0", body["error"])
+            self.assertEqual(self.call("/api/demos/sim_a/stop", {"action": "nope"})[0], 400)
+            self.assertEqual(self.call("/api/demos/sim_a/stop", {})[0], 202)
+            deadline = time.monotonic() + 10
+            while self.server.launches.active(self.server.launches.find("sim_a")) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(self.call("/api/demos/sim_b/start", {"action": "start"})[0], 202)
 
 
 if __name__ == "__main__":

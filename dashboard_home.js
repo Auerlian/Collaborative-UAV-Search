@@ -158,7 +158,9 @@
       const logs = entry ? entry.logs : {};
       return h('section', {class: 'panel'}, h('div', {class: 'head-row'}, h('h2', {}, `Run · ${launch.action}`), chip(launch.state, state.tone)),
         this.message ? h('p', {role: 'status', class: 'small'}, this.message) : null,
-        kv([['Launch ID', launch.id], ['Started', new Date(launch.started).toLocaleString()], ['Detail', launch.detail], ['Logs', launch.logs]]),
+        kv([['Launch ID', launch.id], ['Started', new Date(launch.started).toLocaleString()], ['Detail', launch.detail], ['Logs', launch.logs],
+          launch.record && launch.record.ros_domain !== undefined && launch.record.ros_domain !== null ? ['ROS 2 domain', `${launch.record.ros_domain} (export ROS_DOMAIN_ID=${launch.record.ros_domain} to inspect it from a terminal)`] : null,
+          launch.record && launch.record.gz_partition ? ['Gazebo partition', launch.record.gz_partition] : null]),
         h('details', {}, h('summary', {}, 'Commands'), h('ul', {class: 'list'}, launch.steps.map((step) => h('li', {}, h('span', {class: 'mono small'}, step.command),
           h('span', {class: 'small'}, step.running ? 'running' : step.exit_code === null || step.exit_code === undefined ? 'waiting' : `exit ${step.exit_code}`))))),
         Object.entries(logs).map(([step, textValue]) => h('details', {open: Object.keys(logs).length === 1 || launch.state === 'failed'},
@@ -181,6 +183,8 @@
       return h('div', {}, h('h1', {}, 'Mission Control'),
         h('p', {class: 'muted'}, 'Open a team demo. Each one uses that person\'s own launcher and windows. Live demos need Ubuntu with ROS 2 Jazzy and Gazebo; the Strategy Race and recorded replays also work without them.'),
         !this.served() ? h('div', {class: 'notice info'}, h('div', {}, h('strong', {}, 'Replay only'), h('span', {}, ' The page was opened as a file. Start python3 mission_server.py --open to check and launch demos.'))) : null,
+        this.status && this.status.policy && this.status.policy.active.length ? h('p', {class: 'small', role: 'status'},
+          `Running now: ${this.status.policy.active.map((a) => a.title).join(', ')}. Demos that use separate ROS domains, Gazebo partitions, ports and files can start alongside; a clash is explained when you press Start.`) : null,
         h('nav', {class: 'home-grid', 'aria-label': 'Demos'}, BUTTONS.map((b) => {
           let state = b.id === 'strategy' ? (this.served() ? {label: 'Ready (Python)', tone: 'live'} : {label: 'Replays only', tone: 'neutral'}) : this.stateOf(b.id);
           if (b.id === 'combined' && state.label === 'Needs setup') state = {label: 'Dashboard ready · live fleet needs setup', tone: 'warn'};
