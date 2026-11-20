@@ -20,6 +20,7 @@ import secrets
 from urllib.parse import urlsplit
 import webbrowser
 
+from mission_launchers import DEMOS, LaunchError, LaunchManager, world_preview
 from strategy_jobs import StrategyJobs
 from strategy_race import GENES, SCENARIOS, parse_settings
 from strategy_search import DIAGNOSTICS, FORMAT, MAX_PROPOSALS, RaceConfig, load_run, parse_config, rank
@@ -30,6 +31,8 @@ MAX_REQUEST_BYTES = 16384
 MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 MAX_LISTED = 100
 RUN_ID = re.compile(r"[0-9a-f]{32}")
+DEMO_KEYS = {**{name: name for name in DEMOS}, "px4-goal": "px4:goal"}
+SETUP_ID = re.compile(r"[0-9a-f]{16}")
 RECORDING_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 PAYLOAD_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,80}\.(json|jsonl|xyz32|png|jpg)")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -42,6 +45,7 @@ STATIC = {
     "/dashboard_data.js": "dashboard_data.js",
     "/dashboard_map.js": "dashboard_map.js",
     "/dashboard_view.js": "dashboard_view.js",
+    "/dashboard_home.js": "dashboard_home.js",
     "/dashboard_lab.js": "dashboard_lab.js",
     "/viewer_fixtures/recovery-demo.jsonl": "viewer_fixtures/recovery-demo.jsonl",
     "/viewer_fixtures/clearance-race-demo.json": "viewer_fixtures/clearance-race-demo.json",
@@ -140,6 +144,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, self.server.read_run(path[len("/api/runs/"):]))
             elif path == "/api/recordings":
                 self.reply(200, self.server.list_recordings())
+            elif path == "/api/demos":
+                self.reply(200, self.server.launches.status())
+            elif path.startswith("/api/demos/") and path.endswith("/log"):
+                key = DEMO_KEYS.get(path[len("/api/demos/"):-len("/log")])
+                if key is None:
+                    raise FileNotFoundError(path)
+                self.reply(200, self.server.launches.log(key, None))
+            elif path == "/api/combined":
+                self.reply(200, self.server.list_setups())
             elif path.startswith("/recordings/"):
                 self.send_payload(path[len("/recordings/"):])
             elif path in STATIC:
@@ -152,6 +165,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": str(error)})
         except FileNotFoundError:
             self.reply(404, {"error": "Not found"})
+        except RuntimeError as error:
+            self.reply(409, {"error": str(error)})
 
     def send_payload(self, rest: str) -> None:
         """Serve one file from a recording folder. Names are checked; no paths are joined from input."""
@@ -186,6 +201,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(202, {"id": run_id, "epoch": self.server.epoch})
             elif path == "/api/stop":
                 self.reply(202, self.server.stop(request))
+            elif path == "/api/world/preview":
+                self.reply(200, world_preview(request.get("options", {}) if isinstance(request, dict) else None))
+            elif path.startswith("/api/demos/") and path.count("/") == 4:
+                _, _, _, demo, verb = path.split("/")
+                if demo not in DEMOS or verb not in ("start", "stop"):
+                    raise FileNotFoundError(path)
+                if verb == "stop":
+                    key = "px4:goal" if demo == "px4" and isinstance(request, dict) and request.get("goal") is True else demo
+                    self.reply(202, self.server.launches.stop(key))
+                else:
+                    if not isinstance(request, dict) or set(request) - {"action", "options"} or not isinstance(request.get("action"), str):
+                        raise ValueError("Expected action and options")
+                    self.reply(202, self.server.launches.start(demo, request["action"], request.get("options", {})))
             else:
                 self.reply(404, {"error": "Not found"})
         except (ValueError, TypeError, KeyError) as error:
@@ -206,6 +234,7 @@ class MissionServer(ThreadingHTTPServer):
         self.jobs = StrategyJobs(directory)
         self.recordings = directory / "recordings"
         self.stop_requested = set()
+        self.launches = LaunchManager(directory)
 
     def active(self) -> dict | None:
         with self.jobs.lock:
@@ -248,6 +277,19 @@ class MissionServer(ThreadingHTTPServer):
         self.stop_requested.add(request["id"])
         self.jobs.stop()
         return {"id": request["id"], "status": "stop requested", "epoch": self.epoch}
+
+    def list_setups(self) -> list:
+        """Saved combined-mission setups (resolved world seed, settings and fleet)."""
+        folder = self.jobs.directory / "combined"
+        found = []
+        paths = sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.is_dir() else []
+        for path in paths[:MAX_LISTED]:
+            if SETUP_ID.fullmatch(path.stem):
+                try:
+                    found.append(json.loads(path.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    continue
+        return found
 
     def list_recordings(self) -> list:
         found = []
@@ -295,6 +337,8 @@ def main() -> int:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        print("Stopping demos started from Mission Control...", flush=True)
+        server.launches.stop_all()
         server.jobs.stop()
         if server.jobs.worker_thread is not None:
             server.jobs.worker_thread.join(timeout=10)
