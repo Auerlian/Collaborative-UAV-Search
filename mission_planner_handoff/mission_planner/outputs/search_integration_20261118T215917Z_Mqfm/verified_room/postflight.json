@@ -1,0 +1,122 @@
+{
+  "run": "run_20261118T221703_703066Z_ea53bc1e",
+  "session": "ded44cc6e3e441cabe1e0978406aa24e",
+  "room_folder": "/home/fjh/桌面/hw1_IR/assignment/mission_planner/outputs/auto_room_runs/run_20261118T221703_703066Z_ea53bc1e/ded44cc6e3e441cabe1e0978406aa24e",
+  "world_sha256": "45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e",
+  "start_utc": "2026-11-18T22:17:41.340740Z",
+  "complete_utc": "2026-11-18T22:19:23.303167Z",
+  "supervisor_zero_ack": {
+    "auto_task_id": null,
+    "command_body_frame": {
+      "forward_x_mps": 0.0,
+      "left_y_mps": 0.0,
+      "up_z_mps": 0.0,
+      "yaw_z_radps": 0.0
+    },
+    "control_mode": "KEYBOARD",
+    "flight_state": "FLYING",
+    "manual_control_ready": true,
+    "motors_enabled": true,
+    "release": {
+      "reason": "ALL_ELIGIBLE_CELLS_OBSERVED",
+      "room_session_id": "ded44cc6e3e441cabe1e0978406aa24e",
+      "task_id": "e6ffd833d4fb4103baf29d95cacb2586",
+      "utc": "2026-11-18T22:19:23.092093Z"
+    },
+    "room_session_id": null,
+    "supervisor_status_utc": "2026-11-18T22:19:23.262565Z"
+  },
+  "first_full_exposure_sim_s": 126.4,
+  "received_full_to_seen_stop_request_ms": 27.380206999623624,
+  "received_full_to_seen_terminal_ms": 244.7662599997784,
+  "optional_different_subscriptions": "These deltas use receipt on the independent observer; publication order across ROS topics may differ.",
+  "phase_before_full": "AUTO_NAVIGATING",
+  "post_completion": {
+    "auto_requests": 0,
+    "duration_s": 10.100318760999471,
+    "end_monotonic": 4351.566470401,
+    "grants_after_completion": 0,
+    "modes": [
+      "KEYBOARD"
+    ],
+    "new_recommendations": 0,
+    "repeat_H_reason": "H rejected: room coverage already complete",
+    "start_monotonic": 4341.46615164,
+    "supervisor_messages": 202,
+    "velocity_topics": {
+      "/drone_0/cmd_vel": {
+        "max_abs_component": 0.0,
+        "messages": 202
+      },
+      "/manual_control/drone_0/actuator/cmd_vel": {
+        "max_abs_component": 0.0,
+        "messages": 202
+      }
+    },
+    "views": 10
+  },
+  "recorded_motion_first_second": {
+    "samples": 19,
+    "max_observed_displacement_m": 0.041638082497114724,
+    "max_reported_speed_mps": 0.12658261368704454,
+    "max_yaw_change_deg": 0.0008311059544194923
+  },
+  "recorded_motion_seconds_2_to_10": {
+    "samples": 154,
+    "max_observed_displacement_m": 2.248210953112648e-05,
+    "max_reported_speed_mps": 3.8516458550031125e-05,
+    "max_yaw_change_deg": 2.6266019724417794e-05
+  },
+  "elapsed_s": 101.94999368499975,
+  "before": 143,
+  "after": 267,
+  "eligible": 267,
+  "total_cells": 432,
+  "new_cells": 124,
+  "remaining": {
+    "OCCLUDED": 0,
+    "REACHABLE_OBSERVABLE": 0,
+    "UNKNOWN": 0,
+    "UNOBSERVABLE": 0,
+    "UNREACHABLE": 0
+  },
+  "boxes": 101,
+  "confirmed_tracks": 0,
+  "all_targets_confirmed": null,
+  "waypoints_completed": 3,
+  "waypoints_attempted": 4,
+  "legs": [
+    {
+      "id": 364,
+      "settled": true,
+      "reason": "fresh exposure and coverage recomputed at settled waypoint",
+      "coverage_after": 260
+    },
+    {
+      "id": 306,
+      "settled": true,
+      "reason": "fresh exposure and coverage recomputed at settled waypoint",
+      "coverage_after": 264
+    },
+    {
+      "id": 334,
+      "settled": true,
+      "reason": "fresh exposure and coverage recomputed at settled waypoint",
+      "coverage_after": 265
+    },
+    {
+      "id": 198,
+      "settled": false,
+      "reason": "ALL_ELIGIBLE_CELLS_OBSERVED",
+      "coverage_after": 267
+    }
+  ],
+  "manual_command": {
+    "forward_mps": 0.02989375259985536,
+    "key": "w"
+  },
+  "full_mission_pose_samples": 1961,
+  "consecutive_pose_segments_checked": 1960,
+  "static_collision_bounds_checked": 53,
+  "remaining_owned_processes": {}
+}

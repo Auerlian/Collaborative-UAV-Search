@@ -1,0 +1,15 @@
+{
+  "torch": "2.7.1+cu118",
+  "ultralytics": "8.4.213",
+  "cuda": true,
+  "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+  "weights": "model_weights/best_optimized.pt",
+  "classes": {
+    "0": "game_figure"
+  },
+  "inference_input": "synthetic black RGB 640x480",
+  "detections": 0,
+  "status": "PASS",
+  "pip_check": "No broken requirements found.",
+  "weights_sha256": "bab589d77e071c0ae12cc046b619849f9b6cd02db8c9e6d92566dba3ab5fa30d"
+}

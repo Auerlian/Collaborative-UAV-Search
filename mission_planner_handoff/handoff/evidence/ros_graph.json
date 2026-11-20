@@ -1,0 +1,154 @@
+{
+  "latched_tf_messages": [
+    {
+      "time": 6346.257997677,
+      "children": [
+        "target_mapping/debug_anchor"
+      ],
+      "metadata_keys": [
+        "source_timestamp",
+        "received_timestamp",
+        "publication_sequence_number",
+        "reception_sequence_number"
+      ]
+    },
+    {
+      "time": 6346.356855631,
+      "children": [
+        "target_mapping/simulation_map_anchor"
+      ],
+      "metadata_keys": [
+        "source_timestamp",
+        "received_timestamp",
+        "publication_sequence_number",
+        "reception_sequence_number"
+      ]
+    },
+    {
+      "time": 6346.917728751,
+      "children": [
+        "drone_0/camera_sensor_frame",
+        "drone_0/camera_optical_frame"
+      ],
+      "metadata_keys": [
+        "source_timestamp",
+        "received_timestamp",
+        "publication_sequence_number",
+        "reception_sequence_number"
+      ]
+    }
+  ],
+  "publishers": {
+    "/clock": [
+      {
+        "node": "ros_gz_bridge",
+        "gid": "010fe733775c738f0000000000001403"
+      }
+    ],
+    "/drone_0/image": [
+      {
+        "node": "ros_gz_bridge",
+        "gid": "010fe733775c738f0000000000001903"
+      }
+    ],
+    "/drone_0/camera_info": [
+      {
+        "node": "ros_gz_bridge",
+        "gid": "010fe733775c738f0000000000001a03"
+      }
+    ],
+    "/drone_0/cmd_vel": [
+      {
+        "node": "manual_flight_supervisor_drone_0_23572",
+        "gid": "010fe733145c4c790000000000002403"
+      }
+    ],
+    "/manual_control/drone_0/actuator/cmd_vel": [
+      {
+        "node": "manual_flight_supervisor_drone_0_23572",
+        "gid": "010fe733145c4c790000000000002603"
+      }
+    ],
+    "/manual_control/drone_0/auto_request": [
+      {
+        "node": "ma52_single_view_executor",
+        "gid": "010fe733875dbce80000000000001303"
+      }
+    ],
+    "/mission_planner/live_viewpoint": [
+      {
+        "node": "mission_planner_inspection",
+        "gid": "010fe733865d71b70000000000002403"
+      }
+    ],
+    "/target_mapping_3d/simulation_map": [
+      {
+        "node": "simulation_3d_map",
+        "gid": "010fe733835d8faf0000000000001403"
+      }
+    ],
+    "/target_mapping/inspection_frame": [
+      {
+        "node": "target_mapping_pilot",
+        "gid": "010fe733855da5d00000000000001d03"
+      }
+    ],
+    "/tf_static": [
+      {
+        "node": "camera_compat_drone_0_23572",
+        "gid": "010fe733145c4c790000000000001303"
+      },
+      {
+        "node": "simulation_3d_map",
+        "gid": "010fe733835d8faf0000000000001303"
+      },
+      {
+        "node": "target_mapping_pilot",
+        "gid": "010fe733855da5d00000000000001303"
+      }
+    ]
+  },
+  "map_subscribers": [
+    "rviz"
+  ],
+  "nodes": [
+    "camera_compat_drone_0_23572",
+    "manual_flight_supervisor_drone_0_23572",
+    "capture_gui_drone_0_24120_4734860a",
+    "search_acceptance_graph",
+    "ros_gz_bridge",
+    "simulation_3d_map",
+    "uav_3d_visualizer",
+    "target_mapping_pilot",
+    "mission_planner_inspection",
+    "ma52_single_view_executor",
+    "rviz",
+    "transform_listener_impl_5e4ef711e620",
+    "keyboard_mode_client_drone_0_24040",
+    "one_command_monitor_23537"
+  ],
+  "static_edges": {
+    "target_mapping/debug_anchor": {
+      "gazebo_world_debug": [
+        1
+      ]
+    },
+    "target_mapping/simulation_map_anchor": {
+      "gazebo_world_debug": [
+        2
+      ]
+    },
+    "drone_0/camera_sensor_frame": {
+      "drone_0/base_link": [
+        3
+      ]
+    },
+    "drone_0/camera_optical_frame": {
+      "drone_0/camera_sensor_frame": [
+        3
+      ]
+    }
+  },
+  "unique_static_edges": true,
+  "single_owners": true
+}

@@ -1,0 +1,22 @@
+--- base.sdf
++++ drone.sdf
+@@ -75,12 +75,15 @@
+       </sensor>
+       <sensor name="rgbcam" type="camera">
+-        <pose>0.2 0 -0.02 0 0.35 0</pose>
++        <pose>0.2 0 -0.02 0 0 0</pose>
++        <gz_frame_id>drone_0/camera_optical_frame</gz_frame_id>
+         <topic>/drone_0/image</topic>
+-        <update_rate>5</update_rate>
++        <update_rate>10</update_rate>
+         <camera>
++          <camera_info_topic>/drone_0/camera_info</camera_info_topic>
++          <optical_frame_id>drone_0/camera_optical_frame</optical_frame_id>
+           <horizontal_fov>1.2</horizontal_fov>
+           <image>
+-            <width>320</width>
+-            <height>240</height>
++            <width>640</width>
++            <height>480</height>
+           </image>
+           <clip>

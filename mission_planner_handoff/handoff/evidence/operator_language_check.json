@@ -1,0 +1,19 @@
+{
+  "workspace_files_checked": 53,
+  "delivered_files_checked": 45,
+  "workspace": {
+    "cjk_literals_found": {},
+    "absent_paths": [],
+    "scope": "Application-authored operator messages and configuration; external library messages, OS desktop and immutable historical data are outside this scan."
+  },
+  "package": {
+    "cjk_literals_found": {},
+    "absent_paths": [],
+    "scope": "Application-authored operator messages and configuration; external library messages, OS desktop and immutable historical data are outside this scan."
+  },
+  "visual_review": [
+    "Camera native screenshot after real room completion",
+    "RViz native screenshot after real room completion"
+  ],
+  "paths_and_historical_evidence_may_contain_unicode": true
+}
