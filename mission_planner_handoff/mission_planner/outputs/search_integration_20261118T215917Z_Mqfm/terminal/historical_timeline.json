@@ -1,0 +1,88 @@
+{
+  "previous_H": {
+    "run": "run_20261118T212628_367718Z_7def7f1f",
+    "planner": "/home/fjh/桌面/hw1_IR/assignment/mission_planner/outputs/live_20261118T212628Z_jLfL/planner_trace.csv",
+    "trajectory": "/home/fjh/桌面/hw1_IR/assignment/mission_planner/outputs/auto_room_runs/run_20261118T212628_367718Z_7def7f1f/3474be168fc24d23b9a1134e23171e72/legs/004/trajectory.csv",
+    "first_coverage_complete_exposure_ns": 113300000000,
+    "alignment_stamps_ns": [
+      116272000000,
+      116324000000,
+      116376000000,
+      116428000000,
+      116480000000,
+      116532000000,
+      116584000000,
+      116636000000,
+      116688000000,
+      116740000000,
+      116792000000,
+      116844000000,
+      116896000000,
+      116948000000,
+      117000000000,
+      117052000000,
+      117104000000,
+      117156000000,
+      117208000000,
+      117260000000,
+      117312000000
+    ],
+    "final_room_exposure_ns": 119300000000,
+    "release_utc": "2026-11-18T21:28:42.507163Z",
+    "release_reason": "ALL_ELIGIBLE_CELLS_OBSERVED",
+    "complete_utc": "2026-11-18T21:28:42.555237Z",
+    "source_events": "/home/fjh/桌面/hw1_IR/assignment/current_others/logs/runs/run_20261118T212628_367718Z_7def7f1f/drone_0/events.jsonl",
+    "final_status": "/home/fjh/桌面/hw1_IR/assignment/mission_planner/outputs/auto_room_runs/run_20261118T212628_367718Z_7def7f1f/3474be168fc24d23b9a1134e23171e72/final_status.json"
+  },
+  "later_run": {
+    "run": "run_20261118T215020_584876Z_95b2a0d5",
+    "grants": [
+      {
+        "utc": "2026-11-18T21:51:18.548718Z",
+        "kind": "WAYPOINT",
+        "task_id": "72aaf9d99c324d9e892b47aba6b8532d"
+      },
+      {
+        "utc": "2026-11-18T21:51:42.190200Z",
+        "kind": "WAYPOINT",
+        "task_id": "2f6ecd6c29f4418d98d61c4a6a556438"
+      },
+      {
+        "utc": "2026-11-18T21:53:17.775150Z",
+        "kind": "WAYPOINT",
+        "task_id": "8b24365214214433ac8760353354e196"
+      },
+      {
+        "utc": "2026-11-18T21:53:25.593235Z",
+        "kind": "WAYPOINT",
+        "task_id": "099b516032464bb49a9a264c349beb08"
+      }
+    ],
+    "releases": [
+      {
+        "utc": "2026-11-18T21:51:20.972602Z",
+        "reason": "focus lost",
+        "task_id": "72aaf9d99c324d9e892b47aba6b8532d"
+      },
+      {
+        "utc": "2026-11-18T21:51:52.468376Z",
+        "reason": "focus lost",
+        "task_id": "2f6ecd6c29f4418d98d61c4a6a556438"
+      },
+      {
+        "utc": "2026-11-18T21:53:22.745032Z",
+        "reason": "focus lost",
+        "task_id": "8b24365214214433ac8760353354e196"
+      },
+      {
+        "utc": "2026-11-18T21:53:53.630367Z",
+        "reason": "fresh exposure and coverage recomputed at settled waypoint",
+        "task_id": "099b516032464bb49a9a264c349beb08"
+      }
+    ],
+    "maximum_checked": 260,
+    "complete_planner_frames": 0,
+    "source_events": "/home/fjh/桌面/hw1_IR/assignment/current_others/logs/runs/run_20261118T215020_584876Z_95b2a0d5/drone_0/events.jsonl",
+    "planner": "/home/fjh/桌面/hw1_IR/assignment/mission_planner/outputs/live_20261118T215057Z_IHzs/planner_trace.csv"
+  }
+}
