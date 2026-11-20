@@ -64,7 +64,7 @@ Run `python3 risk_example.py` to play a mock doorway with two blockers and a moc
 Run `python3 strategy_search.py --seed 7` to compare and evolve supported settings on mock missions.
 [Strategy races](STRATEGY_RACE.md) explains examples, saved generation replays and the validation checks.
 ## Mission Control
-Run `python3 mission_server.py --open` (or double-click `Launch Mission Control.command` on macOS) to view live experiments, saved runs and recordings on a local page.
+Run `python3 mission_server.py --open` (or double-click `Launch Mission Control.command` on macOS). The home page has one button per demo (world and dataset, vision, room search, SLAM, PX4 navigation, strategy race and the combined dashboard) that checks prerequisites and starts the team's own launcher.
 [Mission Control](MISSION_CONTROL.md) explains the views, input formats, the labelled viewer fixture and the limits.
 
 ## The six files

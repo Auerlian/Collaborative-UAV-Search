@@ -16,6 +16,28 @@ Nothing here talks to ROS, Gazebo or a real UAV. Mission and optimisation
 decisions stay in the team's Python modules. The page replays their recorded
 events and shows their reasons.
 
+## Home
+The page opens on **Home**, which has seven buttons. Each button opens a page with the demo's prerequisites, its
+options, Start and Stop buttons, its state (ready, needs setup, starting, running, stopping, finished, stopped or
+failed), the commands it ran, their logs and any result the demo writes. "← Home" and the sidebar's Home link return.
+
+Mission Control only starts the team's own launchers. Each launch gets its own process group and log folder in
+`mission_runs/launches/<launch id>/`. Stop sends Ctrl+C (SIGINT), as a terminal would. If the launcher has not
+exited after its own timeout (90 s for the MA52 launchers, so the drone can land), Stop sends SIGTERM, then SIGKILL.
+Only one demo that uses Gazebo/ROS can run at a time, and the same demo cannot start twice. A missing tool, asset
+or configuration is listed with its fix before anything starts. ROS commands run through `bash` with
+`/opt/ros/jazzy/setup.bash` and `ros2_ws/install/setup.bash` sourced.
+
+| Button | Entry point | Prerequisites | What you should see | Gap |
+| --- | --- | --- | --- | --- |
+| **Alex · World & Dataset** | `generate_world.py`, `capture_dataset.py`, `control_panel.py` | Python only for preview, generate and plan-only capture. Gazebo for a real capture and "Open in Gazebo". Tkinter for the panel. | A top-down preview drawn from `generate_world.generate`. After Generate, the resolved seed (random or explicit) and the `.sdf` path (`mission_runs/worlds/world-seed<N>.sdf`, or `world.sdf` for `start.py`). For a capture, the dataset folder and its image count. | The capture chooses its own unused seeds and writes them to `used_seeds.txt`. Tk ignores Ctrl+C, so Stop terminates it after 5 s. |
+| **Ma · Vision** | `mission_planner_handoff/run_ma52.sh` | Ubuntu, ROS 2 Jazzy, Gazebo, a desktop, `.venv-yolo`, the provisioned `Ma_EnvGen_52People_20261115` scene and validated UAV, and `model_weights/best_optimized.pt` | Gazebo with MA52 and the camera window with boxes, labels and confidence. The page shows the model scope read from `handoff/evidence/inference_environment.json` (`0: game_figure`). | The detector is for the simulated figure only. Real-human localisation is not validated. |
+| **Fan · Room Search** | `mission_planner_handoff/start_search.sh` | As Vision, plus `rviz2` | The camera window and RViz coverage. Keys: T take off, H start/pause/resume, X cancel, G next viewpoint, L land. The result (planner state, coverage, launcher stages) is read from the newest `mission_planner/outputs/search_*/`. | The pose is Gazebo ground truth and the map is Gazebo SDF geometry (`gazebo_ground_truth`, `sdf_debug`), both diagnostic. Not SLAM. |
+| **Ahmad · SLAM** | `ros2 launch drone_slam_sim sim.launch.py publish_gt_tf:=false rviz:=false`, `ros2 launch slam_backend slam_stack.launch.py`, `rviz2 -d mission_control_slam.rviz` | Ubuntu, ROS 2 Jazzy, Gazebo, `kiss_icp`, `octomap_server`, and `drone_measurements drone_frontend slam_backend drone_slam_sim` built | The scripted route through the three rooms. RViz fixed on `map` with `/map/cloud`, the OctoMap occupied cells and `/map/drone1/path`. SLAM owns `map → drone1/odom → drone1/base_link`. | No pass/fail result is written. Watch RViz and the logs. |
+| **Abdal · PX4 Navigation** | `MicroXRCEAgent udp4 -p 8888`, `python3 px4_demo/start.py --px4-dir <dir>`, the SLAM stack, RViz, `ros2 run drone_flight drone_flight` | Ubuntu, ROS 2 Jazzy, Gazebo, `MicroXRCEAgent`, a PX4-Autopilot checkout matching `px4_msgs`, and the workspace packages built (including `px4_msgs custom_action_interfaces drone_flight`) | Gazebo with one PX4 drone and RViz with the SLAM map. "Send waypoint" runs `ros2 action send_goal /target_setpoint_coordinates … --feedback` and shows the feedback and the reached or blocked result. | One drone in the test room. `python3 start.py` stays the separate root simulator. |
+| **James · Strategy Race** | `strategy_jobs.StrategyJobs` (feature 7) | Python only | The experiment form with the optimiser seed and the development and validation scenario seeds kept separate. Then the race lanes (role and task timeline), results, promotion and saved replays. | Mock missions. |
+| **Combined Mission** | The Mission Control dashboard (`#/all`). Fleet setup runs `generate_world.py` into `world.sdf`, then `python3 start.py --drones 1|3` | Ubuntu, ROS 2 Jazzy and Gazebo for the fleet. The dashboard works anywhere. | The existing dashboard, with live, recorded and fixture labels. A fresh random world seed by default, or a fixed one for tests and replays. The resolved seed and settings are saved in `mission_runs/combined/<id>.json`. | **No combined mission runner exists.** Nothing yet runs the task, role, collaboration and risk modules against the Gazebo drones and writes a run that opens by ID. |
+
 ## Moving around
 **All simulations** shows every simulation in the loaded data. Open one to get
 its areas: Overview, 3D Map, Fleet, Cameras, Tasks, Risks, Targets and Events,
@@ -99,7 +121,7 @@ fixture. `--points 1000000` also writes a large-cloud copy for performance check
 
 ## Checks
 ```bash
-python3 -m unittest test_mission_server
+python3 -m unittest test_mission_server test_mission_launchers
 python3 -m unittest test_dashboard_browser   # needs: pip install playwright; playwright install chromium
 ```
 The browser tests open the page in headless Chromium and work through the main
