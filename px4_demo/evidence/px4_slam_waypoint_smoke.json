@@ -1,0 +1,83 @@
+{
+  "checkpoint": "px4_slam_waypoint_smoke",
+  "recorded_utc": "2026-11-21T08:27:26.316045+00:00",
+  "world": "mission_planner_handoff/handoff/evidence/generated_search_4rooms.sdf",
+  "drones": 1,
+  "slam_pose_topic": "/mission_planner/drone1/slam_pose",
+  "pose_frame": "map",
+  "px4_height_fusion": true,
+  "goal_map_xyz_m": [
+    2.4,
+    2.6,
+    1.5
+  ],
+  "sampled_slam_pose_map_xyz_m": [
+    2.1577387132,
+    2.5809342919,
+    1.4645805931
+  ],
+  "action_status": 6,
+  "action_status_name": "ABORTED",
+  "ulg": "/mnt/robotics/PX4-Autopilot/build/px4_sitl_default/rootfs/log/2026-11-21/08_19_13.ulg",
+  "ulg_size_bytes": 50797136,
+  "magnetic_field_failure_last": false,
+  "recent_command_acks": [
+    {
+      "command": 21,
+      "result": 0
+    },
+    {
+      "command": 400,
+      "result": 1
+    },
+    {
+      "command": 400,
+      "result": 1
+    },
+    {
+      "command": 400,
+      "result": 1
+    },
+    {
+      "command": 400,
+      "result": 1
+    },
+    {
+      "command": 400,
+      "result": 1
+    }
+  ],
+  "land_detector_last_100": {
+    "landed_values": [
+      0
+    ],
+    "ground_contact_values": [
+      0
+    ]
+  },
+  "px4_local_position_ned_m": {
+    "x": {
+      "first": 8.069414616329595e-05,
+      "last": -0.01154122781008482,
+      "min": -0.11956465244293213,
+      "max": 0.04642234742641449
+    },
+    "y": {
+      "first": -0.0001554374030092731,
+      "last": 0.06417480111122131,
+      "min": -0.0896851196885109,
+      "max": 0.1396225392818451
+    },
+    "z": {
+      "first": 0.00045063073048368096,
+      "last": -0.12030978500843048,
+      "min": -1.9317911863327026,
+      "max": 0.03927314281463623
+    }
+  },
+  "px4_status": {
+    "arming_state_last": 2,
+    "nav_state_last": 18,
+    "pre_flight_checks_pass_last": true
+  }
+}

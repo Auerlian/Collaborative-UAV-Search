@@ -1,0 +1,39 @@
+{
+  "checkpoint": "combined_px4_multidrone_slam_sensor_smoke",
+  "launch_id": "combined-setup-20261121T072420-b1b3",
+  "setup_id": "f8a00c50cd0ab550",
+  "seed": 4242,
+  "world": "generated_world, no furniture",
+  "ros_domain": 86,
+  "fleet_size": 3,
+  "launch_exit_codes": {
+    "generate": 0,
+    "px4_fleet": 0,
+    "multi_drone_slam": 0
+  },
+  "live_probe_duration_s": 8,
+  "camera_messages": {
+    "/drone_1/image": 15,
+    "/drone_2/image": 5,
+    "/drone_3/image": 5
+  },
+  "point_cloud_messages": {
+    "/drone1/points": 1,
+    "/drone2/points": 0,
+    "/drone3/points": 0
+  },
+  "px4_vehicle_status_messages": {
+    "/fmu/out/vehicle_status_v1": 0,
+    "/px4_1/fmu/out/vehicle_status_v1": 0,
+    "/px4_2/fmu/out/vehicle_status_v1": 0
+  },
+  "slam_backend_corrected_pose_log_entries": {
+    "drone1": 2,
+    "drone2": 3,
+    "drone3": 1
+  },
+  "interpretation": "Three camera streams and at least one backend keyframe correction per drone were observed. The short ROS probe saw no vehicle_status messages and almost no point-cloud samples; this is not a pass for the full PX4/SLAM data path. No drone was armed or commanded to fly. All launched processes exited with code 0 during cleanup.",
+  "log_directory": "mission_runs/launches/combined-setup-20261121T072420-b1b3",
+  "unrelated_gazebo_pid_80731": "left running and untouched",
+  "evidence_caveat": "The queried _v1 topic names are the correct PX4 runtime names. The XRCE client sessions/participants connected, but the default UXRCE_DDS_SYNCT convergence gate blocked PX4 DDS writer creation during these probes. Repeat with PX4_PARAM_UXRCE_DDS_SYNCT=0 for Gazebo lockstep; this is now the SITL launcher default."
+}

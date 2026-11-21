@@ -1,0 +1,49 @@
+{
+  "checkpoint": "3a partial; 3b map cloud smoke",
+  "date": "2026-11-21",
+  "world": "drone_slam_sim three_rooms.sdf",
+  "gazebo_partition": "uav_slam_integration_final_20261121",
+  "ros_domain_id": 80,
+  "slam_launch": "ros2 launch slam_backend slam_stack.launch.py auto_install_deps:=false rviz:=false drone1_spawn:=0,0,0.08,0",
+  "sim_launch": "ros2 launch drone_slam_sim sim.launch.py gui:=false rviz:=false route:=room1,room2,room3 loops:=1 publish_gt_tf:=false",
+  "ground_truth_tf_published": false,
+  "lidar_input_audit": {
+    "topic": "/drone1/points",
+    "message_type": "sensor_msgs/msg/PointCloud2",
+    "frame_id": "drone1/lidar_link",
+    "shape": [1024, 32],
+    "static_transform": "drone1/base_link -> drone1/lidar_link is (0,0,0.10 m), identity rotation",
+    "measurement": "Gazebo emits infinities for no-return rays; the audit did not compute finite-only percentiles.",
+    "assessment": "Frame naming and declared mount match the model; this does not explain or resolve KISS vertical drift."
+  },
+  "adapter": {
+    "input": "/drone1/kiss/odometry",
+    "correction": "map -> drone1/odom TF",
+    "output": "/mission_planner/drone1/slam_pose",
+    "output_frame": "map",
+    "child_frame": "drone1/base_link",
+    "uses_latest_tf": true,
+    "max_correction_age_s": 2.0
+  },
+  "observations": {
+    "corrected_pose_count_in_sample_window": 16,
+    "ground_truth_pose_count_in_sample_window": 115,
+    "timestamp_matched_pose_count": 16,
+    "mean_signed_position_error_xyz_m": [0.031, 0.005, -0.747],
+    "maximum_absolute_position_error_xyz_m": [0.051, 0.09, 0.769],
+    "map_cloud": {
+      "topic": "/map/cloud",
+      "points": 18116,
+      "frame": "map"
+    }
+  },
+  "example_pose": {
+    "slam_stamp_s": 98.8,
+    "slam_xyz_m": [10.03435, 17.31986, 0.81026],
+    "nearby_ground_truth_stamp_s": 99.706,
+    "ground_truth_xyz_m": [10.00044, 17.31965, 1.5],
+    "note": "Separate echo samples are 0.906 s apart; timestamp-matched statistics above are the better comparison."
+  },
+  "run_outcome": "Scripted route reached room3 and completed its landing; launches were shut down. Unrelated Gazebo PID 80731 was untouched.",
+  "interpretation": "Pose topic and map cloud are live, but z drift is too large for planner/navigation use. The vertical error is present in KISS odometry before adapter composition; the adapter does not correct it."
+}
