@@ -183,7 +183,23 @@ class DroneFlight(Node):
 
     def listener_callback(self, msg):
         with self.mutex:
+            first_snapshot = self.octomap_node_points is None
             self.octomap_node_points = msg
+        if first_snapshot:
+            occupied = sum(
+                len(marker.points) for marker in msg.markers
+                if marker.ns == 'map'
+            )
+            self.get_logger().info(
+                f'Received occupied-cell map snapshot: {occupied} points in {len(msg.markers)} markers.'
+            )
+
+    @staticmethod
+    def has_usable_obstacle_map(msg):
+        """Require an occupied-cell snapshot before enabling PX4 motion."""
+        return msg is not None and any(
+            marker.ns == 'map' and marker.points for marker in msg.markers
+        )
 
     def create_histogram(self, msg, u, v, g, yaw):
         a = math.radians(4.0)
@@ -528,7 +544,15 @@ class DroneFlight(Node):
         self.get_logger().info(
             f"Received target destination request: x={goal_request.x}, y={goal_request.y}, z={goal_request.z}"
         )
-        self.r_max = 2.0  
+        with self.mutex:
+            obstacle_map = self.octomap_node_points
+        if not self.has_usable_obstacle_map(obstacle_map):
+            self.get_logger().warning('Rejecting navigation goal: no occupied-cell map snapshot is available.')
+            return GoalResponse.REJECT
+        if self.get_coords() is None:
+            self.get_logger().warning('Rejecting navigation goal: no fresh fused map-frame pose is available.')
+            return GoalResponse.REJECT
+        self.r_max = 2.0
         return GoalResponse.ACCEPT
 
 
