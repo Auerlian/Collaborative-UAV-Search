@@ -26,11 +26,14 @@ def environment_signature(path):
 
 def verify_run(m, info, live=False):
     world, run = info['world'], info['run_id']
+    generated = getattr(m, 'map_source', 'sdf_debug') == 'generated_sdf'
+    selection = 'generated' if generated else 'ma52'
+    model_sha = getattr(m, 'drone_model_sha256', m.cal.get('modified_camera_pose', {}).get('sha256'))
     if (not re.fullmatch(r'run_[0-9A-Za-z_]+',run) or info.get('pose_source')!='gazebo_ground_truth'
-            or world.get('selection')!='ma52' or world.get('source_sha256')!=m.sha
-            or world.get('drone_model_sha256')!=m.cal['modified_camera_pose']['sha256']):
+            or world.get('selection')!=selection or world.get('source_sha256')!=m.sha
+            or world.get('drone_model_sha256')!=model_sha):
         raise ValueError('scene, UAV, run or pose source mismatch')
-    copy = ROOT / 'current_others/logs' / (run+'_ma52_launched.sdf')
+    copy = ROOT / 'current_others/logs' / (run+f'_{selection}_launched.sdf')
     launched_hash = world.get('launched_file_sha256')
     if digest(copy)!=launched_hash or environment_signature(copy)!=environment_signature(m.world):
         raise ValueError('archived launched world does not match environment')
@@ -39,8 +42,14 @@ def verify_run(m, info, live=False):
         if not state['active'] or state['run_id']!=run or digest(world['launched_file'])!=launched_hash:
             raise ValueError('live simulation or work copy mismatch')
     cam=world['fixed_camera']
-    if (not np.allclose(cam['pose_xyz_rpy'],[.2,0,-.02,0,0,0]) or
-            (cam['width'],cam['height'])!=(640,480) or abs(cam['horizontal_fov_rad']-1.2)>1e-6):
+    if generated:
+        expected_pose = m.cal['camera_pose_xyz_rpy']
+        expected_size = (m.cal['resolution']['width'], m.cal['resolution']['height'])
+        expected_fov = m.cal['horizontal_fov']['rad']
+    else:
+        expected_pose, expected_size, expected_fov = [.2,0,-.02,0,0,0], (640,480), 1.2
+    if (not np.allclose(cam['pose_xyz_rpy'], expected_pose) or
+            (cam['width'],cam['height'])!=expected_size or abs(cam['horizontal_fov_rad']-expected_fov)>1e-6):
         raise ValueError('unexpected fixed camera')
     return launched_hash
 

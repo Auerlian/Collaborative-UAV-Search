@@ -2,6 +2,7 @@
 import math
 import numpy as np
 import cv2
+from scipy.spatial.transform import Rotation
 
 # ROS optical x right, y down, z forward expressed in FLU base coordinates.
 BASE_R_OPTICAL = np.array([[0.,0.,1.],[-1.,0.,0.],[0.,-1.,0.]])
@@ -15,9 +16,10 @@ def quaternion_matrix(q):
                      [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w)],
                      [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]])
 
-def camera_pose(base_position, quaternion, offset=(0.2,0,-0.02)):
+def camera_pose(base_position, quaternion, offset=(0.2,0,-0.02), mount_rpy=(0.,0.,0.)):
     r = quaternion_matrix(quaternion)
-    return np.asarray(base_position)+r@offset, r@BASE_R_OPTICAL
+    mount = Rotation.from_euler('xyz', mount_rpy).as_matrix()
+    return np.asarray(base_position)+r@offset, r@mount@BASE_R_OPTICAL
 
 def ray(pixel, k, r_world_camera):
     d = r_world_camera @ np.linalg.solve(np.asarray(k).reshape(3,3), [pixel[0],pixel[1],1.])

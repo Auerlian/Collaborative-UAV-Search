@@ -61,7 +61,8 @@ class Pilot(Node):
         self.anchor.sendTransform(t)
     self.k=None;self.samples=[];self.path=[];self.tracks={};self.nextid=1;self.last_stamp=None;self.last_image=None;self.latest_pose=None;self.vo=TwoView(cfg);self.seen_manual=set();self.current_run=None
     self.manual_versions={};self.manual_watermarks={};self.manual_epoch_blocked=False;self.human_marker_ids={};self.human_marker_owners={};self.active_human_ids=set()
-    self.detector=LatestFrameDetector(DEFAULT_WEIGHTS,.25,640,'auto',4.0)
+    detector_weights=Path(os.environ.get('TARGET_MAPPING_WEIGHTS', str(DEFAULT_WEIGHTS))).expanduser().resolve()
+    self.detector=LatestFrameDetector(detector_weights,.25,640,'auto',4.0)
     self.create_subscription(Image,cfg['image_topic'],self.image,qos_profile_sensor_data)
     self.create_subscription(CameraInfo,cfg['camera_info_topic'],self.info,qos_profile_sensor_data)
     if mode=='SIM_POSE_DEBUG':self.create_subscription(String,'/manual_control/drone_0/run_info',self.runinfo,STATUS_QOS)
@@ -78,7 +79,11 @@ class Pilot(Node):
  def runinfo(self,m):
     try:
         info=json.loads(m.data);run=info['run_id'];world=info['world'];camera=world['fixed_camera']
-        if info['pose_source']!='gazebo_ground_truth' or world['source_sha256']!='45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e' or not np.allclose(camera['pose_xyz_rpy'],[.2,0,-.02,0,0,0]):raise ValueError('unexpected scene or camera')
+        expected_sha = self.cfg.get('world_sha256', '45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e')
+        expected_camera = self.cfg.get('camera_pose_xyz_rpy', [.2,0,-.02,0,0,0])
+        if (info['pose_source']!='gazebo_ground_truth' or world['source_sha256']!=expected_sha
+                or not np.allclose(camera['pose_xyz_rpy'], expected_camera, atol=1e-6)):
+            raise ValueError('unexpected scene or camera')
         if self.current_run is not None and run!=self.current_run:
             self.samples.clear();self.tracks.clear();self.path.clear();self.latest_pose=None;self.vo=TwoView(self.cfg);self.detector.reset();self.last_stamp=None;self.seen_manual.clear();self.manual_versions.clear();self.manual_watermarks.clear();self.manual_epoch_blocked=False
         self.current_run=run
