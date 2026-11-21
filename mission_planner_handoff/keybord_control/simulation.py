@@ -222,6 +222,10 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
         if args.world != "generated":
             raise ValueError(f"--scene {scene_selection} cannot be combined with a legacy camera test world")
         source_world = SCENE_WORLD.resolve()
+    elif scene_selection == "generated":
+        if args.world != "generated":
+            raise ValueError("--scene generated requires --world generated (or omit --world)")
+        source_world = WORLD_CHOICES["generated"].resolve()
     else:
         source_world = WORLD_CHOICES[args.world].resolve()
     model_path = (RUNTIME_ROOT / "drone.sdf").resolve()
@@ -282,6 +286,10 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 from .ma52_scene import prepare_ma52_scene
                 prepared_world, scene_audit = prepare_ma52_scene(Path(folder), args.drones)
                 write_json_atomic(LOG_ROOT / f"{run_id}_ma52_preparation.json", scene_audit)
+            elif scene_selection == "generated":
+                # Generated worlds don't need preparation; use directly
+                prepared_world = source_world
+                scene_audit = {"scene_type": "generated", "world_file": str(source_world)}
             make_world(model_path, args.drones, prepared_world).write(
                 launched_world, encoding="unicode", xml_declaration=True
             )

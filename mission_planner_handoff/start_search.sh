@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
-# Use the same environment, MA52 world and models as the manual operator entry.
+# Launch the room search planner with a specified scene.
+# Usage: start_search.sh [--scene ma52|generated] [additional args]
 set -e
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-exec bash ./run_ma52.sh --search
+source /opt/ros/jazzy/setup.bash
+
+# Default to MA52 for backward compatibility
+scene="ma52"
+if [[ "${1:-}" == "--scene" ]]; then
+  scene="${2:-ma52}"
+  shift 2
+fi
+
+exec python3 main.py run --scene "$scene" --drones 1 --detect --search "$@"

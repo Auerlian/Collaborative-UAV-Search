@@ -28,7 +28,8 @@ from .waypoint_geometry import Clearance, SOURCE
 class Inspection(Node):
     def __init__(self,args):
         super().__init__('mission_planner_inspection')
-        m=RegionMap(); self.p=Planner(m);self.layers=Layers(self,m,live=not bool(args.snapshot))
+        world_path = getattr(args, 'world_path', None)
+        m=RegionMap(world_path=world_path); self.p=Planner(m);self.layers=Layers(self,m,live=not bool(args.snapshot))
         self.out=args.out;self.log=None;self.run=None;self.epoch=None;self.last=0.;self.last_stamp=None
         self.active=False;self.launched=None;self.last_valid=0.;self.policy=args.policy;self.last_decision=None
         if args.snapshot:

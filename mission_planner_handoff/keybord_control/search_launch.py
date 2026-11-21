@@ -35,8 +35,9 @@ TF_PARENTS = {'drone_0/camera_sensor_frame':'drone_0/base_link',
 
 class SearchLaunch:
     def __init__(self, args):
-        if args.scene != 'ma52' or not args.detect:
-            raise ValueError('The full search launcher requires --scene ma52 --detect')
+        if args.scene not in ('ma52', 'generated') or not args.detect:
+            raise ValueError('The full search launcher requires --scene ma52 or --scene generated with --detect')
+        self.scene = args.scene
         self.config = load_project_config()
         self.domain = self.config['ros_domain_id']
         os.environ['TARGET_MAPPING_ROS_DOMAIN_ID'] = str(self.domain)
@@ -52,7 +53,7 @@ class SearchLaunch:
         self.processes = {}
         self.log_offsets = {}
         self.detecting = False
-        self.log('PREFLIGHT', output=str(self.out), domain=self.domain, gz_partition=self.config['gz_partition'])
+        self.log('PREFLIGHT', output=str(self.out), domain=self.domain, gz_partition=self.config['gz_partition'], scene=self.scene)
 
     def log(self, stage, **details):
         print('[search] '+stage+' '+json.dumps(details,ensure_ascii=False), flush=True)
@@ -73,9 +74,16 @@ class SearchLaunch:
                 raise FileNotFoundError(PROJECT_ROOT/f)
         cfg=yaml.safe_load((PROJECT_ROOT/'mission_planner/config.yaml').read_text())
         map_cfg=yaml.safe_load((PROJECT_ROOT/'target_mapping/config/3d_map_config.yaml').read_text())
-        if (cfg['map_source'] != 'sdf_debug' or (PROJECT_ROOT/map_cfg['world_file']).resolve()!=SCENE_WORLD.resolve()
-                or map_cfg['world_sha256']!=AUDITED_WORLD_SHA256 or sha256_file(SCENE_WORLD)!=AUDITED_WORLD_SHA256):
-            raise RuntimeError('The MA52 world and SDF_DEBUG map configuration disagree')
+        
+        # For MA52, validate the world file; for generated, skip
+        if self.scene == 'ma52':
+            if (cfg['map_source'] != 'sdf_debug' or (PROJECT_ROOT/map_cfg['world_file']).resolve()!=SCENE_WORLD.resolve()
+                    or map_cfg['world_sha256']!=AUDITED_WORLD_SHA256 or sha256_file(SCENE_WORLD)!=AUDITED_WORLD_SHA256):
+                raise RuntimeError('The MA52 world and SDF_DEBUG map configuration disagree')
+        else:  # generated
+            if cfg['map_source'] != 'sdf_debug':
+                raise RuntimeError('Generated world mode requires sdf_debug map source')
+        
         self.lock = open(f'/tmp/ma52-live-view-{os.getuid()}-{self.domain}.lock','a+')
         try:
             fcntl.flock(self.lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -103,7 +111,10 @@ class SearchLaunch:
             if conflict or self.tf_owners:
                 raise RuntimeError(f'Project topics or TF frames already have owners in this ROS domain: {conflict} {list(self.tf_owners)}')
         self.prior_tf_publishers = self.owners('/tf_static')
-        self.log('PREFLIGHT_OK', world_sha256=AUDITED_WORLD_SHA256)
+        if self.scene == 'ma52':
+            self.log('PREFLIGHT_OK', world_sha256=AUDITED_WORLD_SHA256)
+        else:
+            self.log('PREFLIGHT_OK', scene='generated')
 
     def camera_info(self, msg):
         if (msg.header.frame_id=='drone_0/camera_optical_frame' and msg.width==640 and msg.height==480
@@ -167,11 +178,14 @@ class SearchLaunch:
         return any(ep.node_name in ('rviz', 'rviz2') and bytes(ep.endpoint_gid) not in self.existing_map_readers
                    for ep in self.node.get_subscriptions_info_by_topic(MAP))
 
-    def spawn(self, name, command, pass_fds=()):
+    def spawn(self, name, command, pass_fds=(), env=None):
         self.log('START', child=name, command=list(map(str,command)))
+        process_env = os.environ.copy()
+        if env:
+            process_env.update(env)
         with (self.out/(name+'.log')).open('ab') as log:
             process=subprocess.Popen(command,cwd=PROJECT_ROOT,start_new_session=True,pass_fds=pass_fds,
-                                     stdout=log,stderr=subprocess.STDOUT)
+                                     stdout=log,stderr=subprocess.STDOUT,env=process_env)
         self.processes[name]=process
         return process
 

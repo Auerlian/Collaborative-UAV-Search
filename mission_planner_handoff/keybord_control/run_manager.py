@@ -178,13 +178,16 @@ def run_all(args):
         interrupted = signum
         print('Shutdown requested. Cancelling motion and waiting for a confirmed landing.', flush=True)
 
-    def start(name, command, *, app=True, pass_fds=()):
+    def start(name, command, *, app=True, pass_fds=(), env=None):
         argv = [sys.executable, str(PROJECT_ROOT / 'main.py'), *command] if app else command
         if search:
-            p = search.spawn(name, argv, pass_fds)
+            p = search.spawn(name, argv, pass_fds, env=env)
         else:
             print(f'[run] Starting {name}: {command}', flush=True)
-            p = subprocess.Popen(argv, cwd=PROJECT_ROOT, start_new_session=True)
+            process_env = os.environ.copy()
+            if env:
+                process_env.update(env)
+            p = subprocess.Popen(argv, cwd=PROJECT_ROOT, start_new_session=True, env=process_env)
         children[name] = p
         return p
 
@@ -247,11 +250,16 @@ def run_all(args):
         print('[run] /clock, 640×480 RGB, drone_0 pose and supervisor are ready.',flush=True)
         if args.scene=='ma52':
             validate_ma52_entities(node.run_id)
+        elif args.scene=='generated':
+            print('[run] Generated world mode: skipping MA52-specific entity validation.',flush=True)
         if search:
             search.log('SIM_READY',run_id=node.run_id)
+            backend_env = {}
+            if args.scene == 'generated':
+                backend_env['GENERATED_WORLD_PATH'] = str((RUNTIME_ROOT / 'world.sdf').resolve())
             start('backend',['bash','mission_planner/view.sh','live','--managed-backend',
                              str(search.out/'backend'),str(search.lock.fileno())],
-                  app=False,pass_fds=(search.lock.fileno(),))
+                  app=False,pass_fds=(search.lock.fileno(),), env=backend_env)
             wait_for(search.backend_ready,150,'a live MA52 exposure, 3D map, pose, TF and waypoint executor (see backend/*.log)')
             search.log('PLANNER_READY',run_id=node.run_id,region=search.frame['region_id'],
                        frame=search.frame['frame_id'],stamp_ns=search.frame['stamp_ns'],
