@@ -1,4 +1,4 @@
-"""Start the PX4 software-in-the-loop waypoint demo in Gazebo."""
+"""Start one or three PX4 software-in-the-loop models and their sensor bridges."""
 import argparse
 import os
 from pathlib import Path
@@ -66,18 +66,23 @@ def make_world(model_path, count, base_idx=0):
         drone_xml = template.replace(base_name, f'drone_{idx}')
         drone_xml = drone_xml.replace('drone1/lidar_link', f'drone{offset + 1}/lidar_link')
         drone = ET.fromstring(drone_xml)
-        drone.find('pose').text = spawns.get(f'drone_spawn_{offset}', f'1.5 {2.0 + offset} 0.06 0 0 0')
+        spawn = spawns.get(f'drone_spawn_{offset}')
+        if spawn is None:
+            if source_world is not None:
+                raise ValueError(f'World is missing drone_spawn_{offset}')
+            spawn = f'1.5 {2.0 + offset} 0.06 0 0 0'
+        drone.find('pose').text = spawn
         world.append(drone)
     return tree
 
 
-def bridge_topics(count, base_idx=0):
+def bridge_topics(count, base_idx=0, world_name='team_room'):
     topics = ['/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock']
     remaps = []
     for offset in range(count):
         idx = base_idx + offset
         ns = f'/drone_{idx}'
-        cam_prefix = f'/world/team_room/model/drone_{idx}/link/camera_link/sensor/camera'
+        cam_prefix = f'/world/{world_name}/model/drone_{idx}/link/camera_link/sensor/camera'
         for topic, ros_type, gz_type, direction in [
             (f'{ns}/gazebo/command/twist', 'geometry_msgs/msg/Twist', 'Twist', ']'),
             (f'{ns}/enable', 'std_msgs/msg/Bool', 'Boolean', ']'),
@@ -113,9 +118,11 @@ def terminate_process(process, sig):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--drones', type=int, choices=(1,), default=1, help='this demo runs one PX4 instance')
+    parser.add_argument('--drones', type=int, choices=(1, 3), default=1, help='run one or three PX4 instances')
     parser.add_argument('--no-gui', action='store_true')
     parser.add_argument('--model', type=Path, default=ROOT / 'drone.sdf')
+    parser.add_argument('--world', type=Path, default=ROOT / 'test_room.sdf',
+                        help='SDF world to launch; for generated worlds it must declare drone_spawn_0..N')
     parser.add_argument('--px4-dir', type=Path, default=DEFAULT_PX4_DIR,
                         help='existing PX4-Autopilot checkout matching the workspace px4_msgs')
     parser.add_argument('--render-engine', help='Gazebo render engine, such as ogre (default: Gazebo picks, ogre2)')
@@ -135,18 +142,26 @@ def main():
     print(f"Gazebo partition: {env['GZ_PARTITION']}", flush=True)
 
     model_path = args.model.resolve()
+    source_world = args.world.expanduser().resolve()
+    if not source_world.is_file():
+        parser.error(f'Gazebo world does not exist: {source_world}')
+    world_root = ET.parse(source_world).getroot().find('world')
+    if world_root is None or not world_root.get('name'):
+        parser.error(f'Invalid SDF world: {source_world}')
+    selected_world = world_root.get('name')
     base_idx = get_base_index(model_path)
 
     processes = []
     try:
         with tempfile.TemporaryDirectory(prefix='robotics-starter-') as folder:
-            world_path = Path(folder) / 'world.sdf'
-            make_world(model_path, args.drones, base_idx).write(world_path, encoding='unicode')
+            launched_world = Path(folder) / 'world.sdf'
+            make_world(model_path, args.drones, base_idx, source_world).write(launched_world, encoding='unicode')
             processes.append(subprocess.Popen(
                 ['gz', 'sim', '-r'] + (['-s'] if args.no_gui else [])
-                + (['--render-engine', args.render_engine] if args.render_engine else []) + [str(world_path)], env=env))
+                + (['--render-engine', args.render_engine] if args.render_engine else []) + [str(launched_world)], env=env))
             processes.append(subprocess.Popen(
-                ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge'] + bridge_topics(args.drones, base_idx),
+                ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge']
+                + bridge_topics(args.drones, base_idx, selected_world),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
