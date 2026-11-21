@@ -12,12 +12,14 @@ sudo apt install ros-jazzy-desktop ros-jazzy-ros-gz ros-jazzy-tf2-ros python3-ve
 bash handoff/tools/setup.sh
 ```
 
-Request **Ma_EnvGen_52People_20261115** from the environment maintainer and **best_optimized.pt** from the vision or Mission Planner maintainer. Supply the full scene directory and the checkpoint file you received. These commands verify the source hashes, install the 434 scene files and reproduce the exact validated UAV from the scene provider's original. No pre-seeded Gazebo Fuel cache is needed for MA52.
+Request **Ma_EnvGen_52People_20261115** from the environment maintainer and **best_optimized.pt** from the vision or Mission Planner maintainer. Supply the full scene directory and the checkpoint file you received. These commands verify the source hashes, install the 434 scene files and reproduce the exact validated UAV from the scene provider's original. No pre-seeded Gazebo Fuel cache is needed for MA52. To provision a separately trained generated-world checkpoint, add `--chameleon-weights "/path/to/chameleon_best.pt"`; its SHA-256 is recorded at install time, and it is installed separately from the hash-pinned MA52 checkpoint.
 
 ```bash
-python3 handoff/tools/provision.py --scene "/path/to/Ma_EnvGen_52People_20261115" --weights "/path/to/best_optimized.pt"
+python3 handoff/tools/provision.py --scene "/path/to/Ma_EnvGen_52People_20261115" --weights "/path/to/best_optimized.pt" --chameleon-weights "/path/to/chameleon_best.pt"
 bash start_search.sh
 ```
+
+Use `bash start_search.sh --scene generated` for the generated-world search path. It selects `model_weights/chameleon_best.pt` unless an explicit `--weights` option is supplied. The generated-world candidate still needs Gazebo camera validation before it is accepted for a mission.
 
 The default ROS domain is 73. Close any existing project instance normally first, or configure a separate ROS domain **and** Gazebo partition in `current_others/project_config.json` before running an isolated validation. Wait for `MANUAL READY`. Click the camera window, press **T**, wait for a stable hover, then press **H** to search room 0.
 
@@ -34,7 +36,7 @@ The default ROS domain is 73. Close any existing project instance normally first
 | Space | Save the original RGB image |
 | Esc | Release controls |
 
-This release targets the MA52 search entry point. Legacy environment-generation, training and dataset capture workflows require their original project assets.
+The MA52 launch remains the default. The generated-world launch uses the shared room-search flow with the generated-world map adapter and selectable detector checkpoint. Legacy environment-generation, training and dataset capture workflows require their original project assets.
 
 Press **L** for a controlled landing. Use **Ctrl+C** in the launch terminal to stop the system. Leave the terminal running through the landing confirmation and child-process cleanup. The existing `bash run_ma52.sh` and `bash mission_planner/view.sh live` are separate debug entry points. Use them in place of the combined launcher when debugging.
 
