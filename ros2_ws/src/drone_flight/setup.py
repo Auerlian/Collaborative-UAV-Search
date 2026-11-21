@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'drone_flight = drone_flight.flight_publisher:main'
+            'drone_flight = drone_flight.flight_publisher:main',
+            'slam_pose_adapter = drone_flight.slam_pose_adapter:main',
         ],
     },
 )

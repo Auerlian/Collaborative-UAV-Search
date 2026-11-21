@@ -1,0 +1,169 @@
+"""Publish SLAM orientation with PX4 local XYZ aligned to the generated ENU map."""
+
+import time
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+import rclpy
+from geometry_msgs.msg import TransformStamped
+from nav_msgs.msg import Odometry
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from tf2_ros import Buffer, TransformException, TransformListener
+from px4_msgs.msg import VehicleLocalPosition
+
+from .slam_pose_math import corrected_pose, map_xy_from_px4_ned, map_z_from_px4_ned, transform_matrix
+
+
+def _transform_matrix(message: TransformStamped):
+    t = message.transform.translation
+    q = message.transform.rotation
+    return transform_matrix([t.x, t.y, t.z], [q.x, q.y, q.z, q.w])
+
+
+class SlamPoseAdapter(Node):
+    """Join timestamped KISS odometry to backend map-to-odom TF corrections."""
+
+    def __init__(self):
+        super().__init__('slam_pose_adapter')
+        self.declare_parameter('odom_topic', '/drone1/kiss/odometry')
+        self.declare_parameter('output_topic', '/mission_planner/drone1/slam_pose')
+        self.declare_parameter('map_frame', 'map')
+        self.declare_parameter('base_frame', 'drone1/base_link')
+        self.declare_parameter('max_correction_age_s', 2.0)
+        self.declare_parameter('px4_local_position_topic', '')
+        self.declare_parameter('map_origin_x', 0.0)
+        self.declare_parameter('map_origin_y', 0.0)
+        self.declare_parameter('map_origin_z', 0.0)
+        self.declare_parameter('px4_height_max_age_s', 0.5)
+        self.declare_parameter('require_px4_position', False)
+        # Backward-compatible parameter name; it now requires fresh XYZ, not only z.
+        self.declare_parameter('require_px4_height', False)
+        self.odom_topic = self.get_parameter('odom_topic').value
+        self.output_topic = self.get_parameter('output_topic').value
+        self.map_frame = self.get_parameter('map_frame').value
+        self.base_frame = self.get_parameter('base_frame').value
+        self.max_correction_age_s = float(self.get_parameter('max_correction_age_s').value)
+        self.px4_local_position_topic = self.get_parameter('px4_local_position_topic').value
+        self.map_origin_x = float(self.get_parameter('map_origin_x').value)
+        self.map_origin_y = float(self.get_parameter('map_origin_y').value)
+        self.map_origin_z = float(self.get_parameter('map_origin_z').value)
+        self.px4_height_max_age_s = float(self.get_parameter('px4_height_max_age_s').value)
+        self.require_px4_position = bool(self.get_parameter('require_px4_position').value)
+        self.require_px4_position |= bool(self.get_parameter('require_px4_height').value)
+        if not np.isfinite(self.max_correction_age_s) or self.max_correction_age_s <= 0:
+            raise ValueError('max_correction_age_s must be positive and finite')
+        if (not np.isfinite([self.map_origin_x, self.map_origin_y, self.map_origin_z]).all()
+                or not np.isfinite(self.px4_height_max_age_s)
+                or self.px4_height_max_age_s <= 0):
+            raise ValueError('PX4 position origin and age limit must be finite; age limit must be positive')
+        if self.require_px4_position and not self.px4_local_position_topic:
+            raise ValueError('require_px4_position needs px4_local_position_topic')
+        self.latest_px4_position = None
+        self.latest_px4_position_variance = None
+        self.px4_position_received_monotonic = None
+        self.px4_subscription = None
+        if self.px4_local_position_topic:
+            self.px4_subscription = self.create_subscription(
+                VehicleLocalPosition, self.px4_local_position_topic,
+                self.on_px4_local_position, qos_profile_sensor_data)
+        self.tf_buffer = Buffer(cache_time=rclpy.duration.Duration(seconds=10.0))
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.publisher = self.create_publisher(Odometry, self.output_topic, qos_profile_sensor_data)
+        self.subscription = self.create_subscription(
+            Odometry, self.odom_topic, self.on_odometry, qos_profile_sensor_data)
+        self.rejected = 0
+
+    def on_odometry(self, msg):
+        if msg.header.frame_id.lstrip('/') == self.map_frame.lstrip('/'):
+            # Already corrected: accepting it here would apply map->odom twice.
+            self.reject('input odometry is already in the map frame')
+            return
+        if msg.child_frame_id.lstrip('/') != self.base_frame.lstrip('/'):
+            self.reject(f'unexpected odometry child frame {msg.child_frame_id!r}')
+            return
+        try:
+            # Backend corrections are refreshed at keyframe cadence rather
+            # than for every KISS scan. Resolve the latest map->odom transform,
+            # then bound how far its stamp is from this odometry sample.
+            tf = self.tf_buffer.lookup_transform(
+                self.map_frame, msg.header.frame_id, rclpy.time.Time())
+            odom_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+            tf_ns = tf.header.stamp.sec * 1_000_000_000 + tf.header.stamp.nanosec
+            correction_age = abs(odom_ns - tf_ns) / 1_000_000_000
+            # Static TF is timeless and conventionally carries stamp zero.
+            if tf_ns != 0 and correction_age > self.max_correction_age_s:
+                raise ValueError(f'map correction is {correction_age:.3f}s from odometry stamp')
+            map_to_base = corrected_pose(_transform_matrix(tf), transform_matrix(
+                [msg.pose.pose.position.x, msg.pose.pose.position.y, msg.pose.pose.position.z],
+                [msg.pose.pose.orientation.x, msg.pose.pose.orientation.y,
+                 msg.pose.pose.orientation.z, msg.pose.pose.orientation.w]))
+        except (TransformException, ValueError) as exc:
+            self.reject(str(exc))
+            return
+
+        result = Odometry()
+        result.header = msg.header
+        result.header.frame_id = self.map_frame
+        result.child_frame_id = self.base_frame
+        p = map_to_base[:3, 3]
+        px4_position_variance = None
+        if self.px4_local_position_topic:
+            age = (float('inf') if self.px4_position_received_monotonic is None else
+                   time.monotonic() - self.px4_position_received_monotonic)
+            if self.latest_px4_position is None or age > self.px4_height_max_age_s:
+                if self.require_px4_position:
+                    self.reject(f'PX4 local position unavailable or stale ({age:.3f}s)')
+                    return
+            else:
+                p = np.asarray(self.latest_px4_position, dtype=float)
+                px4_position_variance = self.latest_px4_position_variance
+        q = Rotation.from_matrix(map_to_base[:3, :3]).as_quat()
+        result.pose.pose.position.x, result.pose.pose.position.y, result.pose.pose.position.z = map(float, p)
+        (result.pose.pose.orientation.x, result.pose.pose.orientation.y,
+         result.pose.pose.orientation.z, result.pose.pose.orientation.w) = map(float, q)
+        result.pose.covariance = list(msg.pose.covariance)
+        if px4_position_variance is not None:
+            result.pose.covariance[0] = px4_position_variance[0]
+            result.pose.covariance[7] = px4_position_variance[1]
+            result.pose.covariance[14] = px4_position_variance[2]
+        result.twist = msg.twist
+        self.publisher.publish(result)
+
+    def on_px4_local_position(self, msg):
+        self.px4_position_received_monotonic = time.monotonic()
+        north, east, down = float(msg.x), float(msg.y), float(msg.z)
+        eph, epv = float(msg.eph), float(msg.epv)
+        if (not msg.xy_valid or not msg.z_valid
+                or not np.isfinite([north, east, down]).all()):
+            self.latest_px4_position = None
+            return
+        x, y = map_xy_from_px4_ned(self.map_origin_x, self.map_origin_y, north, east)
+        z = map_z_from_px4_ned(self.map_origin_z, down)
+        self.latest_px4_position = (x, y, z)
+        self.latest_px4_position_variance = tuple(
+            sigma * sigma if np.isfinite(sigma) and sigma > 0 else 0.25
+            for sigma in (eph, eph, epv)
+        )
+
+    def reject(self, reason):
+        self.rejected += 1
+        if self.rejected == 1 or self.rejected % 100 == 0:
+            self.get_logger().warning(f'dropped {self.rejected} SLAM poses; latest reason: {reason}')
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = SlamPoseAdapter()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
