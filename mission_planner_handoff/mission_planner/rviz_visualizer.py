@@ -28,8 +28,8 @@ def color(rgb, alpha):
     return ColorRGBA(r=float(rgb[0]),g=float(rgb[1]),b=float(rgb[2]),a=float(alpha))
 
 
-def marker(ns,typ):
-    m=Marker();m.header.frame_id=FRAME;m.ns=ns;m.type=typ;m.pose.orientation.w=1.
+def marker(ns,typ,frame_id=FRAME):
+    m=Marker();m.header.frame_id=frame_id;m.ns=ns;m.type=typ;m.pose.orientation.w=1.
     m.color.a=1.
     return m
 
@@ -60,7 +60,7 @@ class Layers:
         self.room_status = None
         self.legend_context = None
         (x,y),(X,Y)=m.regions[m.region]['bounds']
-        line=marker('current_room',Marker.LINE_STRIP)
+        line=marker('current_room',Marker.LINE_STRIP,self.map.frame_id)
         line.points=[point([a,b,.065]) for a,b in [(x,y),(X,y),(X,Y),(x,Y),(x,y)]]
         line.scale.x=.045;line.color=color((.35,1,1),.90)
         self.send('regions',[line])
@@ -73,7 +73,8 @@ class Layers:
             return
         if (not isinstance(status, dict) or not status.get('room_session_id')
                 or not status.get('run_id') or status.get('region_id') != self.map.region
-                or status.get('frame_id') != FRAME or status.get('map_source') != 'sdf_debug'
+                or status.get('frame_id') != self.map.frame_id
+                or status.get('map_source') != getattr(self.map, 'map_source', 'sdf_debug')
                 or status.get('source_world_sha256') != self.map.sha
                 or status.get('pose_source') != 'gazebo_ground_truth'):
             return
@@ -106,7 +107,7 @@ class Layers:
             start = room.get('start_xyz')
             end = room['goal'].get('xyz')
             if all(self.in_room(p) for p in (start,end)):
-                leg = marker('checked_straight_leg', Marker.LINE_STRIP)
+                leg = marker('checked_straight_leg', Marker.LINE_STRIP,self.map.frame_id)
                 leg.points = [point(start), point(end)]
                 leg.scale.x = .045
                 leg.color = color((1.,1.,1.), .96)
@@ -128,7 +129,7 @@ class Layers:
         markers=[]
         for k,level in enumerate(LEVELS):
             idx=np.flatnonzero(mask & (self.map.indices[:,2]==k))
-            m=marker(level,Marker.CUBE_LIST);m.id=k;m.scale.x=m.scale.y=self.map.step*.60;m.scale.z=.018
+            m=marker(level,Marker.CUBE_LIST,self.map.frame_id);m.id=k;m.scale.x=m.scale.y=self.map.step*.60;m.scale.z=.018
             m.color.a=alpha
             for i in idx:
                 m.points.append(point(self.map.xyz[i]))
@@ -140,7 +141,7 @@ class Layers:
     def send(self,key,markers):
         # In Jazzy, DELETEALL with a nonempty namespace clears only that namespace.
         # Each planner layer owns its own topic/display.
-        clear=marker('',Marker.CUBE);clear.action=Marker.DELETEALL
+        clear=marker('',Marker.CUBE,self.map.frame_id);clear.action=Marker.DELETEALL
         self.pubs[key].publish(MarkerArray(markers=[clear,*markers]))
 
     def display(self,obs,decision,source):
@@ -155,7 +156,7 @@ class Layers:
         items=[]
         if selected:
             start=np.array(selected['xyz']);yaw=selected['yaw_rad']
-            arrow=marker('recommended_body_pose',Marker.ARROW)
+            arrow=marker('recommended_body_pose',Marker.ARROW,self.map.frame_id)
             arrow.points=[point(start),point(start+.70*np.array([math.cos(yaw),math.sin(yaw),0]))]
             arrow.scale.x=.12;arrow.scale.y=.26;arrow.scale.z=.23;arrow.color=color(PALETTE['viewpoint'],1.)
             items.append(arrow)

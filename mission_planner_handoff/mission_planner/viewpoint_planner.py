@@ -30,7 +30,8 @@ class Planner:
         self.views, masks = [], []
         for i, pos in enumerate(self.positions):
             for yaw in np.arange(0.,360.,c['yaw_step_deg']):
-                origin, rot = camera_pose(pos,Rotation.from_euler('z',yaw,degrees=True).as_quat())
+                pose_fn = getattr(m, 'camera_pose', camera_pose)
+                origin, rot = pose_fn(pos,Rotation.from_euler('z',yaw,degrees=True).as_quat())
                 clear,_ = visibility(m,origin,rot,m.k)
                 mask = np.zeros(len(m.xyz),bool)
                 mask[clear] = True
@@ -149,7 +150,9 @@ class Planner:
             state = 'BLOCKED'
         elif not len(options):
             state = 'DEFERRED'
-        result = dict(frame_id=FRAME,map_source='sdf_debug',policy=policy,source_world_sha256=m.sha,
+        result = dict(frame_id=getattr(m, 'frame_id', FRAME),
+                      map_source=getattr(m, 'map_source', 'sdf_debug'), policy=policy,
+                      source_world_sha256=m.sha,
                       region_id=m.region,state=state,coverage=fraction,unobserved_fraction=1-fraction,
                       occluded_fraction=float(obs.occluded[m.free].sum()/n),stamp_ns=int(stamp),
                       reserved_cells=int(self.reserved.sum()),high_priority_reachable=high_reachable,candidate_count=int(reachable.sum()),

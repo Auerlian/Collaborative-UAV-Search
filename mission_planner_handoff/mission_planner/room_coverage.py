@@ -21,8 +21,10 @@ class RoomCoverage:
                 or not re.fullmatch(r'[0-9a-f]{32}', stream_id)
                 or type(epoch) is not int or epoch < 0):
             raise ValueError('invalid coverage reference')
-        mount, optical = camera_pose([0,0,0], [0,0,0,1])
-        contract = dict(version=1, frame_id=FRAME, map_source='sdf_debug',
+        camera_pose_fn = getattr(grid, 'camera_pose', camera_pose)
+        mount, optical = camera_pose_fn([0,0,0], [0,0,0,1])
+        contract = dict(version=1, frame_id=getattr(grid, 'frame_id', FRAME),
+                        map_source=getattr(grid, 'map_source', 'sdf_debug'),
                         pose_source='gazebo_ground_truth', units='metres',
                         source_world_sha256=grid.sha, region_id=grid.region,
                         free_indices_sha256=hashlib.sha256(np.flatnonzero(grid.free).astype('<i8').tobytes()).hexdigest(),

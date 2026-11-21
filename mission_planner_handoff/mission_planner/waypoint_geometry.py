@@ -19,6 +19,12 @@ class Clearance:
         self.room = np.array(m.regions[m.region]['bounds'])
         self.margin = np.array([m.cfg['clearance_xy_m']]*2 + [m.cfg['clearance_z_m']])
         self.ceiling = m.ceiling_z
+        if getattr(m, 'map_source', 'sdf_debug') == 'generated_sdf':
+            # GeneratedRegionMap already expands generator wall and furniture
+            # footprints into conservative world AABBs. Do not parse Fuel
+            # includes as if they were inline MA52 package assets.
+            self.boxes = np.unique(np.asarray(m.local_boxes, float), axis=0)
+            return
         boxes=list(m.boxes)
         # The visible map intentionally omits some inline models. Include their solid
         # geometry for flight clearance, without exposing model identities to coverage.
@@ -80,7 +86,8 @@ def track(current, attitude, target, target_yaw, align, max_xy=.15, max_z=.10, m
 
 def validate_view(packet, m, run, launched, now, pose_stamp, require_selection=True, max_age=PLAN_MAX_AGE):
     if (packet.get('source')!=SOURCE or packet.get('pose_source')!='gazebo_ground_truth'
-            or packet.get('map_source')!='sdf_debug' or packet.get('frame_id')!=FRAME
+            or packet.get('map_source')!=getattr(m, 'map_source', 'sdf_debug')
+            or packet.get('frame_id')!=getattr(m, 'frame_id', FRAME)
             or not run or packet.get('run_id')!=run or not launched
             or packet.get('input_launched_sha256')!=launched or packet.get('source_world_sha256')!=m.sha
             or packet.get('region_id')!=m.region):

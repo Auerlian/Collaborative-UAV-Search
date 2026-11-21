@@ -51,7 +51,7 @@ class Observation:
             raise ValueError('stale exposure')
         if (pos.shape != (3,) or q.shape != (4,) or not np.isfinite(pos).all() or
                 not .99 < np.linalg.norm(q) < 1.01 or k.shape!=(3,3) or not np.allclose(k,self.map.k,atol=.02)
-                or frame['optical_frame']!='drone_0/camera_optical_frame'):
+                or frame['optical_frame']!=getattr(self.map, 'optical_frame', 'drone_0/camera_optical_frame')):
             raise ValueError('pose or CameraInfo mismatch')
         return stamp,pos,q,k
 
@@ -61,7 +61,8 @@ class Observation:
             raise ValueError('repeated or out-of-order frame')
         if self.map.region_at(pos) != self.map.region:
             raise ValueError('outside pilot region')
-        origin, rotation = camera_pose(pos,q)
+        camera_pose_fn = getattr(self.map, 'camera_pose', camera_pose)
+        origin, rotation = camera_pose_fn(pos,q)
         visible, hidden = visibility(self.map,origin,rotation,k)
         initial = self.checked.sum()
         self.visible.fill(False)
