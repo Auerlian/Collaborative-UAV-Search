@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -149,8 +150,20 @@ def _world_information(selection: str, source: Path, launched: Path) -> dict[str
     if world is None:
         raise ValueError(f"No world element in SDF: {source}")
     seed = 9
+    header_seed = None
+    # Generated SDFs carry their authoritative seed in the provenance header.
+    # A neighboring sidecar can be stale after a world is copied or edited, so
+    # use it only for legacy scenes without that header.
+    try:
+        header = "\n".join(source.read_text(encoding="utf-8").splitlines()[:3])
+        match = re.search(r"<!--\s*generate_world\.py v[^:]+:\s*seed=(\d+)\s+[^>]*-->", header)
+        if match:
+            header_seed = int(match.group(1))
+            seed = header_seed
+    except OSError:
+        pass
     sidecar = source.with_suffix(".json")
-    if sidecar.exists():
+    if sidecar.exists() and header_seed is None:
         try:
             seed = json.loads(sidecar.read_text(encoding="utf-8")).get("seed", seed)
         except (OSError, json.JSONDecodeError):
@@ -225,8 +238,10 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
     elif scene_selection == "generated":
         if args.world != "generated":
             raise ValueError("--scene generated requires --world generated (or omit --world)")
-        source_world = WORLD_CHOICES["generated"].resolve()
+        source_world = (getattr(args, "world_file", None) or WORLD_CHOICES["generated"]).resolve()
     else:
+        if getattr(args, "world_file", None) is not None:
+            raise ValueError("--world-file is only supported with --scene generated")
         source_world = WORLD_CHOICES[args.world].resolve()
     model_path = (RUNTIME_ROOT / "drone.sdf").resolve()
     for path in (source_world, model_path):

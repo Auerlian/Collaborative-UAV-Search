@@ -54,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="generated",
         help="Legacy world variant: generated, visible-target test or negative-view test (default generated)",
     )
+    simulate.add_argument("--world-file", type=Path,
+                          help="Generated SDF to launch; valid only with --scene generated")
     simulate.add_argument("--no-gui", action="store_true", help="Start only the Gazebo server for automated tests")
     simulate.add_argument(
         "--horizontal-speed", type=positive_float, default=0.25, help="Body-frame horizontal speed limit in m/s (default 0.25)"
@@ -124,6 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     run = subparsers.add_parser("run", help="Start the scene, single-drone controls and camera")
     run.add_argument("--scene", choices=("legacy", "ma", "ma52", "generated"), default="ma52")
     run.add_argument("--drones", type=int, choices=(1,), default=1)
+    run.add_argument("--world-file", type=Path,
+                     help="Generated SDF to launch and map; defaults to current_others/runtime_project/world.sdf")
     run.add_argument("--detect", action="store_true")
     run.add_argument("--search", action="store_true", help="Start room search planning, target mapping, RViz and the camera, then wait for manual takeoff")
     run.add_argument("--no-gui", action="store_true", help="Run without RViz, keyboard, or camera window (for automated tests)")
