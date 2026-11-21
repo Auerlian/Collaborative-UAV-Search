@@ -89,12 +89,9 @@ class RegionMap:
         
         # If world_path is provided, use the generated world adapter
         if world_path is not None:
-            from .generated_world_adapter import GeneratedWorldRegionMap
-            adapter = GeneratedWorldRegionMap(Path(world_path), self.cfg)
-            # Copy all attributes from adapter
-            for attr in dir(adapter):
-                if not attr.startswith('_'):
-                    setattr(self, attr, getattr(adapter, attr))
+            from .generated_region_map import GeneratedRegionMap
+            adapter = GeneratedRegionMap.from_world(Path(world_path), self.cfg)
+            self.__dict__.update(adapter.__dict__)
             return
         
         map_cfg = yaml.safe_load(MAP_CONFIG.read_text())

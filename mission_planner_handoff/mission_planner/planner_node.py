@@ -70,13 +70,14 @@ class Inspection(Node):
             raise ValueError('replay exposure identity mismatch')
         relative=path.relative_to(folder).as_posix()
         rec=next(r for r in map(json.loads,(folder/'metadata.jsonl').read_text().splitlines()) if r['filename']==relative)
-        origin,rot=camera_pose(valid['position'],valid['quaternion'])
+        camera_pose_fn = getattr(m, 'camera_pose', camera_pose)
+        origin,rot=camera_pose_fn(valid['position'],valid['quaternion'])
         rows=[]
         for i,b in enumerate(rec['yolo']['result']['detections']):
             pixel=[(b['x1']+b['x2'])/2,(b['y1']+b['y2'])/2]
             rows.append(dict(camera_xyz_m=json.dumps(origin.tolist()),track_id=f"frame-{i+1}",
                              ray_world_unit=json.dumps(ray(pixel,m.k,rot).tolist())))
-        array=recorded_markers(FRAME,rows)
+        array=recorded_markers(getattr(m, 'frame_id', FRAME),rows)
         pub=self.create_publisher(MarkerArray,'/target_mapping/markers',10)
         def publish():
             for marker in array.markers:
@@ -88,7 +89,8 @@ class Inspection(Node):
     def pause(self,reason):
         eligible=int(self.p.m.free.sum())
         decision=dict(selected=None,state='DEFERRED',coverage=float(self.p.obs.checked.sum()/max(1,eligible)),
-                      frame_id='gazebo_world_debug',map_source='sdf_debug',region_id=self.p.m.region,
+                      frame_id=getattr(self.p.m, 'frame_id', FRAME),
+                      map_source=getattr(self.p.m, 'map_source', 'sdf_debug'),region_id=self.p.m.region,
                       run_id=self.run,source_world_sha256=self.p.m.sha,reason=reason)
         self.p.obs.occluded.fill(False)
         self.layers.display(self.p.obs,decision,'LIVE '+reason)
