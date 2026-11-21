@@ -98,7 +98,7 @@ class FlightSupervisor(Node):
         )
         self.room_offer = None
         self.last_room_release = None
-        if drone == 0 and world_info.get("selection") == "ma52":
+        if drone == 0 and world_info.get("selection") in ("ma52", "generated"):
             self.create_subscription(String, "/mission_planner/live_viewpoint", self._on_room_offer, 1)
         self.auto_topic = control_topic(drone, "auto_request")
         self.create_subscription(String, self.auto_topic, self._on_auto_request, 5)
@@ -281,8 +281,11 @@ class FlightSupervisor(Node):
         self.room_offer = None
         try:
             view = json.loads(message.data)
+            generated = self.world_info.get("selection") == "generated"
+            expected_frame = "map" if generated else "gazebo_world_debug"
+            expected_map = "generated_sdf" if generated else "sdf_debug"
             if (view.get("run_id") != self.run_id or view.get("source") != "LIVE_RGB_SIM_POSE_DEBUG"
-                    or view.get("frame_id") != "gazebo_world_debug" or view.get("map_source") != "sdf_debug"
+                    or view.get("frame_id") != expected_frame or view.get("map_source") != expected_map
                     or view.get("pose_source") != "gazebo_ground_truth"
                     or view.get("source_world_sha256") != self.world_info["source_sha256"]
                     or view.get("input_launched_sha256") != self.world_info["launched_file_sha256"]):
@@ -293,8 +296,11 @@ class FlightSupervisor(Node):
             return
 
     def _auto_permitted(self, now):
-        return (self.drone == 0 and self.world_info.get("selection") == "ma52"
-                and self.world_info.get("source_sha256") == AUDITED_WORLD_SHA256
+        scene = self.world_info.get("selection")
+        scene_verified = ((scene == "ma52" and self.world_info.get("source_sha256") == AUDITED_WORLD_SHA256)
+                          or (scene == "generated" and bool(self.world_info.get("source_sha256"))
+                              and bool(self.world_info.get("launched_file_sha256"))))
+        return (self.drone == 0 and scene_verified
                 and self.pose_frame_id == "map" and self.pose_child_frame_id == "drone_0"
                 and self._pose_fresh(now) and self.flight_state == "FLYING" and self.motors_enabled
                 and self.keyboard_requested and now - self.last_keyboard_heartbeat <= self.mode_timeout
