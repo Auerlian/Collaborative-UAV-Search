@@ -11,13 +11,27 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy, QoSDurabilityPolicy
 
-from tf2_ros import TransformException
-from tf2_ros.buffer import Buffer
-from tf2_ros.transform_listener import TransformListener
-
 from px4_msgs.msg import TrajectorySetpoint, VehicleStatus, OffboardControlMode, VehicleCommand
 from visualization_msgs.msg import MarkerArray
 from custom_action_interfaces.action import TargetSetpointCoordinates
+from nav_msgs.msg import Odometry
+from rclpy.qos import qos_profile_sensor_data
+
+
+def pose_components(msg, map_frame: str, base_frame: str):
+    """Return (w,y,x,z,u,v,g) only for a valid map-frame fused pose."""
+    if (msg.header.frame_id.lstrip('/') != map_frame.lstrip('/') or
+            msg.child_frame_id.lstrip('/') != base_frame.lstrip('/')):
+        return None
+    p = msg.pose.pose.position
+    q = msg.pose.pose.orientation
+    values = (p.x, p.y, p.z, q.x, q.y, q.z, q.w)
+    if not all(math.isfinite(value) for value in values):
+        return None
+    norm = math.sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w)
+    if not 0.99 < norm < 1.01:
+        return None
+    return q.w, q.y, q.x, q.z, p.x, p.y, p.z
 
 
 class DroneFlight(Node):
@@ -25,6 +39,24 @@ class DroneFlight(Node):
     def __init__(self):
         super().__init__('drone_flight')
         self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
+
+        # The first PX4 instance keeps its historical unprefixed topics. Later
+        # instances are exposed by px4_demo/start.py under /px4_1 and /px4_2.
+        self.declare_parameter('map_frame', 'map')
+        self.declare_parameter('base_frame', 'drone1/base_link')
+        self.declare_parameter('pose_topic', '/mission_planner/drone1/slam_pose')
+        self.declare_parameter('pose_max_age_s', 0.5)
+        self.declare_parameter('status_topic', '/fmu/out/vehicle_status_v1')
+        self.declare_parameter('offboard_mode_topic', '/fmu/in/offboard_control_mode')
+        self.declare_parameter('trajectory_setpoint_topic', '/fmu/in/trajectory_setpoint')
+        self.declare_parameter('vehicle_command_topic', '/fmu/in/vehicle_command')
+        self.declare_parameter('obstacle_map_topic', '/occupied_cells_vis_array')
+        self.map_frame = self.get_parameter('map_frame').value
+        self.base_frame = self.get_parameter('base_frame').value
+        self.get_logger().info(
+            f'Navigation frames: {self.map_frame} -> {self.base_frame}; '
+            f'fused pose: {self.get_parameter("pose_topic").value}; '
+            f'PX4 status: {self.get_parameter("status_topic").value}')
 
         self.octomap_node_points = None
         self.mutex = threading.Lock()
@@ -41,19 +73,25 @@ class DroneFlight(Node):
         self.action_cb_group = MutuallyExclusiveCallbackGroup()
         self.heartbeat_cb_group = MutuallyExclusiveCallbackGroup()
 
-        self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.pose_lock = threading.Lock()
+        self.latest_pose = None
+        self.pose_max_age_s = float(self.get_parameter('pose_max_age_s').value)
+        if not math.isfinite(self.pose_max_age_s) or self.pose_max_age_s <= 0:
+            raise ValueError('pose_max_age_s must be positive and finite')
+        self.pose_sub = self.create_subscription(
+            Odometry, self.get_parameter('pose_topic').value,
+            self.pose_callback, qos_profile_sensor_data)
 
         qos_profile = QoSProfile(
             reliability=QoSReliabilityPolicy.BEST_EFFORT,
-            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+            durability=QoSDurabilityPolicy.VOLATILE,
             history=QoSHistoryPolicy.KEEP_LAST,
             depth=1
         )
 
         self.status_sub = self.create_subscription(
             VehicleStatus,
-            '/fmu/out/vehicle_status_v5',
+            self.get_parameter('status_topic').value,
             self.vehicle_status_callback,
             qos_profile,
             callback_group=self.sensor_cb_group
@@ -61,27 +99,32 @@ class DroneFlight(Node):
 
         self.publisher_offboard_mode = self.create_publisher(
             OffboardControlMode,
-            '/fmu/in/offboard_control_mode',
+            self.get_parameter('offboard_mode_topic').value,
             qos_profile
         )
 
         self.publisher_trajectory = self.create_publisher(
             TrajectorySetpoint,
-            '/fmu/in/trajectory_setpoint',
+            self.get_parameter('trajectory_setpoint_topic').value,
             qos_profile
         )
 
         self.publisher_vehicle_command = self.create_publisher(
             VehicleCommand,
-            '/fmu/in/vehicle_command_v1',
+            self.get_parameter('vehicle_command_topic').value,
             qos_profile
         )
 
         self.subscription = self.create_subscription(
             MarkerArray,
-            'occupied_cells_vis_array',
+            self.get_parameter('obstacle_map_topic').value,
             self.listener_callback,
-            10,
+            QoSProfile(
+                history=QoSHistoryPolicy.KEEP_LAST,
+                depth=1,
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+            ),
             callback_group=self.sensor_cb_group
         )
 
@@ -102,27 +145,28 @@ class DroneFlight(Node):
         )
 
     def get_coords(self):
-        try:
-            t = self.tf_buffer.lookup_transform(
-                'map',
-                'drone1/base_link',
-                rclpy.time.Time()
-            )
-
-            w = t.transform.rotation.w
-            y = t.transform.rotation.y
-            x = t.transform.rotation.x
-            z = t.transform.rotation.z
-
-            u = t.transform.translation.x
-            v = t.transform.translation.y
-            g = t.transform.translation.z
-
-            return w, y, x, z, u, v, g
-
-        except TransformException as ex:
-            self.get_logger().warn(f'Could not transform map to drone1/base_link: {ex}')
+        with self.pose_lock:
+            latest = self.latest_pose
+        if latest is None:
             return None
+        received, coords = latest
+        age = time.monotonic() - received
+        if age > self.pose_max_age_s:
+            self.get_logger().warning(
+                f'Fused pose is stale ({age:.3f}s > {self.pose_max_age_s:.3f}s).',
+                throttle_duration_sec=2.0)
+            return None
+        return coords
+
+    def pose_callback(self, msg):
+        coords = pose_components(msg, self.map_frame, self.base_frame)
+        if coords is None:
+            self.get_logger().warning(
+                f'Dropping fused pose with unexpected frame or invalid values; expected '
+                f'{self.map_frame} -> {self.base_frame}.', throttle_duration_sec=2.0)
+            return
+        with self.pose_lock:
+            self.latest_pose = (time.monotonic(), coords)
 
     def get_yaw(self, w, y, x, z):
         yaw = math.atan2((2.0 * ((w * z) + (x * y))), (1.0 - 2.0 * (pow(z, 2) + pow(y, 2))))
