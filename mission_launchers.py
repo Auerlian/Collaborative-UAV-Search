@@ -426,6 +426,34 @@ def search_checks(action: str, options: dict) -> list:
             ros_tool("rviz2", "sudo apt install ros-jazzy-desktop"), display(), *planner_assets()]
 
 
+def search_generated_plan(action: str, options: dict, runs: Path) -> dict:
+    """Room search planner in generated worlds instead of MA52."""
+    if action != "start":
+        raise LaunchError(f"Unknown action {action}")
+    only(options, set())
+    # Use the same launcher but with --scene generated
+    return {"steps": [Step("search", ["bash", "start_search.sh", "--scene", "generated"], cwd=PLANNER, stop_timeout_s=90)], 
+            "resources": ma52_resources(),
+            "record": {"sources": {**planner_sources(), "scene": "generated"}, 
+                      "world_file": "mission_planner_handoff/current_others/runtime_project/world.sdf",
+                      "outputs": str(PLANNER / "mission_planner" / "outputs"),
+                      "note": "Uses generated world from world.sdf; detector trained on chameleons"}}
+
+
+def search_generated_checks(action: str, options: dict) -> list:
+    """Checks for generated-world planner: everything search needs plus world.sdf and the drone model."""
+    return [linux(), ros_installed(), ros_tool("gz", "sudo apt install ros-jazzy-ros-gz"),
+            ros_tool("rviz2", "sudo apt install ros-jazzy-desktop"), display(),
+            path_check("Generated world", PLANNER / "current_others" / "runtime_project" / "world.sdf",
+                       "Generate a world using World & Dataset or the Combined Mission"),
+            path_check("Drone model", PLANNER / "current_others" / "runtime_project" / "drone.sdf",
+                       "Copy drone.sdf to mission_planner_handoff/current_others/runtime_project/"),
+            path_check("Inference environment `.venv-yolo`", PLANNER / ".venv-yolo" / "bin" / "python",
+                       "bash handoff/tools/setup.sh (inside mission_planner_handoff)"),
+            path_check("Checkpoint `best_optimized.pt`", PLANNER / "model_weights" / "best_optimized.pt",
+                       "Train the chameleon detector and provision the checkpoint")]
+
+
 SLAM_PACKAGES = ("drone_measurements", "drone_frontend", "slam_backend", "drone_slam_sim")
 
 
@@ -549,6 +577,9 @@ DEMOS = {
                "ready": r"supervisor are ready", "entry": "mission_planner_handoff/run_ma52.sh"},
     "search": {"title": "Room Search", "owner": "Fan", "plan": search_plan, "checks": search_checks, "actions": ["start"],
                "ready": r"MANUAL READY", "entry": "mission_planner_handoff/start_search.sh"},
+    "search_generated": {"title": "Room Search (generated world)", "owner": "Fan", "plan": search_generated_plan, 
+                        "checks": search_generated_checks, "actions": ["start"],
+                        "ready": r"MANUAL READY", "entry": "mission_planner_handoff/start_search.sh --scene generated"},
     "slam": {"title": "SLAM", "owner": "Ahmad", "plan": slam_plan, "checks": slam_checks, "actions": ["start"],
              "entry": "ros2 launch drone_slam_sim sim.launch.py + ros2 launch slam_backend slam_stack.launch.py"},
     "px4": {"title": "PX4 Navigation", "owner": "Abdal", "plan": px4_plan, "checks": px4_checks, "actions": ["start", "goal"],
