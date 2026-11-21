@@ -14,6 +14,7 @@ Launch the simulation (or real drone driver) separately, e.g.:
 """
 
 import importlib.util
+import math
 import os
 import subprocess
 import sys
@@ -46,6 +47,16 @@ REQUIRED_APT_ROS_PACKAGES = {
 
 def _as_bool(context, name: str) -> bool:
     return LaunchConfiguration(name).perform(context).lower() in ('true', '1', 'yes')
+
+
+def _parse_xyzyaw(context, name: str) -> list[float]:
+    raw = LaunchConfiguration(name).perform(context)
+    values = [float(value.strip()) for value in raw.split(',') if value.strip()]
+    if len(values) == 3:
+        values.append(0.0)
+    if len(values) != 4 or not all(math.isfinite(value) for value in values):
+        raise ValueError(f'Launch argument "{name}" must be finite "x,y,z" or "x,y,z,yaw" (got "{raw}")')
+    return values
 
 
 def _ensure_dependencies(frontend_pkg: str, backend_pkg: str, auto_install: bool = True) -> None:
@@ -125,6 +136,7 @@ def _launch_setup(context):
     min_range = float(LaunchConfiguration('min_range').perform(context))
     octomap_res = float(LaunchConfiguration('octomap_resolution').perform(context))
     octomap_max_range = float(LaunchConfiguration('octomap_max_range').perform(context))
+    drone1_spawn = _parse_xyzyaw(context, 'drone1_spawn')
 
     sim_time_param = {'use_sim_time': use_sim_time}
 
@@ -177,7 +189,7 @@ def _launch_setup(context):
         executable=backend_exec,
         name='slam_backend',
         output='screen',
-        parameters=[sim_time_param],
+        parameters=[sim_time_param, {'drone1_spawn': drone1_spawn}],
     )
 
     # 4. OctoMap 3D Occupancy Server (octomap_server)
@@ -192,7 +204,7 @@ def _launch_setup(context):
                 'frame_id': map_frame,
                 'resolution': octomap_res,
                 'sensor_model.max_range': octomap_max_range,
-                'latch': False,
+                    'latch': True,
             },
         ],
         remappings=[
@@ -200,11 +212,31 @@ def _launch_setup(context):
         ],
     )
 
+    pose_adapter = Node(
+        package='drone_flight',
+        executable='slam_pose_adapter',
+        name=f'{drone_name}_slam_pose_adapter',
+        output='screen',
+        parameters=[sim_time_param, {
+            'odom_topic': f'/{drone_name}/kiss/odometry',
+            'output_topic': f'/mission_planner/{drone_name}/slam_pose',
+            'map_frame': map_frame,
+            'base_frame': base_frame,
+            'map_origin_x': drone1_spawn[0],
+            'map_origin_y': drone1_spawn[1],
+            'map_origin_z': drone1_spawn[2],
+            'px4_local_position_topic': LaunchConfiguration('px4_local_position_topic'),
+            'require_px4_position': (_as_bool(context, 'require_px4_position')
+                                     or _as_bool(context, 'require_px4_height')),
+        }],
+    )
+
     actions = [
         kiss_icp_node,
         keyframe_node,
         backend_node,
         octomap_node,
+        pose_adapter,
     ]
 
     if _as_bool(context, 'rviz'):
@@ -253,12 +285,23 @@ def generate_launch_description():
         DeclareLaunchArgument('base_frame', default_value='drone1/base_link'),
         DeclareLaunchArgument('odom_frame', default_value='drone1/odom'),
         DeclareLaunchArgument('map_frame', default_value='map'),
+        DeclareLaunchArgument(
+            'px4_local_position_topic', default_value='',
+            description='Optional PX4 VehicleLocalPosition topic; set require_px4_position:=true to require fresh valid XYZ'),
+        DeclareLaunchArgument('require_px4_position', default_value='false'),
+        # Deprecated launch argument retained for existing run commands.
+        DeclareLaunchArgument('require_px4_height', default_value='false'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('deskew', default_value='false'),
         DeclareLaunchArgument('max_range', default_value='40.0'),
         DeclareLaunchArgument('min_range', default_value='0.5'),
         DeclareLaunchArgument('octomap_resolution', default_value='0.20'),
         DeclareLaunchArgument('octomap_max_range', default_value='20.0'),
+        DeclareLaunchArgument(
+            'drone1_spawn',
+            default_value='0.0,0.0,0.0,0.0',
+            description='Initial [x,y,z,yaw] of drone1 in the SLAM map frame',
+        ),
         DeclareLaunchArgument('rviz', default_value='false'),
         OpaqueFunction(function=_launch_setup),
     ])
