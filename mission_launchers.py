@@ -226,6 +226,28 @@ def resolve_seed(options: dict) -> tuple:
     return integer(options, "seed", 0, MAX_SEED, 0), "explicit"
 
 
+def resolve_generated_world_seed(options: dict, settings, generator) -> tuple:
+    """Choose a world seed whose generated layout can hold the PX4 start fleet.
+
+    Alex's generator rejects layouts without room for all three spawn poses.
+    Random Mission Control requests should retry those seeds instead of failing
+    after the user has already started the Combined Mission workflow. Explicit
+    seeds keep their exact reproducible behavior and surface the generator's
+    validation error unchanged.
+    """
+    seed, how = resolve_seed(options)
+    for attempt in range(100):
+        try:
+            generator.generate(seed, settings, False)
+            return seed, how
+        except ValueError:
+            if how != "random":
+                raise
+            if attempt == 99:
+                raise LaunchError("Could not find a random world seed that fits all three drone spawns")
+            seed = secrets.randbelow(MAX_SEED + 1)
+
+
 # ---------- Shared resources and isolation ----------
 # Two launches may run together only if their resource sets do not overlap. A resource
 # is something that cannot be shared safely: a ROS 2 domain (topics such as /clock,
@@ -305,8 +327,8 @@ def world_preview(options: dict) -> dict:
     """A top-down layout from generate_world.generate, for the page to draw. No files are written."""
     import generate_world as gw
     options = only(options, WORLD_OPTIONS)
-    seed, how = resolve_seed(options)
     settings = world_settings(options)
+    seed, how = resolve_generated_world_seed(options, settings, gw)
     rooms, types, walls, doors, furniture, targets, spawns, _decor, notes = gw.generate(seed, settings, False)
     return {
         "seed": seed, "seed_mode": how, "settings": asdict(settings),
@@ -324,8 +346,8 @@ def world_plan(action: str, options: dict, runs: Path) -> dict:
     import generate_world as gw
     if action == "generate":
         options = only(options, WORLD_OPTIONS)
-        seed, how = resolve_seed(options)
         settings = world_settings(options)
+        seed, how = resolve_generated_world_seed(options, settings, gw)
         target = ROOT / "world.sdf" if flag(options, "use_for_simulator") else runs / "worlds" / f"world-seed{seed}.sdf"
         target.parent.mkdir(parents=True, exist_ok=True)
         argv = ["python3", "generate_world.py", "--seed", str(seed)]
@@ -509,7 +531,11 @@ ACTION_TYPE = "custom_action_interfaces/action/TargetSetpointCoordinates"
 
 def px4_dir(options: dict) -> Path:
     value = options.get("px4_dir", "")
-    if not isinstance(value, str) or not value or len(value) > 400 or "\0" in value:
+    if value in (None, ""):
+        # Match px4_demo/start.py's default checkout location, so the setup
+        # check and launcher agree when the standard sibling checkout exists.
+        return (ROOT.parent / "PX4-Autopilot").resolve()
+    if not isinstance(value, str) or len(value) > 400 or "\0" in value:
         raise LaunchError("Give the path of the PX4-Autopilot checkout")
     return Path(value).expanduser().resolve()
 
@@ -524,7 +550,6 @@ def px4_plan(action: str, options: dict, runs: Path) -> dict:
         domain = ros_domains()["px4"]
         env = isolated(domain, None)  # px4_demo/start.py chooses its own Gazebo partition (robotics_starter_<pid>).
         return {"steps": [
-            Step("dds_agent", ["MicroXRCEAgent", "udp4", "-p", "8888"], env=env),
             Step("px4_world", ["python3", "px4_demo/start.py", "--px4-dir", str(folder)] + ([] if gui else ["--no-gui"]),
                  ros=True, delay_s=1, stop_timeout_s=30, env=env),
             Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py", "rviz:=false"], ros=True, delay_s=15, env=env),
@@ -548,12 +573,14 @@ def px4_plan(action: str, options: dict, runs: Path) -> dict:
 def px4_checks(action: str, options: dict) -> list:
     checks = [linux(), ros_installed(), ros_tool("gz", "sudo apt install ros-jazzy-ros-gz"), built(*PX4_PACKAGES)]
     if action == "start":
-        checks += [tool("MicroXRCEAgent", "Build the vendored ros2_ws/src/Micro-XRCE-DDS-Agent with CMake and install it"),
+        agent = shutil.which("MicroXRCEAgent") or str(Path.home() / ".local" / "bin" / "MicroXRCEAgent")
+        checks += [Check("MicroXRCEAgent", Path(agent).is_file(), agent,
+                         "Build the vendored ros2_ws/src/Micro-XRCE-DDS-Agent with CMake and install it"),
                    ros_package("octomap_server", "ros-jazzy-octomap-server"), display()]
         try:
             folder = px4_dir(options)
             checks.append(Check("PX4-Autopilot checkout", (folder / "Tools" / "simulation" / "gz").is_dir(), str(folder),
-                                "Clone PX4-Autopilot at the revision matching ros2_ws/src/px4_msgs and give its path"))
+                                "Clone PX4-Autopilot v1.17.0 beside this repository, or enter its path"))
         except LaunchError as error:
             checks.append(Check("PX4-Autopilot checkout", False, str(error), "Enter the checkout path"))
     return checks
@@ -562,32 +589,64 @@ def px4_checks(action: str, options: dict) -> list:
 def combined_plan(action: str, options: dict, runs: Path) -> dict:
     if action != "setup":
         raise LaunchError(f"Unknown action {action}")
-    options = only(options, WORLD_OPTIONS | {"drones", "gazebo_gui"})
+    options = only(options, WORLD_OPTIONS | {"drones", "gazebo_gui", "px4_dir"})
     drones = choice(options, "drones", (1, 3), 3)
     gui = flag(options, "gazebo_gui", True)
-    world = world_plan("generate", {**{k: v for k, v in options.items() if k not in ("drones", "gazebo_gui")},
+    folder = px4_dir(options)
+    world = world_plan("generate", {**{k: v for k, v in options.items() if k not in ("drones", "gazebo_gui", "px4_dir")},
                                     "use_for_simulator": True}, runs)
     setup_id = secrets.token_hex(8)
     record = {"setup_id": setup_id, "kind": "combined-setup", "created": datetime.now(timezone.utc).isoformat(),
-              "world": world["record"], "fleet": {"drones": drones, "launcher": "start.py", "gazebo_gui": gui},
-              "mission_runner": None, "missing": COMBINED_GAP}
+              "world": world["record"], "fleet": {"drones": drones, "launcher": "px4_demo/start.py",
+              "px4_dir": str(folder), "gazebo_gui": gui},
+              "mission_runner": "PX4 + multi-drone SLAM sensor stack; task execution is not connected",
+              "missing": COMBINED_GAP}
     domain = ros_domains()["combined"]
     record["fleet"]["ros_domain"] = domain
-    # start.py picks its own Gazebo partition (robotics_starter_<pid>). The fleet uses the server's ROS domain and
-    # holds world.sdf for as long as it runs, because its saved setup describes that file.
-    return {"steps": world["steps"] + [Step("root_simulator", ["python3", "start.py", "--drones", str(drones)]
-                                            + ([] if gui else ["--no-gui"]), ros=True, delay_s=1, stop_timeout_s=20,
-                                            env=isolated(domain, None))],
-            "resources": {"file:world.sdf", f"ros-domain:{domain}"}, "record": record, "save_setup": True}
+    px4_resources = {f"px4-sitl:{index}" for index in range(drones)}
+    # The PX4 launcher owns its Gazebo partition and the XRCE agent. SLAM joins
+    # the same ROS domain and reads exact spawn poses from the generated world.
+    return {"steps": world["steps"] + [
+                Step("px4_fleet", ["python3", "px4_demo/start.py", "--drones", str(drones),
+                                    "--world", "world.sdf", "--px4-dir", str(folder)]
+                     + ([] if gui else ["--no-gui"]), ros=True, delay_s=1, stop_timeout_s=30,
+                     env=isolated(domain, None)),
+                Step("multi_drone_slam", ["python3", "px4_demo/launch_generated_slam.py",
+                                           "--world", "world.sdf", "--drones", str(drones),
+                                           "--px4-height-fusion"], ros=True, delay_s=20,
+                     stop_timeout_s=20, env=isolated(domain, None)),
+                *[
+                    Step(
+                        f"navigation_{index + 1}",
+                        ["ros2", "run", "drone_flight", "drone_flight", "--ros-args",
+                         "-r", f"__ns:=/drone{index + 1}",
+                         "-p", f"base_frame:=drone{index + 1}/base_link",
+                         "-p", f"pose_topic:=/mission_planner/drone{index + 1}/slam_pose",
+                         "-p", f"status_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/out/vehicle_status_v1",
+                         "-p", f"offboard_mode_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/offboard_control_mode",
+                         "-p", f"trajectory_setpoint_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/trajectory_setpoint",
+                         "-p", f"vehicle_command_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/vehicle_command"],
+                        ros=True, delay_s=2, stop_timeout_s=20,
+                        env=isolated(domain, None))
+                    for index in range(drones)
+                ],
+            ], "resources": {"file:world.sdf", f"ros-domain:{domain}", "udp-port:8888", *px4_resources},
+            "record": record, "save_setup": True}
 
 
 def combined_checks(action: str, options: dict) -> list:
-    return [linux(), ros_installed(), ros_tool("gz", "sudo apt install ros-jazzy-ros-gz"), display()]
+    checked = only(options, WORLD_OPTIONS | {"drones", "gazebo_gui", "px4_dir"})
+    checks = px4_checks("start", {"px4_dir": str(px4_dir(checked))})
+    if not flag(checked, "gazebo_gui", True):
+        checks = [check for check in checks if check.name != "Graphical desktop"]
+    return checks
 
 
-COMBINED_GAP = ("No verified combined mission runner exists. Nothing yet runs the team's task, role, collaboration and risk "
-                "modules against the Gazebo drones and writes a mission record that Mission Control can open by run ID. "
-                "The planner (MA52) is single-UAV with ground-truth pose, and the PX4 navigator flies one drone.")
+COMBINED_GAP = ("No complete combined mission runner exists yet. The Combined Mission launch now starts PX4 with "
+                "the multi-drone SLAM sensor stack and one namespaced waypoint action server per drone, but it does not "
+                "yet run room tasks, the ROS task/role/collaboration/risk coordinator, detector-driven search, or a "
+                "mission record that Mission Control can open and replay by run ID. PX4 arming and moving SLAM pose "
+                "accuracy remain unvalidated; the current room-search executor is single-UAV.")
 
 
 DEMOS = {
@@ -607,7 +666,7 @@ DEMOS = {
     "px4": {"title": "PX4 Navigation", "owner": "Abdal", "plan": px4_plan, "checks": px4_checks, "actions": ["start", "goal"],
             "ready": r"Started 1 drone", "entry": "px4_demo/start.py + drone_flight"},
     "combined": {"title": "Combined Mission", "owner": "Team", "plan": combined_plan, "checks": combined_checks,
-                 "actions": ["setup"], "entry": "start.py (fleet) + Mission Control viewer"},
+                 "actions": ["setup"], "entry": "px4_demo/start.py + multi_slam_stack.launch.py (sensor checkpoint)"},
 }
 
 

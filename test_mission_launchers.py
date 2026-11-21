@@ -118,7 +118,7 @@ class LaunchGlueTests(unittest.TestCase):
     def test_unsupported_inputs_are_refused_before_launch(self):
         manager = ml.LaunchManager(self.runs)
         cases = [("world", "view", {"world_file": "../../etc/passwd"}), ("world", "view", {"world_file": "world-seed1.sdf"}),
-                 ("world", "explode", {}), ("nope", "start", {}), ("px4", "start", {"px4_dir": ""}),
+                 ("world", "explode", {}), ("nope", "start", {}), ("px4", "start", {"px4_dir": "/definitely/missing/PX4"}),
                  ("px4", "goal", {"x": 1, "y": 1, "z": 9}), ("slam", "start", {"loops": 9}), ("vision", "start", {"weights": "x.pt"}),
                  ("combined", "setup", {"drones": 2})]
         for demo, action, options in cases:
@@ -282,7 +282,7 @@ class CompatibilityPolicyTests(unittest.TestCase):
         (("vision", "start"), True),
         (("search", "start"), True),
         (("slam", "start"), True),
-        (("px4", "start"), True),
+        (("px4", "start"), False),
         (("world", "generate", {"seed_mode": "explicit", "seed": 3}), True),
         (("world", "generate", {"seed_mode": "explicit", "seed": 3, "use_for_simulator": True}), False),
         (("world", "view", {}), True),
@@ -300,25 +300,38 @@ class CompatibilityPolicyTests(unittest.TestCase):
                     if allowed:
                         self.assertIsNone(error)
                     else:
-                        self.assertIn("world.sdf", error)
+                        self.assertTrue("world.sdf" in error or "UDP port 8888" in error, error)
                         self.assertIn("Stop it first", error)
 
-    def test_combined_and_the_demos_it_allows_get_separate_ros_domains_and_partitions(self):
+    def test_combined_sensor_stack_uses_one_domain_and_claims_px4_resources(self):
         manager = ml.LaunchManager(self.runs, self.demos)
         launches = [self.start(manager, "combined", "setup"), self.start(manager, "slam", "start"),
-                    self.start(manager, "px4", "start"), self.start(manager, "vision", "start")]
-        domains = [manager.find(name).plan["record"].get("ros_domain") or manager.find(name).plan["record"].get("fleet", {}).get("ros_domain")
-                   for name in ("combined", "slam", "px4")]
+                    self.start(manager, "vision", "start")]
+        domains = [manager.find("combined").plan["record"]["fleet"]["ros_domain"],
+                   manager.find("slam").plan["record"]["ros_domain"], ml.ros_domains()["px4"]]
         self.assertEqual(domains[0], 0)
         self.assertEqual(len(set(domains + [73])), 4)  # Combined, SLAM, PX4 and MA52 (73) are all different.
         slam_steps = manager.find("slam").plan["steps"]
         self.assertTrue(all(step.env["ROS_DOMAIN_ID"] == "31" and step.env["GZ_PARTITION"] == "mission_control_slam" for step in slam_steps))
-        px4_steps = manager.find("px4").plan["steps"]
-        self.assertTrue(all(step.env["ROS_DOMAIN_ID"] == "32" for step in px4_steps))
-        self.assertEqual(manager.find("combined").plan["steps"][-1].env["ROS_DOMAIN_ID"], "0")
-        self.assertEqual(len(launches), 4)
-        goal = manager.start("px4", "goal", {"x": 1, "y": 1, "z": 1})
-        self.assertEqual(manager.find("px4:goal").plan["steps"][0].env["ROS_DOMAIN_ID"], "32")  # The goal goes to the PX4 graph.
+        combined = manager.find("combined").plan
+        self.assertTrue(all(step.env["ROS_DOMAIN_ID"] == "0" for step in combined["steps"][-5:]))
+        self.assertEqual(combined["steps"][ -5].name, "px4_fleet")
+        self.assertEqual(combined["steps"][ -4].name, "multi_drone_slam")
+        navigation = combined["steps"][-3:]
+        self.assertEqual([step.name for step in navigation],
+                         ["navigation_1", "navigation_2", "navigation_3"])
+        self.assertIn("__ns:=/drone1", navigation[0].argv)
+        self.assertIn("base_frame:=drone2/base_link", navigation[1].argv)
+        self.assertIn("pose_topic:=/mission_planner/drone2/slam_pose", navigation[1].argv)
+        self.assertIn("status_topic:=/px4_2/fmu/out/vehicle_status_v1", navigation[2].argv)
+        self.assertTrue({"px4-sitl:0", "px4-sitl:1", "px4-sitl:2"}.issubset(combined["resources"]))
+        self.assertEqual(len(launches), 3)
+        conflict = self.pair(("combined", "setup"), ("px4", "start"))
+        self.assertIn("UDP port 8888", conflict)
+        px4_manager = ml.LaunchManager(self.runs / "standalone-px4", self.demos)
+        self.start(px4_manager, "px4", "start")
+        goal = px4_manager.start("px4", "goal", {"x": 1, "y": 1, "z": 1})
+        self.assertEqual(px4_manager.find("px4:goal").plan["steps"][0].env["ROS_DOMAIN_ID"], "32")
         self.assertEqual(goal["record"]["ros_domain"], 32)
 
     def test_rejected_combinations_explain_the_shared_resource(self):
@@ -347,14 +360,16 @@ class CompatibilityPolicyTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as early:
             manager.start("px4", "goal", {"x": 1, "y": 1, "z": 1})
         self.assertIn("Start PX4 Navigation", str(early.exception))
-        for demo, action in (("combined", "setup"), ("slam", "start"), ("px4", "start"), ("vision", "start"), ("world", "dataset")):
+        for demo, action in (("combined", "setup"), ("slam", "start"), ("vision", "start"), ("world", "dataset")):
             self.start(manager, demo, action)
             with self.assertRaises(RuntimeError, msg=demo) as again:
                 self.start(manager, demo, action)
             self.assertIn("already", str(again.exception))
-        manager.start("px4", "goal", {"x": 1, "y": 1, "z": 1})
+        px4_manager = ml.LaunchManager(self.runs / "px4", self.demos)
+        self.start(px4_manager, "px4", "start")
+        px4_manager.start("px4", "goal", {"x": 1, "y": 1, "z": 1})
         with self.assertRaises(RuntimeError) as second_goal:
-            manager.start("px4", "goal", {"x": 2, "y": 1, "z": 1})
+            px4_manager.start("px4", "goal", {"x": 2, "y": 1, "z": 1})
         self.assertIn("A waypoint goal is already", str(second_goal.exception))
 
     def test_a_server_domain_shared_with_ma52_is_refused(self):
