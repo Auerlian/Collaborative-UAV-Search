@@ -51,8 +51,53 @@ def get_base_index(model_path):
     return 1 if model.get('name') == 'drone_1' else 0
 
 
-def make_world(model_path, count, base_idx=0):
-    tree = ET.parse(ROOT / 'test_room.sdf')
+def ensure_px4_world_systems(world):
+    """Add the Gazebo systems and world coordinates needed by PX4 sensors/EKF."""
+    # Match PX4's standard Gazebo world (d6f12ad). PX4's Gazebo bridge
+    # passes magnetometer values through as gauss, so request gauss from the
+    # Gazebo system plugin as well as providing the world field.
+    if world.find('magnetic_field') is None:
+        field = ET.Element('magnetic_field')
+        field.text = '6e-06 2.3e-05 -4.2e-05'
+        insertion = next((i for i, child in enumerate(world)
+                          if child.tag in ('atmosphere', 'scene', 'plugin')), len(world))
+        world.insert(insertion, field)
+
+    plugins = (
+        ('gz-sim-imu-system', 'gz::sim::systems::Imu', ()),
+        ('gz-sim-air-pressure-system', 'gz::sim::systems::AirPressure', ()),
+        ('gz-sim-magnetometer-system', 'gz::sim::systems::Magnetometer',
+         (('use_units_gauss', 'true'),)),
+        ('gz-sim-navsat-system', 'gz::sim::systems::NavSat', ()),
+        ('gz-sim-contact-system', 'gz::sim::systems::Contact', ()),
+    )
+    existing = {plugin.get('name') for plugin in world.findall('plugin')}
+    insertion = next((i for i, child in enumerate(world)
+                      if child.tag not in ('physics', 'plugin')), len(world))
+    for filename, name, children in plugins:
+        if name in existing:
+            continue
+        plugin = ET.Element('plugin', {'filename': filename, 'name': name})
+        for child_name, value in children:
+            ET.SubElement(plugin, child_name).text = value
+        world.insert(insertion, plugin)
+        insertion += 1
+        existing.add(name)
+
+    if world.find('spherical_coordinates') is None:
+        coordinates = ET.Element('spherical_coordinates')
+        ET.SubElement(coordinates, 'surface_model').text = 'EARTH_WGS84'
+        ET.SubElement(coordinates, 'world_frame_orientation').text = 'ENU'
+        ET.SubElement(coordinates, 'latitude_deg').text = '47.397971057728974'
+        ET.SubElement(coordinates, 'longitude_deg').text = '8.546163739800146'
+        ET.SubElement(coordinates, 'elevation').text = '0'
+        insertion = next((i for i, child in enumerate(world) if child.tag == 'scene'), len(world))
+        world.insert(insertion, coordinates)
+
+
+def make_world(model_path, count, base_idx=0, source_world=None):
+    """Insert PX4 models at a world's declared spawn frames."""
+    tree = ET.parse(source_world or ROOT / 'test_room.sdf')
     world = tree.getroot().find('world')
     model = ET.parse(model_path).getroot().find('model')
     base_name = f'drone_{base_idx}'
@@ -73,6 +118,7 @@ def make_world(model_path, count, base_idx=0):
             spawn = f'1.5 {2.0 + offset} 0.06 0 0 0'
         drone.find('pose').text = spawn
         world.append(drone)
+    ensure_px4_world_systems(world)
     return tree
 
 

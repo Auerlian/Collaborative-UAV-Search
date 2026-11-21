@@ -1,0 +1,46 @@
+{
+  "checkpoint": "generated_world_px4_magnetometer_preflight",
+  "recorded_utc": "2026-11-21T08:13:20.713612+00:00",
+  "ulog": "/mnt/robotics/PX4-Autopilot/build/px4_sitl_default/rootfs/log/2026-11-21/08_12_56.ulg",
+  "ulog_size_bytes": 3116599,
+  "armed": false,
+  "estimator_samples": 1068,
+  "mag_strength_gs": {
+    "last": 0.48070868849754333,
+    "min_last_500": 0.48051732778549194,
+    "max_last_500": 0.4809989333152771
+  },
+  "mag_strength_ref_gs": {
+    "last": 0.4823880195617676,
+    "min_last_500": 0.4823880195617676,
+    "max_last_500": 0.4823880195617676
+  },
+  "mag_inclination_deg": {
+    "last": 63.225616455078125,
+    "min_last_500": 63.16964340209961,
+    "max_last_500": 63.268550872802734
+  },
+  "mag_inclination_ref_deg": {
+    "last": 63.157432556152344,
+    "min_last_500": 63.157432556152344,
+    "max_last_500": 63.157432556152344
+  },
+  "pre_flt_fail_mag_field_disturbed": {
+    "last": 0.0,
+    "min_last_500": 0.0,
+    "max_last_500": 0.0
+  },
+  "pre_flight_checks_pass": {
+    "last": 1,
+    "unique_last_500": [
+      0,
+      1
+    ]
+  },
+  "arming_state": {
+    "last": 1,
+    "unique_last_500": [
+      1
+    ]
+  }
+}
