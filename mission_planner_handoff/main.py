@@ -46,8 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Start the selected furnished world and wait for manual takeoff.",
     )
     simulate.add_argument("--drones", type=int, choices=(1, 3), default=1, help="Number of drones (default 1)")
-    simulate.add_argument("--scene", choices=("legacy", "ma", "ma52"), default="legacy",
-                          help="Choose the legacy world, MA 120-figure scene or MA52 52-figure scene")
+    simulate.add_argument("--scene", choices=("legacy", "ma", "ma52", "generated"), default="legacy",
+                          help="Choose the legacy world, MA 120-figure scene, MA52 52-figure scene, or generated world")
     simulate.add_argument(
         "--world",
         choices=("generated", "camera-positive", "camera-negative"),
@@ -122,10 +122,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mouse.add_argument("--drone", type=int, choices=(0, 1, 2), default=0, help="Drone ID (default 0)")
     run = subparsers.add_parser("run", help="Start the scene, single-drone controls and camera")
-    run.add_argument("--scene", choices=("legacy", "ma", "ma52"), default="ma52")
+    run.add_argument("--scene", choices=("legacy", "ma", "ma52", "generated"), default="ma52")
     run.add_argument("--drones", type=int, choices=(1,), default=1)
     run.add_argument("--detect", action="store_true")
-    run.add_argument("--search", action="store_true", help="Start MA52 planning, target mapping, RViz and the camera, then wait for manual takeoff")
+    run.add_argument("--search", action="store_true", help="Start room search planning, target mapping, RViz and the camera, then wait for manual takeoff")
+    run.add_argument("--no-gui", action="store_true", help="Run without RViz, keyboard, or camera window (for automated tests)")
     run.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
     run.add_argument("--conf", type=confidence_float, default=0.25)
     run.add_argument("--imgsz", type=int, choices=(320, 480, 640, 960, 1280), default=640)

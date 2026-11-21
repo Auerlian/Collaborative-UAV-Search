@@ -76,6 +76,7 @@
       <sensor name="rgbcam" type="camera">
         <pose>0.2 0 -0.02 0 0.35 0</pose>
         <topic>/drone_0/image</topic>
+        <gz_frame_id>drone_0/camera_sensor_frame</gz_frame_id>
         <update_rate>5</update_rate>
         <camera>
           <horizontal_fov>1.2</horizontal_fov>
@@ -87,6 +88,8 @@
             <near>0.1</near>
             <far>30</far>
           </clip>
+          <camera_info_topic>/drone_0/camera_info</camera_info_topic>
+          <optical_frame_id>drone_0/camera_optical_frame</optical_frame_id>
         </camera>
         <always_on>1</always_on>
       </sensor>

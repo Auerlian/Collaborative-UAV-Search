@@ -298,7 +298,7 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 world_info.update(seed=scene_audit.get("seed"), ma_preparation=scene_audit)
                 shutil.copy2(launched_world, LOG_ROOT / f"{run_id}_{scene_selection}_launched.sdf")
             environment = os.environ.copy()
-            if scene_audit:
+            if scene_audit and "resource_roots" in scene_audit:
                 environment["GZ_SIM_RESOURCE_PATH"] = os.pathsep.join(scene_audit["resource_roots"] + [environment.get("GZ_SIM_RESOURCE_PATH", "")])
             gazebo_command = ["gz", "sim", "-r"]
             if args.no_gui:
@@ -346,7 +346,7 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 f"ROS_DOMAIN_ID={project_config['ros_domain_id']}, GZ_PARTITION={project_config['gz_partition']}",
                 flush=True,
             )
-            if scene_audit:
+            if scene_audit and "human_count" in scene_audit:
                 print(f"Scene={scene_selection} source={source_world} SHA256={world_info['source_sha256']} "
                       f"loaded={launched_world} SHA256={world_info['launched_file_sha256']} "
                       f"figures={scene_audit['human_count']} furniture_includes={world_info['furniture_include_count']}", flush=True)
@@ -354,6 +354,9 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                     print(f"Generation manifest: seed={world_info['seed']} regions={scene_audit['regions']} "
                           f"furniture_and_objects={scene_audit['reported_furniture_and_objects']} "
                           f"decorations={scene_audit['reported_decorations']}", flush=True)
+            elif scene_audit:
+                print(f"Scene={scene_selection} source={source_world} SHA256={world_info['source_sha256']} "
+                      f"loaded={launched_world} SHA256={world_info['launched_file_sha256']}", flush=True)
             print("Waiting for a stable origin and manual takeoff. Ctrl+C stops this simulation.", flush=True)
             while rclpy.ok() and termination_signal is None:
                 executor.spin_once(timeout_sec=0.05)
