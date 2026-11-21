@@ -1,0 +1,105 @@
+{
+  "launch_id": "combined-setup-20261121T073115-2c68",
+  "setup_id": "65292848d3032d3c",
+  "ros_domain": 86,
+  "probe": {
+    "counts": {
+      "/drone1/points": 2,
+      "/drone2/points": 0,
+      "/drone3/points": 0,
+      "/fmu/out/vehicle_local_position_v1": 0,
+      "/fmu/out/vehicle_status_v1": 0,
+      "/px4_1/fmu/out/vehicle_local_position_v1": 0,
+      "/px4_1/fmu/out/vehicle_status_v1": 0,
+      "/px4_2/fmu/out/vehicle_local_position_v1": 0,
+      "/px4_2/fmu/out/vehicle_status_v1": 0
+    },
+    "graph": [
+      {
+        "name": "/drone1/points",
+        "publishers": [
+          {
+            "durability": "2",
+            "namespace": "/",
+            "node": "ros_gz_bridge",
+            "reliability": "1"
+          }
+        ],
+        "types": [
+          "sensor_msgs/msg/PointCloud2"
+        ]
+      },
+      {
+        "name": "/drone2/points",
+        "publishers": [
+          {
+            "durability": "2",
+            "namespace": "/",
+            "node": "ros_gz_bridge",
+            "reliability": "1"
+          }
+        ],
+        "types": [
+          "sensor_msgs/msg/PointCloud2"
+        ]
+      },
+      {
+        "name": "/drone3/points",
+        "publishers": [
+          {
+            "durability": "2",
+            "namespace": "/",
+            "node": "ros_gz_bridge",
+            "reliability": "1"
+          }
+        ],
+        "types": [
+          "sensor_msgs/msg/PointCloud2"
+        ]
+      },
+      {
+        "name": "/fmu/out/vehicle_local_position_v1",
+        "publishers": [],
+        "types": [
+          "px4_msgs/msg/VehicleLocalPosition"
+        ]
+      },
+      {
+        "name": "/fmu/out/vehicle_status_v1",
+        "publishers": [],
+        "types": [
+          "px4_msgs/msg/VehicleStatus"
+        ]
+      },
+      {
+        "name": "/px4_1/fmu/out/vehicle_local_position_v1",
+        "publishers": [],
+        "types": [
+          "px4_msgs/msg/VehicleLocalPosition"
+        ]
+      },
+      {
+        "name": "/px4_1/fmu/out/vehicle_status_v1",
+        "publishers": [],
+        "types": [
+          "px4_msgs/msg/VehicleStatus"
+        ]
+      },
+      {
+        "name": "/px4_2/fmu/out/vehicle_local_position_v1",
+        "publishers": [],
+        "types": [
+          "px4_msgs/msg/VehicleLocalPosition"
+        ]
+      },
+      {
+        "name": "/px4_2/fmu/out/vehicle_status_v1",
+        "publishers": [],
+        "types": [
+          "px4_msgs/msg/VehicleStatus"
+        ]
+      }
+    ]
+  },
+  "evidence_caveat": "The queried _v1 topic names are the correct PX4 runtime names. The XRCE client sessions/participants connected, but the default UXRCE_DDS_SYNCT convergence gate blocked PX4 DDS writer creation during these probes. Repeat with PX4_PARAM_UXRCE_DDS_SYNCT=0 for Gazebo lockstep; this is now the SITL launcher default."
+}

@@ -1,0 +1,62 @@
+{
+  "checkpoint": "combined_px4_unsuffixed_dds_probe",
+  "launch_id": "combined-setup-20261121T074010-7d7a",
+  "setup_id": "e9e46f21c4a701e0",
+  "ros_domain": 0,
+  "probe_duration_s": 14,
+  "counts": {
+    "/fmu/out/vehicle_status": 0,
+    "/fmu/out/vehicle_local_position": 0,
+    "/drone1/points": 4,
+    "/px4_1/fmu/out/vehicle_status": 0,
+    "/px4_1/fmu/out/vehicle_local_position": 0,
+    "/drone2/points": 6,
+    "/px4_2/fmu/out/vehicle_status": 0,
+    "/px4_2/fmu/out/vehicle_local_position": 0,
+    "/drone3/points": 2
+  },
+  "publishers": {
+    "/fmu/out/vehicle_status": [],
+    "/fmu/out/vehicle_local_position": [],
+    "/drone1/points": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ],
+    "/px4_1/fmu/out/vehicle_status": [],
+    "/px4_1/fmu/out/vehicle_local_position": [],
+    "/drone2/points": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ],
+    "/px4_2/fmu/out/vehicle_status": [],
+    "/px4_2/fmu/out/vehicle_local_position": [],
+    "/drone3/points": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ]
+  },
+  "interpretation": "This historical probe queried unsuffixed ROS topic paths. PX4 d6f12ad appends _v1 to VehicleStatus and VehicleLocalPosition runtime topics from MESSAGE_VERSION, so empty results on these base paths are expected. Earlier _v1 probes were the correct runtime paths but ran before PX4 completed its clock-sync gate and created writers.",
+  "cleanup": {
+    "combined_manager_state": "stopped",
+    "process_exit_codes": {
+      "generate": 0,
+      "multi_drone_slam": 0,
+      "px4_fleet": 0
+    },
+    "unrelated_gazebo_pid_80731": "left untouched"
+  },
+  "px4_log": "/tmp/combined-px4-topic-rerun2/launches/combined-setup-20261121T074010-7d7a/px4_fleet.log",
+  "evidence_caveat": "Do not use the zero results here to infer missing PX4 output; the path was not the runtime-resolved topic."
+}
