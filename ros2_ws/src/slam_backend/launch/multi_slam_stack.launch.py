@@ -138,6 +138,9 @@ def _launch_setup(context):
     drone1_spawn = _parse_xyzyaw(context, 'drone1_spawn')
     drone2_spawn = _parse_xyzyaw(context, 'drone2_spawn')
     drone3_spawn = _parse_xyzyaw(context, 'drone3_spawn')
+    px4_height_fusion = _as_bool(context, 'px4_height_fusion')
+    spawn_by_drone = dict(zip(('drone1', 'drone2', 'drone3'),
+                              (drone1_spawn, drone2_spawn, drone3_spawn)))
 
     sim_time_param = {'use_sim_time': use_sim_time}
     actions = []
@@ -173,6 +176,27 @@ def _launch_setup(context):
                         'min_motion_th': 0.1,
                     },
                 ],
+            )
+        )
+        actions.append(
+            Node(
+                package='drone_flight',
+                executable='slam_pose_adapter',
+                name=f'{drone_name}_slam_pose_adapter',
+                output='screen',
+                parameters=[sim_time_param, {
+                    'odom_topic': f'/{drone_name}/kiss/odometry',
+                    'output_topic': f'/mission_planner/{drone_name}/slam_pose',
+                    'map_frame': map_frame,
+                    'base_frame': f'{drone_name}/base_link',
+                    'map_origin_x': spawn_by_drone[drone_name][0],
+                    'map_origin_y': spawn_by_drone[drone_name][1],
+                    'map_origin_z': spawn_by_drone[drone_name][2],
+                    'px4_local_position_topic': (
+                        f"/{'fmu' if drone_names.index(drone_name) == 0 else f'px4_{drone_names.index(drone_name)}/fmu'}"
+                        '/out/vehicle_local_position_v1' if px4_height_fusion else ''),
+                    'require_px4_position': px4_height_fusion,
+                }],
             )
         )
         actions.append(
@@ -219,7 +243,9 @@ def _launch_setup(context):
                     'frame_id': map_frame,
                     'resolution': octomap_res,
                     'sensor_model.max_range': octomap_max_range,
-                    'latch': False,
+                    # Keep the latest occupancy marker/cloud snapshot available
+                    # to navigation nodes that join after the first keyframe.
+                    'latch': True,
                 },
             ],
             remappings=[
@@ -274,6 +300,9 @@ def generate_launch_description():
             description='Initial [x,y,z,yaw] (m, rad) of drone3 relative to map frame',
         ),
         DeclareLaunchArgument('map_frame', default_value='map'),
+        DeclareLaunchArgument(
+            'px4_height_fusion', default_value='false',
+            description='Use PX4 VehicleLocalPosition z as the map-frame altitude for every configured drone'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('deskew', default_value='false'),
         DeclareLaunchArgument('max_range', default_value='40.0'),

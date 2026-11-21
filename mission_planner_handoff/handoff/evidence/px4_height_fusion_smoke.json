@@ -1,0 +1,30 @@
+{
+  "checkpoint": "PX4 local-height input to map-frame SLAM pose adapter",
+  "date": "2026-11-21",
+  "world": "generated_search_4rooms.sdf",
+  "ros_domain_id": 83,
+  "px4_launch": "python3 px4_demo/start.py --drones 1 --no-gui --world mission_planner_handoff/handoff/evidence/generated_search_4rooms.sdf --px4-dir /mnt/robotics/PX4-Autopilot",
+  "agent": "MicroXRCEAgent udp4 -p 8888, managed by px4_demo/start.py",
+  "px4_topic": "/fmu/out/vehicle_local_position_v1",
+  "px4_message": "px4_msgs/msg/VehicleLocalPosition",
+  "adapter_parameters": {
+    "map_origin_z_m": 0.06,
+    "require_px4_height": true,
+    "odom_topic": "/drone1/kiss/odometry",
+    "output_topic": "/mission_planner/drone1/slam_pose"
+  },
+  "observed_px4_local_position": {
+    "z_valid": true,
+    "z_ned_m": -0.073668316,
+    "epv_m": 0.156844288
+  },
+  "fused_output": {
+    "frame": "map",
+    "child_frame": "drone1/base_link",
+    "z_m": 0.133668316,
+    "z_variance_m2": 0.024600131
+  },
+  "result": "Typed PX4 local-position data reached ROS and the required-height adapter published z = map_origin_z - NED z. This validates message/frame/sign plumbing in a live ROS graph while PX4 was disarmed.",
+  "limits": "No PX4 flight was commanded. The fused output was not compared to simultaneous Gazebo ground truth in this smoke, and the PX4 z estimate's approximately 0.074 m offset from the declared map origin at rest remains to be calibrated. No planner waypoint used this pose.",
+  "validation_note": "The versioned topic path is correct for PX4 runtime. Startup UXRCE_DDS_SYNCT configuration was not captured in this historical record; repeat the three-drone Combined fusion gate with the launcher default that disables external agent-clock synchronization in Gazebo lockstep."
+}
