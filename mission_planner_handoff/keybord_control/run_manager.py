@@ -266,20 +266,29 @@ def run_all(args):
                        map_source=search.frame['map_source'],pose_source=search.frame['pose_source'],
                        cmd_publishers=search.owners('/drone_0/cmd_vel'),tf_publishers=search.owners('/tf_static'))
             search.existing_map_readers = {bytes(entry.endpoint_gid) for entry in node.get_subscriptions_info_by_topic('/target_mapping_3d/simulation_map')}
-            start('rviz',['rviz2','-d','target_mapping/rviz/target_mapping_3d.rviz'],app=False)
-        start('keyboard',['keyboard','--drone','0'])
-        wait_for(lambda:node.ready() and node.status.get('keyboard_active'),12,'keyboard heartbeat')
-        cmd = ['capture', '--drone', '0', '--integrated-mouse']
+            if not args.no_gui:
+                start('rviz',['rviz2','-d','target_mapping/rviz/target_mapping_3d.rviz'],app=False)
+        if not args.no_gui:
+            start('keyboard',['keyboard','--drone','0'])
+            wait_for(lambda:node.ready() and node.status.get('keyboard_active'),12,'keyboard heartbeat')
+        cmd = ['capture', '--drone', '0']
+        if not args.no_gui:
+            cmd.append('--integrated-mouse')
         if args.detect:
             cmd += ['--detect', '--weights', str(args.weights.expanduser().resolve()), '--conf', str(args.conf),
                     '--imgsz', str(args.imgsz), '--device', args.device, '--detect-fps', str(args.detect_fps)]
         start('capture',cmd)
         if search:
-            wait_for(lambda:search.detecting and node.ready() and search.backend_ready()
-                     and search.rviz_subscribed(),
-                     150,'the RViz map subscription and a completed camera inference (see rviz.log and capture.log)')
+            if not args.no_gui:
+                wait_for(lambda:search.detecting and node.ready() and search.backend_ready()
+                         and search.rviz_subscribed(),
+                         150,'the RViz map subscription and a completed camera inference (see rviz.log and capture.log)')
+            else:
+                wait_for(lambda:search.detecting and node.ready() and search.backend_ready(),
+                         150,'the backend and a completed camera inference (see backend/*.log and capture.log)')
             search.log('MANUAL READY', run_id=node.run_id, message='Focus the camera window. Press T to take off, H to search after hovering and L to land.')
-        print('[run] In the camera window, press M to switch between Q/E and right-drag yaw. Press L to land before exiting.',flush=True)
+        if not args.no_gui:
+            print('[run] In the camera window, press M to switch between Q/E and right-drag yaw. Press L to land before exiting.',flush=True)
         while not interrupted:
             pump()
     except InterruptedError:

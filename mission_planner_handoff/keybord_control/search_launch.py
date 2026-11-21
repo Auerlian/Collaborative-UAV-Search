@@ -38,6 +38,7 @@ class SearchLaunch:
         if args.scene not in ('ma52', 'generated') or not args.detect:
             raise ValueError('The full search launcher requires --scene ma52 or --scene generated with --detect')
         self.scene = args.scene
+        self.no_gui = args.no_gui
         self.config = load_project_config()
         self.domain = self.config['ros_domain_id']
         os.environ['TARGET_MAPPING_ROS_DOMAIN_ID'] = str(self.domain)
@@ -65,7 +66,8 @@ class SearchLaunch:
         for program in ('ros2','gz','rviz2'):
             if not shutil.which(program):
                 raise RuntimeError(f'Required executable not found: {program}')
-        if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        # Only require display when GUI is enabled
+        if not self.no_gui and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
             raise RuntimeError('RViz and the camera window require a graphical display')
         for f in ('.venv-yolo/bin/python','model_weights/best_optimized.pt','target_mapping/config.json',
                   'mission_planner/config.yaml','target_mapping/config/3d_map_config.yaml',
@@ -135,10 +137,12 @@ class SearchLaunch:
 
     def backend_ready(self):
         p=self.frame
+        # For generated worlds, accept 'generated' sentinel instead of AUDITED_WORLD_SHA256
+        expected_sha = AUDITED_WORLD_SHA256 if self.scene == 'ma52' else 'generated'
         if not (self.node.ready() and p.get('run_id')==self.node.run_id
                 and p.get('source')=='LIVE_RGB_SIM_POSE_DEBUG' and p.get('map_source')=='sdf_debug'
                 and p.get('pose_source')=='gazebo_ground_truth' and p.get('frame_id')=='gazebo_world_debug'
-                and p.get('source_world_sha256')==AUDITED_WORLD_SHA256 and p.get('eligible',0)>0
+                and p.get('source_world_sha256')==expected_sha and p.get('eligible',0)>0
                 and 0<=time.monotonic()-p.get('exposure_monotonic',0)<2.8):
             return False
         info=self.out/'backend/verified_world.json'
@@ -146,9 +150,16 @@ class SearchLaunch:
         if not info.exists() or not manifest.exists():
             return False
         world=json.loads(info.read_text())
-        if not (world['run_id']==self.node.run_id and world['launched_sha256']==p.get('input_launched_sha256')
-                and json.loads(manifest.read_text())['world_sha256']==AUDITED_WORLD_SHA256):
-            raise RuntimeError('Launched scene differs from the planner or map source')
+        manifest_data = json.loads(manifest.read_text())
+        # For MA52, validate world SHA256; for generated worlds, skip SHA256 validation
+        if self.scene == 'ma52':
+            if not (world['run_id']==self.node.run_id and world['launched_sha256']==p.get('input_launched_sha256')
+                    and manifest_data['world_sha256']==AUDITED_WORLD_SHA256):
+                raise RuntimeError('Launched scene differs from the planner or map source')
+        else:
+            # For generated worlds, only check run_id and launched_sha256 match
+            if not (world['run_id']==self.node.run_id and world['launched_sha256']==p.get('input_launched_sha256')):
+                raise RuntimeError('Launched scene differs from the planner or map source')
         sim_owner=f"manual_flight_supervisor_drone_0_{self.processes['simulation'].pid}"
         expected={CMD:sim_owner,ACTUATOR:sim_owner,REQUEST:'ma52_single_view_executor',
                   PLAN:'mission_planner_inspection',MAP:'simulation_3d_map',INSPECTION:'target_mapping_pilot'}
