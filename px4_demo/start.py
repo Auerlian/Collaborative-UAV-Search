@@ -103,6 +103,48 @@ def bridge_topics(count, base_idx=0, world_name='team_room'):
     return topics + ['--ros-args'] + remaps
 
 
+def autostart_id(px4_dir, drone_type):
+    """Resolve PX4's airframe ID for additional SITL instances."""
+    folder = px4_dir / 'ROMFS' / 'px4fmu_common' / 'init.d-posix' / 'airframes'
+    matches = sorted(folder.glob(f'*_{drone_type}'))
+    if len(matches) != 1:
+        raise ValueError(f'Expected one PX4 airframe file for {drone_type!r}, found {len(matches)} in {folder}')
+    prefix = matches[0].name.split('_', 1)[0]
+    if not prefix.isdigit():
+        raise ValueError(f'PX4 airframe file has no numeric autostart ID: {matches[0]}')
+    return prefix
+
+
+def resolve_xrce_agent(explicit=None):
+    """Find the Micro XRCE-DDS Agent executable used by PX4 uXRCE clients."""
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+        raise ValueError(f'MicroXRCEAgent is not executable: {Path(explicit).expanduser()}')
+    candidates = []
+    located = shutil.which('MicroXRCEAgent')
+    if located:
+        candidates.append(Path(located))
+    candidates.append(Path.home() / '.local/bin/MicroXRCEAgent')
+    for candidate in candidates:
+        path = candidate.resolve()
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    raise ValueError('MicroXRCEAgent not found; install it or pass --xrce-agent PATH')
+
+
+def apply_px4_sitl_clock_defaults(environment):
+    """Use Gazebo's shared simulation clock for PX4 SITL DDS timestamps.
+
+    PX4's external agent-clock synchronizer did not converge in generated-world
+    lockstep runs, leaving DDS topic writers uncreated. PX4 HRT and ROS `/clock`
+    already share Gazebo simulation time; keep message stamps in that domain.
+    An explicit environment override remains available.
+    """
+    environment.setdefault('PX4_PARAM_UXRCE_DDS_SYNCT', '0')
+
+
 def terminate_process(process, sig):
     if process.poll() is not None:
         return
@@ -126,6 +168,12 @@ def main():
     parser.add_argument('--px4-dir', type=Path, default=DEFAULT_PX4_DIR,
                         help='existing PX4-Autopilot checkout matching the workspace px4_msgs')
     parser.add_argument('--render-engine', help='Gazebo render engine, such as ogre (default: Gazebo picks, ogre2)')
+    parser.add_argument('--xrce-agent', type=Path,
+                        help='MicroXRCEAgent executable (default: PATH or ~/.local/bin/MicroXRCEAgent)')
+    parser.add_argument('--no-xrce-agent', action='store_true',
+                        help='use an agent started separately instead of managing one here')
+    parser.add_argument('--xrce-port', type=int, default=8888,
+                        help='UDP port for the PX4 uXRCE-DDS agent (default: 8888)')
     parser.add_argument('--drone-type', default='gz_x500_gimbal')
     args = parser.parse_args()
     if not shutil.which('gz') or not shutil.which('ros2'):
@@ -135,6 +183,13 @@ def main():
     if not (px4_dir / 'Tools' / 'simulation' / 'gz').is_dir():
         parser.error(f'PX4 Gazebo sources are missing from {px4_dir}. Set --px4-dir to a compatible checkout.')
     ensure_px4(px4_dir)
+    airframe_id = autostart_id(px4_dir, args.drone_type)
+    if not 1 <= args.xrce_port <= 65535:
+        parser.error('--xrce-port must be between 1 and 65535')
+    try:
+        xrce_agent = None if args.no_xrce_agent else resolve_xrce_agent(args.xrce_agent)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     env = os.environ.copy()
     env['GZ_PARTITION'] = f'robotics_starter_{os.getpid()}'
@@ -166,6 +221,21 @@ def main():
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
             ))
+            if xrce_agent:
+                agent = subprocess.Popen(
+                    [str(xrce_agent), 'udp4', '-p', str(args.xrce_port)],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                processes.append(agent)
+                time.sleep(0.25)
+                if agent.poll() is not None:
+                    raise RuntimeError(
+                        f'MicroXRCEAgent exited with code {agent.returncode}; '
+                        f'UDP port {args.xrce_port} may already be occupied. '
+                        'Use --no-xrce-agent when an external agent is running.')
+                print(f'PX4 uXRCE-DDS agent listening on UDP {args.xrce_port}', flush=True)
             for offset in range(args.drones):
                 processes.append(subprocess.Popen(
                     [
@@ -180,21 +250,28 @@ def main():
                     start_new_session=True,
                 ))
 
-            px4_env = env.copy()
-            px4_env['PX4_GZ_STANDALONE'] = '1'
-            px4_env['PX4_GZ_WORLD'] = 'team_room'
-            px4_env['PX4_GZ_MODEL_NAME'] = f'drone_{base_idx}'
-            px4_env['PX4_PARAM_NAV_DLL_ACT'] = '0'
-            px4_env['PX4_PARAM_COM_LOW_BAT_ACT'] = '0'
-            px4_env['PX4_PARAM_SIM_BAT_MIN_PCT'] = '100.0'
-            px4_env['PX4_PARAM_COM_RCL_EXCEPT'] = '4'
-
-            px4_proc = subprocess.Popen(
-                ['make', 'px4_sitl', args.drone_type],
-                cwd=px4_dir,
-                env=px4_env,
-            )
-            processes.append(px4_proc)
+            for offset in range(args.drones):
+                instance = offset
+                model_index = base_idx + offset
+                px4_env = env.copy()
+                px4_env['PX4_GZ_STANDALONE'] = '1'
+                px4_env['PX4_GZ_WORLD'] = selected_world
+                px4_env['PX4_GZ_MODEL_NAME'] = f'drone_{model_index}'
+                px4_env['PX4_PARAM_NAV_DLL_ACT'] = '0'
+                px4_env['PX4_PARAM_COM_LOW_BAT_ACT'] = '0'
+                px4_env['PX4_PARAM_SIM_BAT_MIN_PCT'] = '100.0'
+                px4_env['PX4_PARAM_COM_RCL_EXCEPT'] = '4'
+                apply_px4_sitl_clock_defaults(px4_env)
+                if offset == 0:
+                    command = ['make', 'px4_sitl', args.drone_type]
+                else:
+                    # PX4's documented multi-vehicle path runs additional instances
+                    # directly, with one unique -i number per vehicle.
+                    px4_env['PX4_SYS_AUTOSTART'] = airframe_id
+                    px4_env['PX4_SIM_MODEL'] = args.drone_type
+                    command = [str(px4_dir / 'build' / 'px4_sitl_default' / 'bin' / 'px4'),
+                               '-i', str(instance)]
+                processes.append(subprocess.Popen(command, cwd=px4_dir, env=px4_env))
 
             print(f'Started {args.drones} drone(s) with PX4 ({args.drone_type}). Ctrl+C closes the simulation.', flush=True)
             px4_param_bin = px4_dir / 'build' / 'px4_sitl_default' / 'bin' / 'px4-param'
@@ -204,12 +281,13 @@ def main():
                 if not params_sent and time.monotonic() - start_time >= 5.0 and px4_param_bin.is_file():
                     results = [
                         subprocess.run(
-                            [str(px4_param_bin), '--instance', '0', 'set', param_name, param_value],
+                            [str(px4_param_bin), '--instance', str(offset), 'set', param_name, param_value],
                             stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                             check=False,
                         )
+                        for offset in range(args.drones)
                         for param_name, param_value in (
                             ('NAV_DLL_ACT', '0'),
                             ('COM_LOW_BAT_ACT', '0'),
@@ -219,7 +297,7 @@ def main():
                     ]
                     if all(r.returncode == 0 for r in results):
                         print(
-                            'Applied PX4 params: NAV_DLL_ACT=0, COM_LOW_BAT_ACT=0, '
+                            f'Applied PX4 params on {args.drones} instance(s): NAV_DLL_ACT=0, COM_LOW_BAT_ACT=0, '
                             'SIM_BAT_MIN_PCT=100.0, COM_RCL_EXCEPT=4',
                             flush=True,
                         )
@@ -231,17 +309,18 @@ def main():
     finally:
         px4_shutdown_bin = px4_dir / 'build' / 'px4_sitl_default' / 'bin' / 'px4-shutdown'
         if px4_shutdown_bin.is_file():
-            try:
-                subprocess.run(
-                    [str(px4_shutdown_bin), '--instance', '0'],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                    timeout=3,
-                )
-            except subprocess.TimeoutExpired:
-                print('PX4 shutdown timed out. Stopping the demo processes.', flush=True)
+            for instance in range(args.drones):
+                try:
+                    subprocess.run(
+                        [str(px4_shutdown_bin), '--instance', str(instance)],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                        timeout=3,
+                    )
+                except subprocess.TimeoutExpired:
+                    print(f'PX4 instance {instance} shutdown timed out. Stopping demo processes.', flush=True)
         for process in reversed(processes):
             terminate_process(process, signal.SIGTERM)
         for process in processes:
