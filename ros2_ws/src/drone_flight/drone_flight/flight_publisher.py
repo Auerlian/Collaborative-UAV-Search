@@ -1,6 +1,7 @@
 import math
 import threading
-import torch
+import time
+import numpy as np
 
 import rclpy
 from rclpy.node import Node
@@ -28,7 +29,7 @@ class DroneFlight(Node):
         self.octomap_node_points = None
         self.mutex = threading.Lock()
         self.setpoint_lock = threading.Lock()
-        self.cmd_v_best = torch.zeros(3, dtype=torch.float32)
+        self.cmd_v_best = np.zeros(3, dtype=np.float32)
         self.cmd_speed = 0.0
         self.cmd_yaw = 0.0
         self.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
@@ -128,30 +129,13 @@ class DroneFlight(Node):
         return yaw
 
     def get_target_pos(self, yaw, target_x, target_y, target_z, u, v, g):
-        yaw_matrix = torch.tensor([
+        yaw_matrix = np.array([
             [math.cos(yaw),  math.sin(yaw), 0.0],
             [-math.sin(yaw), math.cos(yaw), 0.0],
             [0.0,            0.0,           1.0]
-        ], dtype=torch.float32)
-
-        target_matrix = torch.tensor([
-            [target_x],
-            [target_y],
-            [target_z]
-        ], dtype=torch.float32)
-
-        drone_coords_matrix = torch.tensor([
-            [-u],
-            [-v],
-            [-g]
-        ], dtype=torch.float32)
-
-        drone_target_coords = torch.matmul(
-            yaw_matrix,
-            torch.add(target_matrix, drone_coords_matrix)
-        )
-
-        return drone_target_coords
+        ], dtype=np.float32)
+        target_delta = np.array([target_x - u, target_y - v, target_z - g], dtype=np.float32)
+        return yaw_matrix @ target_delta
 
     def listener_callback(self, msg):
         with self.mutex:
@@ -164,7 +148,7 @@ class DroneFlight(Node):
 
         num_yaw_bins = int(round((2.0 * math.pi) / a))           # 90
         num_pitch_bins = int(math.floor((2.0 * theta_max) / a))  # 22
-        bins = torch.zeros((num_yaw_bins, num_pitch_bins), dtype=torch.float32)
+        bins = np.zeros((num_yaw_bins, num_pitch_bins), dtype=np.float32)
 
         if msg is None:
             return bins
@@ -178,14 +162,14 @@ class DroneFlight(Node):
         if not pts_list:
             return bins
 
-        pts = torch.tensor(pts_list, dtype=torch.float32)
+        pts = np.asarray(pts_list, dtype=np.float32)
         dx = pts[:, 0] - u
         dy = pts[:, 1] - v
         dz = pts[:, 2] - g
 
-        d_N = torch.sqrt(dx * dx + dy * dy + dz * dz)
+        d_N = np.sqrt(dx * dx + dy * dy + dz * dz)
         valid = (d_N > 0.0) & (d_N <= r_max)
-        if not torch.any(valid):
+        if not np.any(valid):
             return bins
 
         dx = dx[valid]
@@ -200,11 +184,11 @@ class DroneFlight(Node):
         py = -sin_y * dx + cos_y * dy
         pz = dz
 
-        theta_y = torch.atan2(py, px)
-        theta_p = torch.atan2(pz, torch.sqrt(px * px + py * py))
+        theta_y = np.arctan2(py, px)
+        theta_p = np.arctan2(pz, np.sqrt(px * px + py * py))
 
         in_pitch = (theta_p >= -theta_max) & (theta_p <= theta_max)
-        if not torch.any(in_pitch):
+        if not np.any(in_pitch):
             return bins
 
         theta_y = theta_y[in_pitch]
@@ -221,31 +205,36 @@ class DroneFlight(Node):
         a_param = 1.0 + b_param * (((2.0 * r_max - 1.0) / 2.0) ** 2)
         o_N = 1.0
 
-        theta_y_pos = torch.where(theta_y >= 0.0, theta_y, 2.0 * math.pi + theta_y)
-        iN = torch.floor(theta_y_pos / a).to(torch.long) % num_yaw_bins
-        jN = torch.clamp(torch.floor((theta_max - theta_p) / a).to(torch.long), 0, num_pitch_bins - 1)
+        theta_y_pos = np.where(theta_y >= 0.0, theta_y, 2.0 * math.pi + theta_y)
+        iN = np.floor(theta_y_pos / a).astype(np.int64) % num_yaw_bins
+        jN = np.clip(np.floor((theta_max - theta_p) / a).astype(np.int64), 0, num_pitch_bins - 1)
 
-        phi = torch.atan2(torch.tensor(rsn, dtype=torch.float32), d_N)
-        n_rad = torch.clamp(torch.floor(phi / a).to(torch.long), 0, num_yaw_bins // 2)
+        phi = np.arctan2(rsn, d_N)
+        n_rad = np.clip(np.floor(phi / a).astype(np.int64), 0, num_yaw_bins // 2)
 
-        l_N = torch.clamp(d_N - rsn, min=0.0)
+        l_N = np.maximum(d_N - rsn, 0.0)
         weights = (o_N ** 2) * (a_param - b_param * (l_N ** 2))
 
-        for n_val in torch.unique(n_rad).tolist():
+        for n_val in np.unique(n_rad).tolist():
             mask = n_rad == n_val
             i_sub = iN[mask]
             j_sub = jN[mask]
             w_sub = weights[mask]
 
-            offsets = torch.arange(-n_val, n_val + 1, dtype=torch.long)
-            span = offsets.numel()
+            offsets = np.arange(-n_val, n_val + 1, dtype=np.int64)
+            span = offsets.size
+            i_grid = np.broadcast_to(
+                ((i_sub[:, None] + offsets[None, :]) % num_yaw_bins)[:, :, None],
+                (len(i_sub), span, span),
+            )
+            j_grid = np.broadcast_to(
+                (j_sub[:, None] + offsets[None, :])[:, None, :],
+                (len(j_sub), span, span),
+            )
+            w_grid = np.broadcast_to(w_sub[:, None, None], (len(w_sub), span, span))
 
-            i_grid = ((i_sub[:, None] + offsets[None, :]) % num_yaw_bins).unsqueeze(2).expand(-1, span, span)
-            j_grid = (j_sub[:, None] + offsets[None, :]).unsqueeze(1).expand(-1, span, span)
-            w_grid = w_sub[:, None, None].expand(-1, span, span)
-
-            j_valid = (j_grid >= 0) & (j_grid < num_pitch_bins)
-            bins.index_put_((i_grid[j_valid], j_grid[j_valid]), w_grid[j_valid], accumulate=True)
+            valid_pitch = (j_grid >= 0) & (j_grid < num_pitch_bins)
+            np.add.at(bins, (i_grid[valid_pitch], j_grid[valid_pitch]), w_grid[valid_pitch])
 
         return bins
 
@@ -255,60 +244,64 @@ class DroneFlight(Node):
         num_yaw_bins, num_pitch_bins = bins.shape
         window_size = 4
 
-        v_goal_raw = drone_target_coords.flatten().to(dtype=torch.float32)
-        d_goal = torch.norm(v_goal_raw)
+        v_goal_raw = np.asarray(drone_target_coords, dtype=np.float32).reshape(-1)
+        d_goal = float(np.linalg.norm(v_goal_raw))
         if d_goal == 0.0:
-            return torch.tensor([0.0, 0.0, 0.0], dtype=torch.float32), 0.0
+            return np.zeros(3, dtype=np.float32), 0.0
         v_goal = v_goal_raw / d_goal
 
-        v_pre = v_pre.flatten().to(dtype=torch.float32)
-        v_pre = v_pre / torch.norm(v_pre)
+        v_pre = np.asarray(v_pre, dtype=np.float32).reshape(-1)
+        pre_norm = float(np.linalg.norm(v_pre))
+        if pre_norm <= 1e-12:
+            v_pre = v_goal
+        else:
+            v_pre = v_pre / pre_norm
 
-        bins_wrapped = torch.cat([bins, bins[: window_size - 1, :]], dim=0)
-        windows = bins_wrapped.unfold(0, window_size, 1).unfold(1, window_size, 1)
-        safe_mask = (windows == 0.0).all(dim=(-2, -1))
+        bins_wrapped = np.concatenate([bins, bins[: window_size - 1, :]], axis=0)
+        windows = np.lib.stride_tricks.sliding_window_view(bins_wrapped, (window_size, window_size))
+        safe_mask = np.all(windows == 0.0, axis=(-2, -1))
 
-        safe_indices = torch.nonzero(safe_mask, as_tuple=False)
-        if safe_indices.numel() == 0:
-            return torch.tensor([0.0, 0.0, 0.0], dtype=torch.float32), 0.0
+        safe_indices = np.argwhere(safe_mask)
+        if safe_indices.size == 0:
+            return np.zeros(3, dtype=np.float32), 0.0
 
-        center_i = (safe_indices[:, 0].to(torch.float32) + window_size / 2.0) % num_yaw_bins
-        center_j = safe_indices[:, 1].to(torch.float32) + window_size / 2.0
+        center_i = (safe_indices[:, 0].astype(np.float32) + window_size / 2.0) % num_yaw_bins
+        center_j = safe_indices[:, 1].astype(np.float32) + window_size / 2.0
 
         theta_y = center_i * a
-        theta_y = torch.where(theta_y > math.pi, theta_y - 2.0 * math.pi, theta_y)
+        theta_y = np.where(theta_y > math.pi, theta_y - 2.0 * math.pi, theta_y)
         theta_p = theta_max - (center_j * a)
 
-        cos_p = torch.cos(theta_p)
-        V_safe = torch.stack([
-            cos_p * torch.cos(theta_y),
-            cos_p * torch.sin(theta_y),
-            torch.sin(theta_p),
-        ], dim=1)
+        cos_p = np.cos(theta_p)
+        V_safe = np.stack([
+            cos_p * np.cos(theta_y),
+            cos_p * np.sin(theta_y),
+            np.sin(theta_p),
+        ], axis=1)
 
-        dot_goal = torch.clamp(torch.matmul(V_safe, v_goal), -1.0, 1.0)
-        dot_pre  = torch.clamp(torch.matmul(V_safe, v_pre),  -1.0, 1.0)
+        dot_goal = np.clip(V_safe @ v_goal, -1.0, 1.0)
+        dot_pre = np.clip(V_safe @ v_pre, -1.0, 1.0)
 
-        delta_goal = torch.acos(dot_goal)
-        delta_pre  = torch.acos(dot_pre)
+        delta_goal = np.arccos(dot_goal)
+        delta_pre = np.arccos(dot_pre)
 
         w1 = 5.0
         w2 = 3.0
         scores = (w1 * delta_goal) + (w2 * delta_pre)
 
-        best_idx = torch.argmin(scores)
+        best_idx = int(np.argmin(scores))
         v_best = V_safe[best_idx]
-        best_delta_goal = delta_goal[best_idx].item()
+        best_delta_goal = float(delta_goal[best_idx])
 
         if d_goal < 0.5:
             self.r_max = 0.5
-            print(f"Distance to goal: {d_goal.item():.2f}m, setting r_max to 0.5m")
+            print(f"Distance to goal: {d_goal:.2f}m, setting r_max to 0.5m")
         elif d_goal < 1.0:
             self.r_max = 1.0
-            print(f"Distance to goal: {d_goal.item():.2f}m, setting r_max to 1.0m")
+            print(f"Distance to goal: {d_goal:.2f}m, setting r_max to 1.0m")
         elif d_goal < 2.5:
             self.r_max = 1.5
-            print(f"Distance to goal: {d_goal.item():.2f}m, setting r_max to 1.5m")
+            print(f"Distance to goal: {d_goal:.2f}m, setting r_max to 1.5m")
         else:
             self.r_max = 2.0
 
@@ -316,15 +309,13 @@ class DroneFlight(Node):
         if best_delta_goal > a:
             speed = 0.5
         else:
-            speed = min(1.0, max(0.3, 0.5 * d_goal.item()))
+            speed = min(1.0, max(0.3, 0.5 * d_goal))
 
         return v_best, speed
 
-    def publish_trajectory_setpoint(self, v_best: torch.Tensor, speed: float, yaw: float):
-        v_body = v_best.flatten() * speed
-        vx_body = v_body[0].item()
-        vy_body = v_body[1].item()
-        vz_body = v_body[2].item()
+    def publish_trajectory_setpoint(self, v_best: np.ndarray, speed: float, yaw: float):
+        v_body = np.asarray(v_best, dtype=np.float32).reshape(-1) * speed
+        vx_body, vy_body, vz_body = map(float, v_body)
 
         vx_enu = math.cos(yaw) * vx_body - math.sin(yaw) * vy_body
         vy_enu = math.sin(yaw) * vx_body + math.cos(yaw) * vy_body
@@ -346,9 +337,9 @@ class DroneFlight(Node):
 
         self.publisher_trajectory.publish(msg)
 
-    def set_command(self, v_best: torch.Tensor, speed: float, yaw: float):
+    def set_command(self, v_best: np.ndarray, speed: float, yaw: float):
         with self.setpoint_lock:
-            self.cmd_v_best = v_best.detach().clone()
+            self.cmd_v_best = np.asarray(v_best, dtype=np.float32).copy()
             self.cmd_speed = float(speed)
             self.cmd_yaw = float(yaw)
 
@@ -391,7 +382,7 @@ class DroneFlight(Node):
         blocked_handle = 0
         setpoint_counter = 0
         takeoff_altitude = 1.5
-        v_pre = torch.tensor([1.0, 0.0, 0.0], dtype=torch.float32)
+        v_pre = np.array([1.0, 0.0, 0.0], dtype=np.float32)
 
         target_x = goal_handle.request.x
         target_y = goal_handle.request.y
@@ -411,7 +402,7 @@ class DroneFlight(Node):
             yaw = self.get_yaw(w, y, x, z)
 
             # Climb straight up at 1.0 m/s in body/ENU Z
-            self.set_command(torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32), 1.0, yaw)
+            self.set_command(np.array([0.0, 0.0, 1.0], dtype=np.float32), 1.0, yaw)
 
             if setpoint_counter == 10:
                 self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
@@ -425,7 +416,7 @@ class DroneFlight(Node):
             goal_handle.publish_feedback(feedback_msg)
 
             if g >= takeoff_altitude - 0.15:
-                self.set_command(torch.zeros(3, dtype=torch.float32), 0.0, yaw)
+                self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
                 self.get_logger().info(f"Takeoff complete at z={g:.2f}m. Starting 3D-VFH navigation...")
                 break
 
@@ -464,19 +455,19 @@ class DroneFlight(Node):
             feedback_msg.current_z = float(g)
             goal_handle.publish_feedback(feedback_msg)
 
-            if (abs(drone_target_coords[0].item()) < 0.1 and
-                abs(drone_target_coords[1].item()) < 0.1 and
-                abs(drone_target_coords[2].item()) < 0.1):
+            if (abs(float(drone_target_coords[0])) < 0.1 and
+                abs(float(drone_target_coords[1])) < 0.1 and
+                abs(float(drone_target_coords[2])) < 0.1):
 
                 # Command zero velocity hover upon arrival
-                self.set_command(torch.zeros(3, dtype=torch.float32), 0.0, yaw)
+                self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
 
                 goal_handle.succeed()
                 result_msg.result = "Goal reached successfully."
                 return result_msg
 
             elif blocked_handle > 30:
-                self.set_command(torch.zeros(3, dtype=torch.float32), 0.0, yaw)
+                self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
 
                 goal_handle.abort()
                 result_msg.result = "Goal aborted due to being blocked."
