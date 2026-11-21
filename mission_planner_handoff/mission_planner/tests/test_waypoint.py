@@ -44,7 +44,7 @@ def test_body_command():
 
 @pytest.mark.parametrize('field,bad',[('source','REPLAY'),('frame_id','map'),('region_id',1),('run_id','other'),
                                       ('map_source','slam'),('input_launched_sha256','old'),('exposure_monotonic',6),
-                                      ('source_world_sha256','other'),('pose_source','unknown'),('stamp_ns',1)])
+                                      ('source_world_sha256','other'),('pose_source','unknown')])
 def test_live_contract(grid,field,bad):
     packet=dict(source=SOURCE,pose_source='gazebo_ground_truth',frame_id=FRAME,region_id=grid.region,run_id='run_1',
                 source_world_sha256=grid.sha,map_source='sdf_debug',input_launched_sha256='sha',exposure_monotonic=9.9,
@@ -52,6 +52,19 @@ def test_live_contract(grid,field,bad):
     validate_view(packet,grid,'run_1','sha',10,10**10)
     packet[field]=bad
     with pytest.raises(ValueError):validate_view(packet,grid,'run_1','sha',10,10**10)
+
+def test_live_contract_uses_receipt_age_when_sim_clock_runs_faster():
+    grid=SimpleNamespace(region=1,sha='world-hash',map_source='generated_sdf',frame_id='map')
+    packet=dict(source=SOURCE,pose_source='gazebo_ground_truth',frame_id='map',region_id=grid.region,run_id='run_1',
+                source_world_sha256=grid.sha,map_source=grid.map_source,input_launched_sha256='sha',exposure_monotonic=9.9,
+                stamp_ns=10**10,selected={'xyz':[1,2,1],'yaw_rad':0},state='SEARCHING')
+    # Fresh wall-clock data may be several simulation seconds behind when the
+    # unthrottled simulator runs faster than real time.
+    validate_view(packet,grid,'run_1','sha',10,30*10**9)
+    with pytest.raises(ValueError,match='future recommendation'):
+        validate_view(packet,grid,'run_1','sha',10,9*10**9)
+    with pytest.raises(ValueError,match='stale recommendation receipt age'):
+        validate_view(packet,grid,'run_1','sha',13,30*10**9)
 
 def test_supervisor_release_invalidates_old_command():
     s=SimpleNamespace(auto_task='a',auto_state='AUTO_NAVIGATING',auto_command=np.ones(4),current_command=np.ones(4),

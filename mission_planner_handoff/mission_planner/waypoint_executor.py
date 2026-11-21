@@ -73,6 +73,7 @@ class Executor(Node):
         self.grid=RegionMap()
         self.clearance=Clearance(self.grid)
         self.run=self.launched=self.pose=self.packet=self.task=self.last_id=None
+        self.packet_received_at=None;self.packet_received_count=0
         self.status={}
         self.status_time=self.pose_time=0.
         self.request=self.create_publisher(String,PREFIX+'auto_request',5)
@@ -102,6 +103,7 @@ class Executor(Node):
 
     def on_view(self,msg):
         self.packet=json.loads(msg.data)
+        self.packet_received_at=time.monotonic();self.packet_received_count+=1
 
     def on_pose(self,msg):
         if (msg.header.frame_id,msg.child_frame_id)!=('map','drone_0'):

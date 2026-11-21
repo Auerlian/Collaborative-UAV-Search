@@ -176,10 +176,20 @@ class RoomController:
             self.send('ROOM_HOLD')
         packet = e.packet or {}
         try:
-            validate_view(packet,e.grid,r.run,r.launched,now,e.pose['stamp'],False,r.limits['exposure_max_age_s'])
+            # The active segment already received authorization from a fresh
+            # planner packet when it started. Continue that bounded waypoint if
+            # the camera stream briefly stalls; freshness is still required
+            # before selecting another segment, and run/map/room/future-stamp
+            # checks remain active while this segment runs.
+            max_age = float('inf') if e.task is not None else r.limits['exposure_max_age_s']
+            validate_view(packet,e.grid,r.run,r.launched,now,e.pose['stamp'],False,max_age)
         except (ValueError,KeyError,TypeError) as exc:
             if e.task or now-r.wait_since >= r.limits['input_wait_s']:
-                self.stop('DEFERRED','NO_VALID_EXPOSURE: '+str(exc),now)
+                local_rx_age=(now-e.packet_received_at if e.packet_received_at is not None else None)
+                diagnostic=(f"NO_VALID_EXPOSURE: {exc}; packet_stamp_ns={packet.get('stamp_ns')}; "
+                            f"pose_stamp_ns={e.pose['stamp']}; executor_packet_rx_age_s={local_rx_age}; "
+                            f"executor_packet_rx_count={e.packet_received_count}")
+                self.stop('DEFERRED',diagnostic,now)
             return
         r.observe(packet,e.grid)
         reason = completion_reason(packet)

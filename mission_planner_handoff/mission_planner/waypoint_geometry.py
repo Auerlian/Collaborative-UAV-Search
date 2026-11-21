@@ -92,9 +92,17 @@ def validate_view(packet, m, run, launched, now, pose_stamp, require_selection=T
             or packet.get('input_launched_sha256')!=launched or packet.get('source_world_sha256')!=m.sha
             or packet.get('region_id')!=m.region):
         raise ValueError('wrong run, map, frame, room or source')
-    if not (0<=now-packet['exposure_monotonic']<=max_age and
-            -.075<=(pose_stamp-packet['stamp_ns'])/1e9<=max_age):
-        raise ValueError('stale or future recommendation')
+    # Receipt age is measured on the monotonic wall clock. Gazebo's simulation
+    # clock can run much faster than wall time, so comparing its elapsed seconds
+    # to max_age rejects healthy camera frames in an unthrottled simulation.
+    # Keep the future-stamp guard in the shared pose/image clock domain; image
+    # pose synchronization itself is checked by the mapper before publication.
+    receipt_age=now-packet['exposure_monotonic']
+    pose_delta=(pose_stamp-packet['stamp_ns'])/1e9
+    if not 0<=receipt_age<=max_age:
+        raise ValueError(f'stale recommendation receipt age {receipt_age:.3f}s')
+    if pose_delta<-.075:
+        raise ValueError(f'future recommendation by {-pose_delta:.3f} simulation seconds')
     if require_selection:
         if packet['state']!='SEARCHING' or not packet.get('selected'):raise ValueError('no current recommendation')
         goal=packet['selected']
