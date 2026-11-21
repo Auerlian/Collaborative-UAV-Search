@@ -50,10 +50,15 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' INT TERM
 echo "RViz $mode, domain $domain, outputs: $out"
-start scene python3 -m target_mapping.map_3d --evidence "$out"
 if [[ $mode == live ]]; then
-  start vehicle python3 -m target_mapping.uav_3d
-  start mapping .venv-yolo/bin/python -m target_mapping.node --mode SIM_POSE_DEBUG --run-dir "$out/mapping"
+  if [[ ${GENERATED_WORLD_PATH:-} == '' ]]; then
+    start scene python3 -m target_mapping.map_3d --evidence "$out"
+    start vehicle python3 -m target_mapping.uav_3d
+    mapping_config=target_mapping/config.json
+  else
+    mapping_config=${GENERATED_TARGET_MAPPING_CONFIG:?generated mapping config is required}
+  fi
+  start mapping .venv-yolo/bin/python -m target_mapping.node --mode SIM_POSE_DEBUG --config "$mapping_config" --run-dir "$out/mapping"
   shift || true
   start planner python3 -m mission_planner.planner_node --out "$out" "$@"
   start executor python3 -m mission_planner.waypoint_executor
