@@ -12,4 +12,11 @@ if [[ "${1:-}" == "--scene" ]]; then
   shift 2
 fi
 
-exec python3 main.py run --scene "$scene" --drones 1 --detect --search "$@"
+# Generated worlds hold the chameleon target, so default to the checkpoint fine-tuned on it
+# (train_target_detector.py at the repo root). An explicit --weights still wins.
+weights=()
+if [[ "$scene" == "generated" && " $* " != *" --weights "* ]]; then
+  weights=(--weights model_weights/chameleon_best.pt)
+fi
+
+exec python3 main.py run --scene "$scene" --drones 1 --detect --search "${weights[@]}" "$@"

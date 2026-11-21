@@ -117,6 +117,25 @@ def planner_assets() -> list:
     ]
 
 
+CHAMELEON_REPORT = PLANNER / "model_weights" / "chameleon_best.json"
+
+
+def chameleon_scope() -> dict:
+    """The generated-world detector's classes and validation metrics, from the training report beside it."""
+    try:
+        report = json.loads(CHAMELEON_REPORT.read_text())
+    except (OSError, ValueError):
+        report = {}
+    checkpoint = report.get("checkpoint", {}) if isinstance(report, dict) else {}
+    classes = checkpoint.get("classes") if isinstance(checkpoint.get("classes"), dict) else {"0": "target"}
+    test = (report.get("metrics") or {}).get("test") if isinstance(report, dict) else None
+    note = ("Fine-tuned on the chameleon target in generated worlds." +
+            (f" Test mAP50 {test['mAP50']:.2f}, recall {test['recall']:.2f}." if isinstance(test, dict) and "mAP50" in test
+             else " Not trained yet, or no training report: run train_target_detector.py."))
+    return {"classes": {str(k): str(v) for k, v in classes.items()}, "source": str(CHAMELEON_REPORT.relative_to(ROOT)),
+            "note": note}
+
+
 def model_scope() -> dict:
     """The detector classes recorded by the vision handoff, so the page never claims more."""
     evidence = PLANNER / "handoff" / "evidence" / "inference_environment.json"
@@ -437,6 +456,7 @@ def search_generated_plan(action: str, options: dict, runs: Path) -> dict:
             "record": {"sources": {**planner_sources(), "scene": "generated"}, 
                       "world_file": "mission_planner_handoff/current_others/runtime_project/world.sdf",
                       "outputs": str(PLANNER / "mission_planner" / "outputs"),
+                      "model_scope": chameleon_scope(),
                       "note": "Uses generated world from world.sdf; detector trained on chameleons"}}
 
 
@@ -450,8 +470,10 @@ def search_generated_checks(action: str, options: dict) -> list:
                        "Copy drone.sdf to mission_planner_handoff/current_others/runtime_project/"),
             path_check("Inference environment `.venv-yolo`", PLANNER / ".venv-yolo" / "bin" / "python",
                        "bash handoff/tools/setup.sh (inside mission_planner_handoff)"),
-            path_check("Checkpoint `best_optimized.pt`", PLANNER / "model_weights" / "best_optimized.pt",
-                       "Train the chameleon detector and provision the checkpoint")]
+            path_check("Checkpoint `chameleon_best.pt`", PLANNER / "model_weights" / "chameleon_best.pt",
+                       "Train it with python3 train_target_detector.py, pin its SHA-256 in handoff/tools/provision.py, "
+                       "then python3 handoff/tools/provision.py --chameleon-weights /path/to/best.pt "
+                       "(inside mission_planner_handoff)")]
 
 
 SLAM_PACKAGES = ("drone_measurements", "drone_frontend", "slam_backend", "drone_slam_sim")
@@ -743,6 +765,7 @@ class LaunchManager:
                              "launch": self._refresh(launch).summary() if launch else None}
             if self.demos is DEMOS:
                 out["vision"]["model_scope"] = model_scope()
+                out["search_generated"]["model_scope"] = chameleon_scope()
                 out["search"]["sources"] = planner_sources()
                 out["combined"]["gap"] = COMBINED_GAP
                 goal = self.launches.get("px4:goal")

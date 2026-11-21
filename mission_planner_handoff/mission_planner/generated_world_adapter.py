@@ -217,6 +217,7 @@ class GeneratedWorldRegionMap:
         
         self.world = world_path
         self.sha = 'generated'  # No checksum validation for generated worlds
+        self.frame_id = 'gazebo_world_debug'  # TF frame for SDF debug mode
         self.regions = world_data['rooms']
         self.spawn = world_data['spawn']
         self.ceiling_z = world_data['ceiling_z']

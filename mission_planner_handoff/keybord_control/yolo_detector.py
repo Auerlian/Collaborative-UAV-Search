@@ -19,6 +19,10 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WEIGHTS = ROOT / "model_weights/best_optimized.pt"
+# Fine-tuned on the chameleon search target in generated worlds (train_target_detector.py at the repo root).
+CHAMELEON_WEIGHTS = ROOT / "model_weights/chameleon_best.pt"
+# Single-class checkpoints the detector accepts: MA52 figures, or the generated-world target.
+ACCEPTED_CLASSES = ({0: "game_figure"}, {0: "target"})
 DEFAULT_PYTHON = ROOT / ".venv-yolo/bin/python"
 
 
@@ -213,8 +217,9 @@ def worker(config: dict[str, Any]) -> None:
             raise RuntimeError("CUDA was requested but is unavailable in PyTorch. Use --device cpu for CPU inference.")
         model = YOLO(config["weights"])
         names = {int(k): str(v) for k, v in model.names.items()}
-        if model.task != "detect" or names != {0: "game_figure"}:
-            raise RuntimeError(f"Expected single-class detection weights for 0: game_figure. Loaded task={model.task}, classes={names}")
+        if model.task != "detect" or names not in ACCEPTED_CLASSES:
+            raise RuntimeError(f"Expected single-class detection weights for 0: game_figure or 0: target. "
+                               f"Loaded task={model.task}, classes={names}")
         options = dict(imgsz=config["imgsz"], conf=config["conf"], device=device, verbose=False, save=False)
         model.predict(np.zeros((480, 640, 3), dtype=np.uint8), **options)
         if device != "cpu":

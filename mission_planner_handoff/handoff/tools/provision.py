@@ -16,6 +16,9 @@ SCENE = 'Ma_EnvGen_52People_20261115'
 MANIFEST_SHA = 'ebcc021bf3ab383ce8908ccf2bea790215a710566e263c71894cf01814aebc6d'
 WEIGHT_SHA = 'bab589d77e071c0ae12cc046b619849f9b6cd02db8c9e6d92566dba3ab5fa30d'
 UAV_SHA = 'f4c8b374b66ea6b2d2ec5c8f2d2122302cd0e8bb3283a0e48ecadab931d390df'
+# The chameleon (generated-world target) checkpoint from train_target_detector.py. Paste the SHA-256 that
+# the training run prints once the checkpoint has been validated; until then --chameleon-weights refuses.
+CHAMELEON_WEIGHT_SHA = None
 
 
 def digest(path):
@@ -120,16 +123,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--scene', type=Path, help='Authorized MA52 package directory')
     parser.add_argument('--weights', type=Path, help='Authorized best_optimized.pt')
+    parser.add_argument('--chameleon-weights', type=Path,
+                        help='Validated chameleon checkpoint (best.pt from train_target_detector.py)')
     parser.add_argument('--regression-source', type=Path, help='Authorized historical assignment holding optional test inputs')
     args = parser.parse_args()
     if not any(vars(args).values()):
-        parser.error('Supply --scene, --weights, or --regression-source.')
+        parser.error('Supply --scene, --weights, --chameleon-weights, or --regression-source.')
     try:
         if args.scene:
             install_scene(args.scene)
         if args.weights:
             install_file(args.weights, ROOT / 'model_weights/best_optimized.pt', WEIGHT_SHA)
             print(f'YOLO checkpoint verified: {WEIGHT_SHA}.')
+        if args.chameleon_weights:
+            if not CHAMELEON_WEIGHT_SHA:
+                raise ValueError('CHAMELEON_WEIGHT_SHA is not pinned yet. Set it in handoff/tools/provision.py '
+                                 f'to the validated checkpoint\'s SHA-256: {digest(args.chameleon_weights)}')
+            install_file(args.chameleon_weights, ROOT / 'model_weights/chameleon_best.pt', CHAMELEON_WEIGHT_SHA)
+            print(f'Chameleon checkpoint verified: {CHAMELEON_WEIGHT_SHA}.')
+            # The run's report.json (dataset, settings, val/test metrics) sits two levels up from weights/best.pt.
+            # Install it beside the checkpoint for Mission Control, but only if it describes this checkpoint.
+            report = args.chameleon_weights.resolve().parents[1] / 'report.json'
+            if report.is_file() and json.loads(report.read_text()).get('checkpoint', {}).get('sha256') == CHAMELEON_WEIGHT_SHA:
+                shutil.copyfile(report, ROOT / 'model_weights/chameleon_best.json')
+                print('Training report installed: model_weights/chameleon_best.json.')
         if args.regression_source:
             install_fixtures(args.regression_source)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

@@ -298,6 +298,9 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 world_info.update(seed=scene_audit.get("seed"), ma_preparation=scene_audit)
                 shutil.copy2(launched_world, LOG_ROOT / f"{run_id}_{scene_selection}_launched.sdf")
             environment = os.environ.copy()
+            # For headless operation, use Qt offscreen platform to avoid display requirement
+            if args.no_gui:
+                environment["QT_QPA_PLATFORM"] = "offscreen"
             if scene_audit and "resource_roots" in scene_audit:
                 environment["GZ_SIM_RESOURCE_PATH"] = os.pathsep.join(scene_audit["resource_roots"] + [environment.get("GZ_SIM_RESOURCE_PATH", "")])
             gazebo_command = ["gz", "sim", "-r"]

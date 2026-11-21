@@ -301,6 +301,36 @@ image. The first real run should check:
 python3 capture_dataset.py targets --total 20 --splits train --used-seeds /tmp/test_seeds.txt --output /tmp/yolo_test
 ```
 
+### Training the detector
+
+`train_target_detector.py` fine-tunes Ma's `best_optimized.pt` on this dataset as it is: no reorganising, since the
+capture already writes YOLO labels, splits and `dataset.yaml`. It needs `ultralytics` (for example
+`mission_planner_handoff/.venv-yolo`) but not Gazebo, so the dataset can be copied to a machine with a GPU. It uses CUDA,
+then Apple MPS, then the CPU.
+
+```bash
+python3 train_target_detector.py --data dataset/targets/dataset.yaml --check    # counts and label checks only
+python3 train_target_detector.py --data dataset/targets/dataset.yaml            # 50 epochs, early stop after 10
+```
+
+Options: `--epochs`, `--patience`, `--imgsz` (640, the planner's default), `--batch` (lower it if memory runs out),
+`--device`, `--name`, `--base` (default `mission_planner_handoff/model_weights/best_optimized.pt`; `yolov8n.pt`
+starts from the public weights), and `--resume .../weights/last.pt` to carry on a stopped run.
+
+The run goes to `mission_runs/training/<name>/`. Its `report.json` holds the dataset counts, settings, versions,
+precision, recall, mAP50 and mAP50-95 on val and test, and the checkpoint's SHA-256. To install the checkpoint, paste
+that SHA-256 into `CHAMELEON_WEIGHT_SHA` in `mission_planner_handoff/handoff/tools/provision.py`, then, inside
+`mission_planner_handoff`:
+
+```bash
+python3 handoff/tools/provision.py --chameleon-weights ../mission_runs/training/chameleon_v1/weights/best.pt
+```
+
+This installs `model_weights/chameleon_best.pt` and the report beside it as `chameleon_best.json`. `start_search.sh
+--scene generated` then uses this checkpoint unless `--weights` is given, and Mission Control's Room Search (generated
+world) demo checks for it and shows its test metrics. The live detector accepts either `0: game_figure` (MA52) or
+`0: target`.
+
 ## Common problems
 
 | Message | Meaning | What to do |

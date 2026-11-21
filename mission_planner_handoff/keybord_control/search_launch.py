@@ -38,6 +38,7 @@ class SearchLaunch:
         if args.scene not in ('ma52', 'generated') or not args.detect:
             raise ValueError('The full search launcher requires --scene ma52 or --scene generated with --detect')
         self.scene = args.scene
+        self.weights = args.weights.expanduser().resolve()
         self.no_gui = args.no_gui
         self.config = load_project_config()
         self.domain = self.config['ros_domain_id']
@@ -69,7 +70,7 @@ class SearchLaunch:
         # Only require display when GUI is enabled
         if not self.no_gui and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
             raise RuntimeError('RViz and the camera window require a graphical display')
-        for f in ('.venv-yolo/bin/python','model_weights/best_optimized.pt','target_mapping/config.json',
+        for f in ('.venv-yolo/bin/python',self.weights,'target_mapping/config.json',
                   'mission_planner/config.yaml','target_mapping/config/3d_map_config.yaml',
                   'target_mapping/rviz/target_mapping_3d.rviz'):
             if not (PROJECT_ROOT/f).is_file():

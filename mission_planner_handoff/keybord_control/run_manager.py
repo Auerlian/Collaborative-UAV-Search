@@ -20,7 +20,7 @@ from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from .common import LOG_ROOT, PROJECT_ROOT, control_topic
+from .common import LOG_ROOT, PROJECT_ROOT, RUNTIME_ROOT, control_topic
 from .supervisor import STATUS_QOS
 
 
@@ -245,7 +245,10 @@ def run_all(args):
         node = Monitor()
         if search:
             search.preflight(node)
-        sim = start('simulation', ['simulate', '--scene', args.scene, '--drones', '1'])
+        sim_cmd = ['simulate', '--scene', args.scene, '--drones', '1']
+        if args.no_gui:
+            sim_cmd.append('--no-gui')
+        sim = start('simulation', sim_cmd)
         wait_for(sim_ready,120,'/clock, 640×480 RGB, CameraInfo, pose and supervisor from the same run')
         print('[run] /clock, 640×480 RGB, drone_0 pose and supervisor are ready.',flush=True)
         if args.scene=='ma52':
@@ -257,6 +260,7 @@ def run_all(args):
             backend_env = {}
             if args.scene == 'generated':
                 backend_env['GENERATED_WORLD_PATH'] = str((RUNTIME_ROOT / 'world.sdf').resolve())
+                backend_env['GENERATED_TARGET_MAPPING_CONFIG'] = 'target_mapping/config.json'
             start('backend',['bash','mission_planner/view.sh','live','--managed-backend',
                              str(search.out/'backend'),str(search.lock.fileno())],
                   app=False,pass_fds=(search.lock.fileno(),), env=backend_env)

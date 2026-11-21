@@ -58,7 +58,7 @@ class LaunchGlueTests(unittest.TestCase):
 
     def test_every_demo_reports_its_prerequisites(self):
         status = ml.LaunchManager(self.runs).status()
-        self.assertEqual(set(status), {"world", "vision", "search", "slam", "px4", "combined", "policy"})
+        self.assertEqual(set(status), {"world", "vision", "search", "search_generated", "slam", "px4", "combined", "policy"})
         for name, entry in ((k, v) for k, v in status.items() if k != "policy"):
             self.assertTrue(entry["checks"], name)
             for check in entry["checks"]:
@@ -72,6 +72,9 @@ class LaunchGlueTests(unittest.TestCase):
         names = [c["name"] for c in status["vision"]["checks"]]
         self.assertIn("Checkpoint `best_optimized.pt`", names)
         self.assertIn("MA52 scene", names)
+        generated = [c["name"] for c in status["search_generated"]["checks"]]
+        self.assertIn("Checkpoint `chameleon_best.pt`", generated)
+        self.assertEqual(status["search_generated"]["model_scope"]["classes"], {"0": "target"})
         self.assertIn("combined mission runner", status["combined"]["gap"])
 
     def test_world_preview_is_the_generator_output(self):
