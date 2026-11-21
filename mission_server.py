@@ -17,6 +17,9 @@ import json
 from pathlib import Path
 import re
 import secrets
+import shutil
+import subprocess
+from threading import Timer
 from urllib.parse import urlsplit
 import webbrowser
 
@@ -344,7 +347,28 @@ def main() -> int:
     print(f"Mission Control running at {url}\nRuns saved in {server.jobs.directory}\nCtrl+C to stop.",
           flush=True)
     if args.open:
-        webbrowser.open(url)
+        # Give the HTTP server a moment to enter its request loop before the
+        # desktop opener probes the URL (some openers issue a HEAD request).
+        def open_browser() -> None:
+            try:
+                for browser in ("firefox", "chromium", "chromium-browser", "google-chrome", "brave-browser"):
+                    executable = shutil.which(browser)
+                    if executable:
+                        subprocess.Popen([executable, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        return
+                gio = shutil.which("gio")
+                if gio:
+                    subprocess.run([gio, "open", url], check=True, capture_output=True, text=True, timeout=8)
+                    return
+                opened = webbrowser.open_new_tab(url)
+            except Exception as error:
+                detail = getattr(error, "stderr", None) or str(error)
+                print(f"Could not open a browser automatically: {detail.strip()}\nOpen {url} manually.", flush=True)
+                return
+            if not opened:
+                print(f"Could not find a browser to open automatically. Open {url} manually.", flush=True)
+
+        Timer(0.5, open_browser).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
