@@ -1,0 +1,72 @@
+{
+  "created_utc": "2026-11-22T08:52:08Z",
+  "dataset": {
+    "yaml": "/Users/lapslie/Documents/Codex/2026-10-01/can-x20/outputs/Robotics/Collaborative-UAV-Search-2/dataset/targets/dataset.yaml",
+    "splits": {
+      "train": {
+        "images": 2881,
+        "positives": 2362,
+        "negatives": 519,
+        "boxes": 2941,
+        "missing_labels": 0
+      },
+      "val": {
+        "images": 363,
+        "positives": 298,
+        "negatives": 65,
+        "boxes": 414,
+        "missing_labels": 0
+      },
+      "test": {
+        "images": 361,
+        "positives": 295,
+        "negatives": 66,
+        "boxes": 383,
+        "missing_labels": 0
+      }
+    }
+  },
+  "base": {
+    "path": "/Users/lapslie/Documents/Codex/2026-10-01/can-x20/outputs/Robotics/Collaborative-UAV-Search-2/mission_planner_handoff/model_weights/best_optimized.pt",
+    "sha256": "bab589d77e071c0ae12cc046b619849f9b6cd02db8c9e6d92566dba3ab5fa30d"
+  },
+  "settings": {
+    "epochs": 150,
+    "epochs_run": 150,
+    "patience": 30,
+    "imgsz": 640,
+    "batch": 16,
+    "seed": 0,
+    "resumed_from": null
+  },
+  "environment": {
+    "device": "mps",
+    "ultralytics": "8.4.216",
+    "torch": "2.15.0",
+    "python": "3.12.16",
+    "machine": "Darwin arm64"
+  },
+  "training_seconds": 14849,
+  "metrics": {
+    "val": {
+      "precision": 0.9718,
+      "recall": 0.9541,
+      "mAP50": 0.9709,
+      "mAP50_95": 0.8981
+    },
+    "test": {
+      "precision": 0.9918,
+      "recall": 0.9608,
+      "mAP50": 0.9893,
+      "mAP50_95": 0.9194
+    }
+  },
+  "checkpoint": {
+    "path": "/Users/lapslie/Documents/Codex/2026-10-01/can-x20/outputs/Robotics/Collaborative-UAV-Search-2/mission_runs/training/chameleon_v4/weights/best.pt",
+    "sha256": "77f3770638e6b0af0389b4024942a1049293fa50af0f00ba2fa1f731b5caadf2",
+    "bytes": 5459781,
+    "classes": {
+      "0": "target"
+    }
+  }
+}

@@ -18,7 +18,7 @@ WEIGHT_SHA = 'bab589d77e071c0ae12cc046b619849f9b6cd02db8c9e6d92566dba3ab5fa30d'
 UAV_SHA = 'f4c8b374b66ea6b2d2ec5c8f2d2122302cd0e8bb3283a0e48ecadab931d390df'
 # The chameleon (generated-world target) checkpoint from train_target_detector.py. Paste the SHA-256 that
 # the training run prints once the checkpoint has been validated; until then --chameleon-weights refuses.
-CHAMELEON_WEIGHT_SHA = '4a0d58fbd202e6d1be80aeaaa3500946cc960c702687f478227f209bafbb1f8e'
+CHAMELEON_WEIGHT_SHA = '77f3770638e6b0af0389b4024942a1049293fa50af0f00ba2fa1f731b5caadf2'
 
 
 def digest(path):
