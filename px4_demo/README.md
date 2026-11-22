@@ -1,6 +1,6 @@
 # PX4 waypoint demo
 
-This demo runs PX4 SITL with the PX4 team's X500 gimbal model and a 3D LiDAR in
+This demo runs PX4 SITL with the PX4 X500 (`gz_x500` airframe), a 3D LiDAR and a fixed room-search camera in
 Gazebo world. `start.py` supports one or three PX4 instances. By default it
 uses the fixed PX4 test room; `--world PATH` can select another SDF world that
 declares `drone_spawn_0` through the requested fleet size. For example, pass
@@ -68,9 +68,13 @@ nodes and simulator with Ctrl+C when the run is finished.
 The three-instance launcher has been smoke-checked for live RGB, camera-info,
 3D point clouds and PX4 DDS topics. PX4-Autopilot's base DDS table uses
 unsuffixed names, then adds `_v1` for message schemas with version 1, as in
-`/fmu/out/vehicle_status_v1` and `/fmu/out/vehicle_local_position_v1`. Its gimbal camera currently emits
-1280×720 images with `camera_link`; it does not yet match the search mapper's
-640×480 optical-frame contract. Live SLAM map construction while PX4 drones
+`/fmu/out/vehicle_status_v1` and `/fmu/out/vehicle_local_position_v1`. The camera is now the same fixed
+`rgbcam` as the room-search planner's drone (640×480, 1.2 rad FOV, pitched 0.35 rad down, 5 Hz) on
+`/drone_N/image` and `/drone_N/camera_info`, optical frame `drone_N/camera_optical_frame`. It replaced PX4's
+1280×720, 30 Hz gimbal camera, which nothing used and which made three drones too slow on a machine without a
+GPU. Waypoint goals take optional `use_yaw`/`yaw` (turn in place to a heading on arrival) and `direct` (a slow
+straight leg without 3D-VFH, for doorway centre lines), e.g.
+`{x: 1.0, y: 0.0, z: 1.2, use_yaw: true, yaw: 1.57}`. Live SLAM map construction while PX4 drones
 move, generated-world flight and search, coordinated PX4 navigation and the
 task-executing Combined Mission path need further integration. The current
 Combined Mission setup only launches PX4 and SLAM sensors.
