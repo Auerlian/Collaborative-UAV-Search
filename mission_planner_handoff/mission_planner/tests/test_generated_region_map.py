@@ -45,6 +45,20 @@ class GeneratedRegionMapTests(unittest.TestCase):
         if decision['selected']:
             self.assertEqual(self.grid.region_at(decision['selected']['xyz']), self.grid.region)
 
+    def test_hover_against_a_wall_blocks_with_an_operator_reason(self):
+        # 2026-11-22 VM run: the operator flew to 0.45 m from a wall (margin 0.48 m) and every view
+        # was rejected as no_safe_direct_segment with no explanation. The decision must say why.
+        from mission_planner.waypoint_geometry import Clearance
+        planner, clearance = Planner(self.grid), Clearance(self.grid)
+        (x0, y0), (x1, y1) = self.grid.regions[self.grid.region]['bounds']
+        centre = [(x0 + x1) / 2, (y0 + y1) / 2, 1.0]
+        near_wall = [(x0 + x1) / 2, y1 - .45, 1.0]
+        decision, _ = planner.decide(near_wall, 0, clearance=clearance, enforce_budget=False)
+        self.assertEqual(decision['state'], 'BLOCKED')
+        self.assertIn('of a wall or obstacle', decision['blocked_reason'])
+        decision, _ = planner.decide(centre, 0, clearance=clearance, enforce_budget=False)
+        self.assertIsNone(decision['blocked_reason'])
+
     def test_room_view_keeps_world_geometry(self):
         other = next(rid for rid in self.grid.regions if rid != self.grid.region)
         view = self.grid.for_region(other)
