@@ -275,10 +275,13 @@
     viewVision() {
       const s = this.status && this.status.vision;
       const scope = s && s.model_scope;
-      return this.page('vision', 'Runs mission_planner_handoff/run_ma52.sh: MA52 scene, one drone, manual flight and live detection.',
-        ['Gazebo with the MA52 indoor scene and one drone.', 'The native camera window with bounding boxes, class labels and confidence.', 'Saved images under mission_planner_handoff/raw_photo/session_*/ (Space).'],
+      const generated = s && s.scene === 'generated';
+      return this.page('vision', generated
+          ? 'MA52 is not provisioned, so this flies the generated world (runtime_project/world.sdf) with the chameleon detector: one drone, manual flight and live detection.'
+          : 'Runs mission_planner_handoff/run_ma52.sh: MA52 scene, one drone, manual flight and live detection.',
+        [generated ? 'Gazebo with the generated world and one drone.' : 'Gazebo with the MA52 indoor scene and one drone.', 'The native camera window with bounding boxes, class labels and confidence.', 'Saved images under mission_planner_handoff/raw_photo/session_*/ (Space).'],
         [h('section', {class: 'panel'}, h('h2', {}, 'Detector scope'), scope ? kv([['Classes', Object.entries(scope.classes).map(([k, v]) => `${k}: ${v}`).join(', ')], ['Recorded in', scope.source], ['Limit', scope.note]]) : h('p', {class: 'muted'}, 'Reading…')),
-          h('section', {class: 'panel'}, h('h2', {}, 'Start and fly'), this.controls('vision', 'start', {}, 'Start MA52 with detection'),
+          h('section', {class: 'panel'}, h('h2', {}, 'Start and fly'), this.controls('vision', 'start', {}, generated ? 'Start the generated world with detection' : 'Start MA52 with detection'),
             h('p', {class: 'small'}, 'Wait for the camera window, click it, then use these keys:'), this.keyTable(KEYS_MA52),
             h('p', {class: 'small muted'}, 'Stop lands the drone through the launcher\'s Ctrl+C path and closes Gazebo. Allow up to a minute for the landing confirmation.')),
           this.launchPanel('vision')]);
@@ -286,12 +289,16 @@
 
     viewSearch() {
       const s = this.status && this.status.search; const entry = this.logs.search; const result = entry && entry.result;
-      const sources = s && s.sources;
-      return this.page('search', 'Runs mission_planner_handoff/start_search.sh: the validated MA52 setup with the room-search planner, target mapping, RViz and the camera window.',
+      const sources = s && s.sources; const generated = s && s.scene === 'generated';
+      return this.page('search', generated
+          ? 'Runs mission_planner_handoff/start_search.sh --scene generated: the generated world (World & Dataset) with the room-search planner, chameleon target mapping, RViz and the camera window. The MA52 scene is not provisioned, so the card uses the generated world.'
+          : 'Runs mission_planner_handoff/start_search.sh: the validated MA52 setup with the room-search planner, target mapping, RViz and the camera window.',
         ['The camera window (controls below) and RViz with room coverage, search priorities, the current viewpoint and target observations.', 'A completion badge in the camera window and "COVERAGE COMPLETE" in RViz when the room is done.', 'Results in mission_planner_handoff/mission_planner/outputs/search_*/.'],
         [h('section', {class: 'panel'}, h('h2', {}, 'Pose and map sources'), sources ? kv([['Pose', sources.pose_source], ['Map', sources.map_source], ['ROS domain', sources.ros_domain_id], ['Note', sources.note]]) : h('p', {class: 'muted'}, 'Reading…')),
-          h('section', {class: 'panel'}, h('h2', {}, 'Start, pause and cancel'), this.controls('search', 'start', {}, 'Start room search setup'),
-            h('p', {class: 'small'}, 'Wait for MANUAL READY, click the camera window, then:'), this.keyTable(KEYS_SEARCH)),
+          h('section', {class: 'panel'}, h('h2', {}, 'Start, pause and cancel'), this.controls('search', 'start', {}, generated ? 'Start room search in the generated world' : 'Start room search setup'),
+            h('p', {class: 'small'}, 'Wait for MANUAL READY, click the camera window, then:'), this.keyTable(KEYS_SEARCH),
+            h('p', {class: 'small'}, h('strong', {}, 'Keep the camera window focused while the search runs. '),
+              'H only starts, and the search only continues, while that window has focus (an operator-presence check). Clicking another window, RViz included, stops the search; the reason appears in the camera window and in RViz\'s map key. Watch RViz without clicking it; after a stop, click the camera window and press H to search again. Wait for a steady hover after T before pressing H.')),
           h('section', {class: 'panel'}, h('h2', {}, 'Search result'), result && result.output ? kv([['Output folder', result.output], ['Planner state', result.state], ['Coverage', typeof result.coverage === 'number' ? `${(result.coverage * 100).toFixed(1)} %` : '—'],
             ['Room', result.region], ['Reason', result.reason], ['Map / frame', `${result.map_source || '—'} / ${result.frame || '—'}`], ['Launcher stages', (result.stages || []).join(' → ')]]) : h('p', {class: 'muted'}, 'No search folder from this launch yet.')),
           this.launchPanel('search')]);
