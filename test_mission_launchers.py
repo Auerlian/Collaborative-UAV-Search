@@ -145,6 +145,26 @@ class LaunchGlueTests(unittest.TestCase):
             with self.assertRaises(ml.LaunchError):
                 manager.start("world", "dataset", {"plan_only": True, **bad})
 
+    def test_slow_machine_uses_the_light_lidar(self):
+        px4 = self.runs / "PX4-Autopilot"
+        (px4 / "Tools" / "simulation" / "gz").mkdir(parents=True)
+        def lidar(plan, step):
+            argv = next(s.argv for s in plan["steps"] if s.name == step)
+            return argv[argv.index("--lidar") + 1] if "--lidar" in argv else "full"
+        for detected in (True, False):
+            with mock.patch.object(ml, "software_rendering", return_value=detected):
+                auto = ml.px4_plan("start", {"px4_dir": str(px4)}, self.runs)
+                self.assertEqual(lidar(auto, "px4_world"), "light" if detected else "full")
+                self.assertEqual(auto["record"]["lidar"], "light" if detected else "full")
+                combined = ml.combined_plan("setup", {"drones": 1, "px4_dir": str(px4), "seed_mode": "explicit", "seed": 3},
+                                            self.runs)
+                self.assertEqual(lidar(combined, "px4_fleet"), "light" if detected else "full")
+                for forced in (True, False):
+                    plan = ml.px4_plan("start", {"px4_dir": str(px4), "slow_machine": forced}, self.runs)
+                    self.assertEqual(lidar(plan, "px4_world"), "light" if forced else "full")
+        with self.assertRaises(ml.LaunchError):
+            ml.px4_plan("start", {"px4_dir": str(px4), "slow_machine": "yes"}, self.runs)
+
     def test_unsupported_inputs_are_refused_before_launch(self):
         manager = ml.LaunchManager(self.runs)
         cases = [("world", "view", {"world_file": "../../etc/passwd"}), ("world", "view", {"world_file": "world-seed1.sdf"}),

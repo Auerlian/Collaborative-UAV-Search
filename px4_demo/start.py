@@ -95,7 +95,41 @@ def ensure_px4_world_systems(world):
         world.insert(insertion, coordinates)
 
 
-def make_world(model_path, count, base_idx=0, source_world=None):
+# Lidar profiles for the PX4 drone's 3D lidar. `full` is drone.sdf as validated (512x64 at 10 Hz). On a
+# machine without a GPU (e.g. the lab VM) Gazebo renders `full` at only 0.5-1.2 Hz, so SLAM poses go stale
+# and drone_flight rejects every goal; `light` (256x16 at 5 Hz, same field of view and range) renders at
+# ~4 Hz there, which keeps the SLAM pose inside drone_flight's unchanged 0.5 s freshness limit.
+# `light` also renders the room-search camera at 2 Hz instead of 5: with three drones on the lab VM the
+# cameras roughly halved the lidar/SLAM rates, and the mission only needs a recent frame at each viewpoint.
+LIDAR_PROFILES = {'full': None, 'light': {'horizontal': 256, 'vertical': 16, 'update_rate': 5, 'camera_rate': 2}}
+
+
+def apply_lidar_profile(model, profile='full'):
+    """Set the 3D lidar's resolution and rate on a drone <model> element for the chosen profile."""
+    if profile not in LIDAR_PROFILES:
+        raise ValueError(f'unknown lidar profile {profile!r}')
+    settings = LIDAR_PROFILES[profile]
+    if settings is None:
+        return model
+    lidar = model.find(".//sensor[@name='lidar_3d']")
+    if lidar is None:
+        raise ValueError('The drone SDF has no lidar_3d sensor')
+    lidar.find('update_rate').text = str(settings['update_rate'])
+    lidar.find('lidar/scan/horizontal/samples').text = str(settings['horizontal'])
+    lidar.find('lidar/scan/vertical/samples').text = str(settings['vertical'])
+    camera = model.find(".//sensor[@name='rgbcam']")
+    if camera is not None and 'camera_rate' in settings:
+        camera.find('update_rate').text = str(settings['camera_rate'])
+    return model
+
+
+def spawn_source(world_path: Path) -> Path | None:
+    """The fixed test room declares no drone_spawn frames and uses the default start poses (None);
+    any other world, such as a generated one, must declare drone_spawn_0..N."""
+    return None if world_path.resolve() == (ROOT / 'test_room.sdf').resolve() else world_path
+
+
+def make_world(model_path, count, base_idx=0, source_world=None, lidar='full'):
     """Insert PX4 models at a world's declared spawn frames."""
     tree = ET.parse(source_world or ROOT / 'test_room.sdf')
     world = tree.getroot().find('world')
@@ -103,7 +137,7 @@ def make_world(model_path, count, base_idx=0, source_world=None):
     base_name = f'drone_{base_idx}'
     if model is None or model.get('name') != base_name:
         raise ValueError(f'The drone SDF must contain a model named {base_name}')
-    template = ET.tostring(model, encoding='unicode')
+    template = ET.tostring(apply_lidar_profile(model, lidar), encoding='unicode')
     # Generated worlds name their safe start poses; the fixed room has none and uses the default.
     spawns = {frame.get('name'): frame.findtext('pose') for frame in world.findall('frame')}
     for offset in range(count):
@@ -220,7 +254,10 @@ def main():
                         help='use an agent started separately instead of managing one here')
     parser.add_argument('--xrce-port', type=int, default=8888,
                         help='UDP port for the PX4 uXRCE-DDS agent (default: 8888)')
-    parser.add_argument('--drone-type', default='gz_x500_gimbal')
+    parser.add_argument('--drone-type', default='gz_x500',
+                        help='PX4 airframe (default gz_x500: drone.sdf has a fixed camera, no gimbal)')
+    parser.add_argument('--lidar', choices=sorted(LIDAR_PROFILES), default='full',
+                        help='3D lidar profile: full (512x64 at 10 Hz) or light (256x16 at 5 Hz, for machines without a GPU)')
     args = parser.parse_args()
     if not shutil.which('gz') or not shutil.which('ros2'):
         parser.error('Run in Ubuntu with Gazebo installed and ROS 2 Jazzy sourced.')
@@ -256,7 +293,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='robotics-starter-') as folder:
             launched_world = Path(folder) / 'world.sdf'
-            make_world(model_path, args.drones, base_idx, source_world).write(launched_world, encoding='unicode')
+            make_world(model_path, args.drones, base_idx, spawn_source(source_world), lidar=args.lidar).write(launched_world, encoding='unicode')
             processes.append(subprocess.Popen(
                 ['gz', 'sim', '-r'] + (['-s'] if args.no_gui else [])
                 + (['--render-engine', args.render_engine] if args.render_engine else []) + [str(launched_world)], env=env))

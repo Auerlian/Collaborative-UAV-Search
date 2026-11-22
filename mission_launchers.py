@@ -561,6 +561,12 @@ PX4_PACKAGES = ("drone_measurements", "drone_frontend", "slam_backend", "px4_msg
 ACTION_TYPE = "custom_action_interfaces/action/TargetSetpointCoordinates"
 
 
+def software_rendering() -> bool:
+    """True on Linux with no GPU render node (/dev/dri/renderD*), e.g. the lab VM, where Gazebo renders with
+    llvmpipe on the CPU. The PX4 and Combined cards then default to the light lidar (see px4_demo/start.py)."""
+    return platform.system() == "Linux" and not any(Path("/dev/dri").glob("renderD*"))
+
+
 def px4_dir(options: dict) -> Path:
     value = options.get("px4_dir", "")
     if value in (None, ""):
@@ -574,21 +580,24 @@ def px4_dir(options: dict) -> Path:
 
 def px4_plan(action: str, options: dict, runs: Path) -> dict:
     if action == "start":
-        options = only(options, {"px4_dir", "gazebo_gui"})
+        options = only(options, {"px4_dir", "gazebo_gui", "slow_machine"})
         folder = px4_dir(options)
+        slow = flag(options, "slow_machine", software_rendering())
         if not (folder / "Tools" / "simulation" / "gz").is_dir():
             raise LaunchError(f"PX4 Gazebo sources are missing from {folder}")
         gui = flag(options, "gazebo_gui", True)
         domain = ros_domains()["px4"]
         env = isolated(domain, None)  # px4_demo/start.py chooses its own Gazebo partition (robotics_starter_<pid>).
         return {"steps": [
-            Step("px4_world", ["python3", "px4_demo/start.py", "--px4-dir", str(folder)] + ([] if gui else ["--no-gui"]),
+            Step("px4_world", ["python3", "px4_demo/start.py", "--px4-dir", str(folder)] + ([] if gui else ["--no-gui"])
+                 + (["--lidar", "light"] if slow else []),
                  ros=True, delay_s=1, stop_timeout_s=30, env=env),
             Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py", "rviz:=false"], ros=True, delay_s=15, env=env),
             Step("rviz", ["rviz2", "-d", str(SLAM_RVIZ), "--ros-args", "-p", "use_sim_time:=true"], ros=True, delay_s=2, env=env),
             Step("navigator", ["ros2", "run", "drone_flight", "drone_flight"], ros=True, delay_s=5, env=env),
         ], "resources": {f"ros-domain:{domain}", "udp-port:8888", "px4-sitl:0"},
-            "record": {"px4_dir": str(folder), "gazebo_gui": gui, "ros_domain": domain}}
+            "record": {"px4_dir": str(folder), "gazebo_gui": gui, "slow_machine": slow,
+                       "lidar": "light" if slow else "full", "ros_domain": domain}}
     if action == "goal":
         options = only(options, {"x", "y", "z"})
         goal = {k: number(options, k, -100.0, 100.0, 0.0) for k in ("x", "y")}
@@ -606,6 +615,9 @@ def px4_checks(action: str, options: dict) -> list:
     checks = [linux(), ros_installed(), ros_tool("gz", "sudo apt install ros-jazzy-ros-gz"), built(*PX4_PACKAGES)]
     if action == "start":
         agent = shutil.which("MicroXRCEAgent") or str(Path.home() / ".local" / "bin" / "MicroXRCEAgent")
+        slow = software_rendering()
+        checks.append(Check("Graphics", True, "no GPU found: the light lidar (256x16 at 5 Hz) is used by default" if slow
+                            else "GPU render node found: the full lidar (512x64 at 10 Hz) is used by default"))
         checks += [Check("MicroXRCEAgent", Path(agent).is_file(), agent,
                          "Build the vendored ros2_ws/src/Micro-XRCE-DDS-Agent with CMake and install it"),
                    ros_package("octomap_server", "ros-jazzy-octomap-server"), display()]
@@ -862,6 +874,7 @@ class LaunchManager:
                 out["search"]["scene"] = vision_scene({})
                 out["search"]["model_scope"] = model_scope() if vision_scene({}) == "ma52" else chameleon_scope()
                 out["combined"]["gap"] = COMBINED_GAP
+                out["px4"]["software_rendering"] = out["combined"]["software_rendering"] = software_rendering()
                 goal = self.launches.get("px4:goal")
                 out["px4"]["goal"] = self._refresh(goal).summary() if goal else None
                 out["policy"] = {"ros_domains": ros_domains(),
