@@ -70,8 +70,38 @@ class LaunchGlueTests(unittest.TestCase):
         self.assertEqual(status["search"]["sources"]["pose_source"], "gazebo_ground_truth")
         self.assertEqual(status["search"]["sources"]["map_source"], "sdf_debug")
         names = [c["name"] for c in status["vision"]["checks"]]
-        self.assertIn("Checkpoint `best_optimized.pt`", names)
-        self.assertIn("MA52 scene", names)
+        # Vision flies MA52 when its scene is provisioned, otherwise the generated world (no extra setup).
+        if status["vision"]["scene"] == "ma52":
+            self.assertEqual(status["vision"]["model_scope"]["classes"], {"0": "game_figure"})
+            self.assertIn("Checkpoint `best_optimized.pt`", names)
+            self.assertIn("MA52 scene", names)
+        else:
+            self.assertEqual(status["vision"]["model_scope"]["classes"], {"0": "target"})
+            self.assertIn("Checkpoint `chameleon_best.pt`", names)
+            self.assertNotIn("MA52 scene", names)
+        with mock.patch.object(ml, "MA52_SCENE", self.runs / "missing.json"):
+            plan = ml.vision_plan("start", {}, self.runs)
+            self.assertEqual(plan["record"]["scene"], "generated")
+            self.assertIn("--scene generated", ml.shell_text(plan["steps"][0]))
+            self.assertIn("chameleon_best.pt", ml.shell_text(plan["steps"][0]))
+        marker = self.runs / "checksums.json"
+        marker.write_text("{}")
+        with mock.patch.object(ml, "MA52_SCENE", marker):
+            plan = ml.vision_plan("start", {}, self.runs)
+            self.assertEqual(plan["record"]["scene"], "ma52")
+            self.assertEqual(plan["steps"][0].argv, ["bash", "run_ma52.sh"])
+        self.assertEqual(ml.vision_plan("start", {"scene": "generated"}, self.runs)["record"]["scene"], "generated")
+        # Room Search follows the same rule, so its Home button works without MA52.
+        with mock.patch.object(ml, "MA52_SCENE", self.runs / "missing.json"):
+            plan = ml.search_plan("start", {}, self.runs)
+            self.assertEqual(plan["record"]["scene"], "generated")
+            self.assertEqual(plan["steps"][0].argv, ["bash", "start_search.sh", "--scene", "generated"])
+            self.assertNotIn("MA52 scene", [c.name for c in ml.search_checks("start", {})])
+        with mock.patch.object(ml, "MA52_SCENE", marker):
+            plan = ml.search_plan("start", {}, self.runs)
+            self.assertEqual(plan["record"]["scene"], "ma52")
+            self.assertEqual(plan["steps"][0].argv, ["bash", "start_search.sh"])
+        self.assertEqual(status["search"]["scene"], status["vision"]["scene"])
         generated = [c["name"] for c in status["search_generated"]["checks"]]
         self.assertIn("Checkpoint `chameleon_best.pt`", generated)
         self.assertEqual(status["search_generated"]["model_scope"]["classes"], {"0": "target"})

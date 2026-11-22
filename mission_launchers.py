@@ -442,27 +442,59 @@ def ma52_resources() -> set:
             "lock:MA52 simulator (current_others/logs/simulate.lock)"}
 
 
+MA52_SCENE = PLANNER / "Ma_EnvGen_52People_20261115" / "checksums.json"
+
+
+def vision_scene(options: dict) -> str:
+    """`auto` flies MA52 when its scene is provisioned, otherwise the generated world with the chameleon detector."""
+    scene = choice(options, "scene", ("auto", "ma52", "generated"), "auto")
+    if scene == "auto":
+        return "ma52" if MA52_SCENE.is_file() else "generated"
+    return scene
+
+
 def vision_plan(action: str, options: dict, runs: Path) -> dict:
     if action != "start":
         raise LaunchError(f"Unknown action {action}")
-    only(options, set())
-    return {"steps": [Step("ma52", ["bash", "run_ma52.sh"], cwd=PLANNER, stop_timeout_s=90)], "resources": ma52_resources(),
-            "record": {"model_scope": model_scope(), "outputs": str(PLANNER / "raw_photo")}}
+    scene = vision_scene(only(options, {"scene"}))
+    if scene == "ma52":
+        step = Step("ma52", ["bash", "run_ma52.sh"], cwd=PLANNER, stop_timeout_s=90)
+        scope = model_scope()
+    else:
+        # Manual flight with live detection in runtime_project/world.sdf (what start_search.sh --scene generated
+        # flies, without the planner): Gazebo, keyboard and the camera window with the chameleon checkpoint.
+        step = Step("generated", ["python3", "main.py", "run", "--scene", "generated", "--drones", "1", "--detect",
+                                  "--weights", "model_weights/chameleon_best.pt"], cwd=PLANNER, ros=True, stop_timeout_s=90)
+        scope = chameleon_scope()
+    return {"steps": [step], "resources": ma52_resources(),
+            "record": {"scene": scene, "model_scope": scope, "outputs": str(PLANNER / "raw_photo")}}
 
 
 def vision_checks(action: str, options: dict) -> list:
-    return [linux(), ros_installed(), ros_tool("gz", "sudo apt install ros-jazzy-ros-gz"), display(), *planner_assets()]
+    base = [linux(), ros_installed(), ros_tool("gz", "sudo apt install ros-jazzy-ros-gz"), display()]
+    if vision_scene(options) == "ma52":
+        return base + planner_assets()
+    return base + [check for check in search_generated_checks(action, options) if check.name not in {c.name for c in base}
+                   and not check.name.startswith("`rviz2`")]
 
 
 def search_plan(action: str, options: dict, runs: Path) -> dict:
+    """Room Search card. Like Vision, `scene` auto runs MA52 when it is provisioned, else the generated world,
+    so the Home button works without the MA52 scene (it used to report "MA52 scene missing" and stop there)."""
     if action != "start":
         raise LaunchError(f"Unknown action {action}")
-    only(options, set())
+    scene = vision_scene(only(options, {"scene"}))
+    if scene == "generated":
+        plan = search_generated_plan(action, {}, runs)
+        plan["record"]["scene"] = "generated"
+        return plan
     return {"steps": [Step("search", ["bash", "start_search.sh"], cwd=PLANNER, stop_timeout_s=90)], "resources": ma52_resources(),
-            "record": {"sources": planner_sources(), "outputs": str(PLANNER / "mission_planner" / "outputs")}}
+            "record": {"scene": "ma52", "sources": planner_sources(), "outputs": str(PLANNER / "mission_planner" / "outputs")}}
 
 
 def search_checks(action: str, options: dict) -> list:
+    if vision_scene(options) == "generated":
+        return search_generated_checks(action, options)
     return [linux(), ros_installed(), ros_tool("gz", "sudo apt install ros-jazzy-ros-gz"),
             ros_tool("rviz2", "sudo apt install ros-jazzy-desktop"), display(), *planner_assets()]
 
@@ -823,9 +855,12 @@ class LaunchManager:
                              "checks": checks, "ready": all(c["ok"] for c in checks),
                              "launch": self._refresh(launch).summary() if launch else None}
             if self.demos is DEMOS:
-                out["vision"]["model_scope"] = model_scope()
+                out["vision"]["model_scope"] = model_scope() if vision_scene({}) == "ma52" else chameleon_scope()
+                out["vision"]["scene"] = vision_scene({})
                 out["search_generated"]["model_scope"] = chameleon_scope()
                 out["search"]["sources"] = planner_sources()
+                out["search"]["scene"] = vision_scene({})
+                out["search"]["model_scope"] = model_scope() if vision_scene({}) == "ma52" else chameleon_scope()
                 out["combined"]["gap"] = COMBINED_GAP
                 goal = self.launches.get("px4:goal")
                 out["px4"]["goal"] = self._refresh(goal).summary() if goal else None
