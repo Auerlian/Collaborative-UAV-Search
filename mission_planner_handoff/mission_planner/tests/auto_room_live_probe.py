@@ -83,7 +83,8 @@ def main():
         if s.get('run_id') != r['run_id'] or not s.get('room_session_id'):
             return
         sid=s['room_session_id']
-        if s.get('frame_id')!='gazebo_world_debug' or s.get('map_source')!='sdf_debug' or s.get('pose_source')!='gazebo_ground_truth':
+        frames = {('gazebo_world_debug','sdf_debug'), ('map','generated_sdf')}  # MA52, generated worlds
+        if (s.get('frame_id'),s.get('map_source')) not in frames or s.get('pose_source')!='gazebo_ground_truth':
             return
         old=rooms.get(sid,{})
         if (old.get('state'),old.get('reason'),old.get('waypoints_completed')) != (s['state'],s.get('reason'),s.get('waypoints_completed')):
