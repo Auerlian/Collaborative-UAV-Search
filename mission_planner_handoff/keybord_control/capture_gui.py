@@ -526,7 +526,10 @@ class CaptureWindow(QWidget):
     def receive_auto_room(self, packet: dict[str, Any]) -> None:
         if not self.active_run_id or packet.get("run_id") != self.active_run_id:
             return
-        if (packet.get("frame_id") != "gazebo_world_debug" or packet.get("map_source") != "sdf_debug"
+        # MA52 runs plan in gazebo_world_debug from the audited SDF; generated worlds plan in map.
+        generated = (self.run_info.get("world") or {}).get("selection") == "generated"
+        expected = ("map", "generated_sdf") if generated else ("gazebo_world_debug", "sdf_debug")
+        if ((packet.get("frame_id"), packet.get("map_source")) != expected
                 or packet.get("pose_source") != "gazebo_ground_truth" or self.clock_rewind_pending):
             return
         session = packet.get("room_session_id")
@@ -1197,10 +1200,29 @@ class CaptureWindow(QWidget):
         if now - frame.received_monotonic > self.image_max_age:
             return frame, None, "STALE CAMERA"
         snapshot = self.detector.snapshot()
-        if snapshot and now - snapshot[0].received_monotonic <= min(0.75, self.image_max_age):
+        live = min(0.75, self.image_max_age)
+        if snapshot and now - snapshot[0].received_monotonic <= self._detection_age_budget(live):
             source, result = snapshot
-            return source, result, "" if result["detections"] else "No detection"
+            behind = now - source.received_monotonic
+            if not result["detections"]:
+                return source, result, "No detection"
+            # CPU inference (e.g. the lab VM, ~350 ms per frame) delivers boxes ~1 s after their frame. The boxes
+            # stay on their own source frame; say how far behind it is rather than hiding every box.
+            return source, result, f"Detections {behind:.1f} s behind" if behind > live else ""
         return frame, None, "LOADING YOLO" if self.detector.status == "LOADING" else "STALE DETECTION"
+
+    def _detection_age_budget(self, live: float) -> float:
+        """How old a detected frame may be and still be shown: `live` on fast hardware, longer when inference is slow."""
+        try:
+            metrics = self.detector.metrics()
+            latency = float(metrics.get("inference_latency_ms_mean") or 0.0) / 1000.0
+            rate = float(metrics.get("detection_fps") or 0.0)
+        except (AttributeError, TypeError, ValueError):
+            return live
+        if not math.isfinite(latency) or latency <= 0.0:
+            return live
+        # One inference in flight plus up to two detection intervals of queueing, never more than 2 s.
+        return min(2.0, max(live, latency + 2.0 / max(rate, 0.5)))
 
     def render_display(self) -> None:
         """Show only the RGB frame, fully contained at its original aspect ratio."""
