@@ -2,6 +2,7 @@ import rclpy
 from rclpy.node import Node
 from dataclasses import dataclass
 import time
+from collections import deque
 import numpy as np
 import gtsam
 from drone_measurements.msg import Keyframe as KeyframeMsg
@@ -62,6 +63,9 @@ class SlamBackendNode(Node):
         self._last_octomap_stamp_ns = 0
         self._last_octomap_reset_time = float('-inf')
         self._octomap_reset_pending = False
+        # Keyframes produced before octomap_server subscribes (see send_or_hold_keyframe).
+        self._octomap_waiting = []
+        self.create_timer(1.0, self._flush_waiting_octomap)
         default_spawns = {
             'drone1': [0.0, 0.0, 0.0, 0.0],
             'drone2': [20.0, 0.0, 0.0, 0.0],
@@ -480,10 +484,34 @@ class SlamBackendNode(Node):
         )
         self.map_dirty = False
 
+    def send_or_hold_keyframe(self, kf: Keyframe):
+        """
+        Send a keyframe to OctoMap, or hold it until octomap_server subscribes.
+
+        /octomap_cloud_in is volatile: a keyframe published before octomap_server (started by the
+        same launch) has subscribed is lost. A hovering drone makes no further keyframes, so the
+        occupancy map stayed empty and drone_flight rejected every goal ("no occupied-cell map
+        snapshot"), seen on the lab VM 2026-11-22.
+        """
+        if self.octomap_cloud_pub.get_subscription_count() == 0:
+            self._octomap_waiting.append(kf)
+            return
+        self.send_keyframe_to_octomap(kf, self.next_octomap_stamp())
+
+    def _flush_waiting_octomap(self):
+        """Send held keyframes, oldest first, once octomap_server is subscribed."""
+        if not self._octomap_waiting or self.octomap_cloud_pub.get_subscription_count() == 0:
+            return
+        waiting, self._octomap_waiting = self._octomap_waiting, []
+        for kf in waiting:
+            self.send_keyframe_to_octomap(kf, self.next_octomap_stamp())
+
     def send_keyframe_to_octomap(self, kf: Keyframe, stamp_msg):
         """Publish a keyframe cloud with its optimized pose for octomap."""
         pose_matrix = self.current_estimate.atPose3(kf.gtsam_key).matrix()
 
+    def send_points_to_octomap(self, pose_matrix, points, stamp_msg):
+        """Publish a base_link cloud for octomap, with map -> octomap_sensor set to its pose."""
         transform_message = TransformStamped()
         transform_message.header.stamp = stamp_msg
         transform_message.header.frame_id = 'map'
@@ -503,7 +531,7 @@ class SlamBackendNode(Node):
         cloud_header.frame_id = 'octomap_sensor'
         cloud = point_cloud2.create_cloud_xyz32(
             cloud_header,
-            np.asarray(kf.points).reshape((-1, 3)),
+            np.asarray(points).reshape((-1, 3)),
         )
         self.octomap_cloud_pub.publish(cloud)
 
