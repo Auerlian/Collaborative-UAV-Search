@@ -66,6 +66,61 @@ def map_scan_pose(map_to_odom, odom_pose):
     return map_to_odom @ odom_pose
 
 
+def floor_height(points_base, rotation_map_base, min_points=40):
+    """
+    Return the drone's height above the floor seen in a keyframe scan, or None if no floor is seen.
+
+    KISS-ICP drifts in height along corridors: the walls do not fix z and the floor is seen only
+    ahead. Replaying one SLAM-card flight gave 1.07 m of vertical error (and 4000 map cells below
+    the floor) where the live run, which dropped more scans, gave 0.16 m. The floor is flat in
+    these worlds, so its height in the scan is an absolute measurement of z.
+
+    The scan is levelled with the keyframe's attitude (its roll and pitch stay within 3 degrees of
+    the truth), and the floor is the largest horizontal plane below the drone. It is seen from
+    the ground too, so the first keyframe (held by the spawn prior) sets the floor height.
+    """
+    points = np.asarray(points_base, dtype=np.float64).reshape((-1, 3))
+    level = points @ np.asarray(rotation_map_base, dtype=np.float64).T
+    below = level[level[:, 2] < -0.05]
+    if len(below) < min_points:
+        return None
+    # The largest plane below a drone in a small room is often a wall: set walls aside and look
+    # again (Gazebo deploy 2026-11-23: a drone hovering 1.4 m up was never given its floor).
+    for _ in range(4):
+        if len(below) < min_points:
+            return None
+        cloud = o3d.geometry.PointCloud()
+        cloud.points = o3d.utility.Vector3dVector(below)
+        plane, inliers = cloud.segment_plane(distance_threshold=0.05, ransac_n=3, num_iterations=200)
+        if len(inliers) < min_points:
+            return None
+        normal = np.asarray(plane[:3]) / np.linalg.norm(plane[:3])
+        if abs(normal[2]) >= 0.98:
+            return float(-np.mean(below[inliers, 2]))
+        below = np.delete(below, inliers, axis=0)
+    return None
+
+
+def floor_prior(guess, floor_z, height, gate=0.5):
+    """
+    Return the map z a floor sighting implies for a keyframe, or None to skip it.
+
+    The sighting is skipped when it disagrees with the odometry guess by more than the gate,
+    which is far more than drift between two keyframes: the plane is then a table or a bed.
+    """
+    if height is None or floor_z is None:
+        return None
+    z = floor_z + height
+    return z if abs(z - guess) <= gate else None
+
+
+MAX_TILT_DEG = 30.0           # drones in these missions fly below ~15 deg; KISS-ICP that diverges passes this
+MAX_SPEED_MPS = 3.0           # they fly at most 1.2 m/s
+MAX_TURN_DEG_S = 120.0
+MAP_DELAY_S = 2.0             # scans wait this long before entering the map, so a divergence caught late is dropped
+                              # (not longer: 3D-VFH steers by this map, and 4 s at 0.67 m/s is 2.7 m unseen)
+
+
 def implausible_attitude(T_odom) -> float | None:
     """
     Return the tilt in degrees if a keyframe's odometry attitude is implausible for flight, else None.
@@ -227,10 +282,18 @@ class SlamBackendNode(Node):
             transform[:3, 3] = xyzyaw[:3]
             self.spawn_transforms[robot_id] = transform
 
+        # Floor sightings fix z only: rotation and x, y are left free (sigma 1 km).
+        self.floor_noise = gtsam.noiseModel.Diagonal.Sigmas(
+            np.array([1e3, 1e3, 1e3, 1e3, 1e3, 0.05], dtype=float))
+        self.floor_z: dict[str, float] = {}
         prior_sigmas = np.array([1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4], dtype=float)
         self.prior_noise = gtsam.noiseModel.Diagonal.Sigmas(prior_sigmas)
 
-        odom_sigmas = np.array([0.02, 0.02, 0.05, 0.05, 0.05, 0.05], dtype=float)
+        # KISS-ICP's x, y and attitude hold to a few cm and degrees, but its height drifts up to
+        # 1 m along corridors (see floor_height). With z as certain as x and y, the floor factors
+        # could only correct height by tilting keyframes, which bent the path 0.6 m sideways
+        # (tb_slam_replay_floor). A loose z lets the floor set the height on its own.
+        odom_sigmas = np.array([0.02, 0.02, 0.05, 0.05, 0.05, 0.25], dtype=float)
         self.odom_noise = gtsam.noiseModel.Diagonal.Sigmas(odom_sigmas)
 
         loop_sigmas = np.array([0.05, 0.05, 0.1, 0.1, 0.1, 0.1], dtype=float)
@@ -348,6 +411,31 @@ class SlamBackendNode(Node):
             return
         self.gate.hold(message.robot_id, stamp, ('scan', pose, points))
 
+    def _publish_floor_height(self, message):
+        """
+        Publish base_link's height above the floor seen in this scan (levelled with PX4's roll and pitch).
+
+        PX4's barometric height drifted 0.1-0.2 m in flight (Gazebo deploys 2026-11-24): drones held at a
+        1.20 m ceiling by it were truly at 1.27-1.38 m, and struck lamps hanging to 1.55 m. The pose adapter
+        corrects PX4's height with this (independent of SLAM, so it holds after a divergence too).
+        """
+        level = self.roll_pitch(message.robot_id)
+        if level is None:
+            return
+        points = point_cloud2.read_points_numpy(
+            message.downsampled_cloud, field_names=('x', 'y', 'z'), skip_nans=True)
+        height = floor_height(points, R.from_euler('ZYX', [0.0, level[1], level[0]]).as_matrix())
+        if height is None:
+            return
+        pubs = self.__dict__.setdefault('floor_height_pubs', {})
+        if message.robot_id not in pubs:
+            pubs[message.robot_id] = self.create_publisher(PointStamped, f'/{message.robot_id}/floor_height', 10)
+        out = PointStamped()
+        out.header = message.header
+        out.header.frame_id = f'{message.robot_id}/base_link'
+        out.point.z = float(height)
+        pubs[message.robot_id].publish(out)
+
     def _map_scan_from_px4(self, message, stamp):
         robot = message.robot_id
         pose = nearest_pose(getattr(self, 'px4_poses', {}).get(robot), stamp)
@@ -411,6 +499,7 @@ class SlamBackendNode(Node):
             T_map_curr_guess = T_map_prev.compose(T_relative)
             new_values.insert(kf_curr.gtsam_key, T_map_curr_guess)
         kf = self.keyframes[robot_id][keyframe_id]
+        self.add_floor_factor(robot_id, kf, new_factor, new_values.atPose3(kf.gtsam_key))
         position_before_update = np.asarray(
             new_values.atPose3(kf.gtsam_key).translation()
         )
