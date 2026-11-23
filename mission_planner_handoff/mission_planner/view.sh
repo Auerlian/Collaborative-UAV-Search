@@ -56,6 +56,8 @@ if [[ $mode == live ]]; then
     start vehicle python3 -m target_mapping.uav_3d
     mapping_config=target_mapping/config.json
   else
+    # The MA52 scene map does not apply, but the drone, its camera axes and its path do.
+    start vehicle python3 -m target_mapping.uav_3d --generated
     mapping_config=${GENERATED_TARGET_MAPPING_CONFIG:?generated mapping config is required}
   fi
   start mapping .venv-yolo/bin/python -m target_mapping.node --mode SIM_POSE_DEBUG --config "$mapping_config" --run-dir "$out/mapping"
