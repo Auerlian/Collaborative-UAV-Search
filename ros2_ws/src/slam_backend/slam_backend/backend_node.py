@@ -8,7 +8,7 @@ import gtsam
 from drone_measurements.msg import Keyframe as KeyframeMsg
 from sensor_msgs_py import point_cloud2
 from sensor_msgs.msg import PointCloud2
-from geometry_msgs.msg import PoseStamped, TransformStamped
+from geometry_msgs.msg import PointStamped, PoseStamped, TransformStamped
 from nav_msgs.msg import Path
 from std_msgs.msg import Header
 from scipy.spatial.transform import Rotation as R
@@ -28,6 +28,8 @@ class Keyframe:
     stamp: float
     last_T_map: np.ndarray | None = None
     cached_points_map: np.ndarray | None = None
+    roll_pitch: tuple | None = None    # PX4's roll and pitch when the scan was taken (see level_pose)
+    px4_xyz: tuple | None = None       # PX4's map position then (see off_px4)
 
 def ros_pose_to_matrix(pose_msg) -> np.ndarray:
     T = np.eye(4, dtype=np.float64)
@@ -159,6 +161,94 @@ NED_TO_ENU = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
 FRD_TO_FLU = np.diag([1.0, -1.0, -1.0])
 PX4_ATTITUDE_MAX_AGE_S = 0.5
 PX4_ATTITUDE_MAX_ERROR_DEG = 25.0
+
+
+def px4_rotation(q_wxyz) -> np.ndarray:
+    """Map (ENU) from body (FLU) rotation, as the SLAM poses use, from a PX4 attitude (FRD to NED)."""
+    w, x, y, z = (float(v) for v in q_wxyz)
+    return NED_TO_ENU @ R.from_quat([x, y, z, w]).as_matrix() @ FRD_TO_FLU
+
+
+def px4_roll_pitch(q_wxyz) -> tuple:
+    """Roll and pitch (radians, ENU map / FLU body, as the SLAM poses use) from a PX4 attitude."""
+    _, pitch, roll = R.from_matrix(px4_rotation(q_wxyz)).as_euler('ZYX')
+    return float(roll), float(pitch)
+
+
+PX4_POSE_MAX_GAP_S = 0.3    # a scan placed with PX4's pose uses a sample at most this far from its stamp
+
+
+def nearest_pose(history, stamp, max_gap=PX4_POSE_MAX_GAP_S):
+    """Return the 4x4 pose in history [(t, xyz, rotation)] nearest to stamp, or None if none is close."""
+    if not history:
+        return None
+    t, xyz, rotation = min(history, key=lambda entry: abs(entry[0] - stamp))
+    if abs(t - stamp) > max_gap or rotation is None:
+        return None
+    pose = np.eye(4)
+    pose[:3, :3], pose[:3, 3] = rotation, xyz
+    return pose
+
+
+def level_pose(pose, roll_pitch):
+    """
+    Return the pose with SLAM's position and yaw, and PX4's roll and pitch.
+
+    Gazebo deploy 2026-11-23 with the light lidar: KISS-ICP put drone3 17-20 deg off level for its
+    whole flight while PX4 measured 0.3 deg. Under the divergence threshold, but over 8 m of lidar
+    range that is 2.5 m of height error, which sprayed occupied cells below the floor. PX4's roll
+    and pitch come from the IMU's gravity reference and do not drift.
+    """
+    if roll_pitch is None:
+        return pose
+    pose = np.array(pose, dtype=np.float64)
+    yaw = R.from_matrix(pose[:3, :3]).as_euler('ZYX')[0]
+    pose[:3, :3] = R.from_euler('ZYX', [yaw, roll_pitch[1], roll_pitch[0]]).as_matrix()
+    return pose
+
+
+# PX4 checks SLAM across (its height is checked with the floor: baro drifted 0.5-0.9 m on 2026-11-23). In Gazebo
+# runs 103611 and 111826 PX4 was within 0.08 m of the truth across, while two of three SLAMs drifted to 2-3 m and
+# 67 deg: the old 3 m limit let every scan of that drift into the shared map (25-30% of its occupied cells were
+# more than 0.5 m from any real surface, 40% of those outside the building).
+PX4_MAX_XY_ERROR_M = 0.6
+PX4_MAX_YAW_ERROR_DEG = 10.0      # SLAM's heading against PX4's, corrected by its learned offset ...
+PX4_MAX_RAW_YAW_ERROR_DEG = 20.0  # ... or raw, before the offset is learned (PX4 reads ~5.5 deg off the map)
+FLOOR_MAX_CORRECTION_M = 1.5      # a scan whose floor is further off than this is misplaced, not corrected
+FLOOR_OFFSET_MAX_AGE_S = 10.0     # how long a floor correction carries over to scans that see no floor
+DISAGREE_QUARANTINE_S = 1.5       # under MAP_DELAY_S: a drifting robot's held scans are dropped, never inserted
+
+
+def floor_offset(pose, points, floor_z) -> float | None:
+    """
+    Return how far to raise a scan placed at this pose so the floor in it sits at floor_z.
+
+    None if the scan shows no floor. Gazebo deploy 2026-11-23: KISS-ICP under-read every takeoff
+    with the light lidar, placing the drones 0.5-1.2 m too low, and their scans put 900 cells
+    under the floor. The backend's floor factor ignores sightings over 0.5 m off its estimate, so
+    it never corrected them. The floor is flat in these worlds, so the floor in the scan fixes
+    the height directly.
+    """
+    if floor_z is None:
+        return None
+    height = floor_height(points, np.asarray(pose)[:3, :3])
+    if height is None:
+        return None
+    return float(floor_z + height - np.asarray(pose)[2, 3])
+
+
+def raised(pose, offset):
+    """Return the pose raised by offset metres."""
+    pose = np.array(pose, dtype=np.float64)
+    pose[2, 3] += offset
+    return pose
+
+
+def tilt_between(rotation, roll_pitch) -> float:
+    """Degrees between the up axis of a rotation and the up axis PX4's roll and pitch give."""
+    up = np.asarray(rotation)[:3, 2]
+    px4_up = R.from_euler('ZYX', [0.0, roll_pitch[1], roll_pitch[0]]).as_matrix()[:, 2]
+    return float(np.degrees(np.arccos(np.clip(up @ px4_up, -1.0, 1.0))))
 
 
 def kf_robot(node, kf):
@@ -352,6 +442,71 @@ class SlamBackendNode(Node):
                 self.keyframes[robot_id].pop(keyframe_id, None)
             self.get_logger().error(
                 f'Dropped keyframe {keyframe_id} from {robot_id}: {type(exc).__name__}: {exc}')
+
+    def _px4_attitude(self, robot, message):
+        now = self.get_clock().now().nanoseconds * 1e-9
+        self.px4_attitude[robot] = (now, px4_roll_pitch(message.q))
+        self.px4_rotations[robot] = px4_rotation(message.q)
+
+    def _px4_position(self, robot, message):
+        if not (message.xy_valid and message.z_valid) or robot not in self.spawn_transforms:
+            self.px4_position.pop(robot, None)
+            return
+        now = self.get_clock().now().nanoseconds * 1e-9
+        origin = self.spawn_transforms[robot][:3, 3]
+        self.px4_position[robot] = (now, px4_map_position(origin, message.x, message.y, message.z))
+        self.px4_poses.setdefault(robot, deque(maxlen=100)).append(
+            (now, self.px4_position[robot][1], self.px4_rotations.get(robot)))
+
+    def px4_xyz(self, robot_id):
+        """PX4's latest map position for the robot, or None if there is none fresh."""
+        latest = getattr(self, 'px4_position', {}).get(robot_id)
+        if latest is None or self.get_clock().now().nanoseconds * 1e-9 - latest[0] > PX4_ATTITUDE_MAX_AGE_S:
+            return None
+        return latest[1]
+
+    def place_scan(self, robot_id, pose, points, px4_xyz, stamp, floor_robot=None):
+        """
+        Return the scan's map pose with its height set by the floor it sees, or None if misplaced.
+
+        A scan that shows no floor takes the robot's latest floor correction. Misplaced: the floor
+        is more than FLOOR_MAX_CORRECTION_M off, or the pose is grossly off PX4's position; that
+        lasting DISAGREE_QUARANTINE_S quarantines the robot.
+        """
+        if not hasattr(self, 'floor_offsets'):
+            self.floor_offsets = {}       # robot -> (stamp, metres) of its latest floor correction
+        offset = floor_offset(pose, points, getattr(self, 'floor_z', {}).get(floor_robot or robot_id))
+        yaw_offset = self.yaw_offset(robot_id) if hasattr(self, 'yaw_offset') else None
+        reason = off_px4(pose, px4_xyz, yaw_offset)
+        if offset is not None and abs(offset) > FLOOR_MAX_CORRECTION_M:
+            reason = reason or f'its floor is {-offset:+.2f} m off'
+        if reason is None:
+            self.disagree_since.pop(robot_id, None)
+            if px4_xyz is not None and np.asarray(px4_xyz).shape == (4, 4):     # learn PX4's heading offset
+                self.__dict__.setdefault('heading_offsets', {}).setdefault(robot_id, HeadingOffset()).add(
+                    yaw_of(pose) - yaw_of(px4_xyz))
+            if offset is not None:
+                self.floor_offsets[robot_id] = (stamp, offset)
+            else:
+                latest = self.floor_offsets.get(robot_id)
+                offset = latest[1] if latest and stamp - latest[0] <= FLOOR_OFFSET_MAX_AGE_S else 0.0
+            return raised(pose, offset)
+        since = self.disagree_since.setdefault(robot_id, stamp)
+        if stamp - since >= DISAGREE_QUARANTINE_S and robot_id not in self.gate.quarantined:
+            self.gate.quarantine(robot_id, since)
+            self.get_logger().error(
+                f'{robot_id}: SLAM pose misplaced ({reason}) for {stamp - since:.0f} s: drifted. '
+                'Kept out of the map for the rest of the mission.')
+        return None
+
+    def roll_pitch(self, robot_id):
+        """PX4's latest roll and pitch for the robot, or None if there is none fresh."""
+        latest = getattr(self, 'px4_attitude', {}).get(robot_id)
+        if latest is None:
+            return None
+        if self.get_clock().now().nanoseconds * 1e-9 - latest[0] > PX4_ATTITUDE_MAX_AGE_S:
+            return None
+        return latest[1]
 
     def diverged(self, robot_id, T_odom, stamp) -> bool:
         """True if this robot is quarantined, or its odometry (attitude or motion) is implausible now."""
