@@ -202,6 +202,9 @@ class DroneFlight(Node):
             'target_setpoint_coordinates',
             execute_callback=self.execute_callback,
             goal_callback=self.goal_callback,
+            # Accept cancels: Mission Control's "Cancel waypoint" and a new grid goal must stop the
+            # current flight. Cancels used to be rejected, so the drone kept flying to the old goal.
+            cancel_callback=lambda _request: CancelResponse.ACCEPT,
             callback_group=self.action_cb_group
         )
 
@@ -576,8 +579,15 @@ class DroneFlight(Node):
 
         # --- Phase 1: Arm, Enter Offboard Mode, and Climb to Safe Altitude ---
         while rclpy.ok():
+            if goal_handle.is_cancel_requested:
+                return self._cancelled(goal_handle, result_msg)
+            if self.crashed:
+                goal_handle.abort()
+                result_msg.result = f'Goal aborted: the drone has crashed ({self.crashed}).'
+                return result_msg
             coords = self.get_coords()
             if coords is None:
+                self.hold_still()
                 rate.sleep()
                 continue
 
@@ -614,8 +624,15 @@ class DroneFlight(Node):
 
         # --- Phase 2: 3D-VFH Obstacle-Avoiding Navigation to Goal ---
         while rclpy.ok():
+            if goal_handle.is_cancel_requested:
+                return self._cancelled(goal_handle, result_msg)
+            if self.crashed:
+                goal_handle.abort()
+                result_msg.result = f'Goal aborted: the drone has crashed ({self.crashed}).'
+                return result_msg
             coords = self.get_coords()
             if coords is None:
+                self.hold_still()
                 rate.sleep()
                 continue
 
@@ -680,6 +697,13 @@ class DroneFlight(Node):
 
         goal_handle.abort()
         result_msg.result = "Node shutting down."
+        return result_msg
+
+    def _cancelled(self, goal_handle, result_msg):
+        """Stop and hold where the drone is, and report the goal as cancelled."""
+        self.hold_still()
+        goal_handle.canceled()
+        result_msg.result = 'Goal cancelled; holding position.'
         return result_msg
 
     def goal_callback(self, goal_request):
