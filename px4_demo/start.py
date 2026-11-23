@@ -72,6 +72,15 @@ def ensure_px4_world_systems(world):
         ('gz-sim-contact-system', 'gz::sim::systems::Contact', ()),
     )
     existing = {plugin.get('name') for plugin in world.findall('plugin')}
+    # A world may already declare the magnetometer system. px4_demo/test_room.sdf did, with
+    # use_units_gauss=false and use_earth_frame_ned=false: Gazebo then published tesla (|B| ~ 0.0001,
+    # "Preflight Fail: Strong magnetic interference") and, once in gauss, an inverted vertical axis
+    # (inclination -63.2 deg vs the +63.2 deg reference, "heading estimate not stable"). Make an existing
+    # plugin match the one inserted below, which passes PX4's preflight checks in generated worlds.
+    for plugin in world.findall("plugin[@name='gz::sim::systems::Magnetometer']"):
+        for child in list(plugin):
+            plugin.remove(child)
+        ET.SubElement(plugin, 'use_units_gauss').text = 'true'
     insertion = next((i for i, child in enumerate(world)
                       if child.tag not in ('physics', 'plugin')), len(world))
     for filename, name, children in plugins:
@@ -162,23 +171,21 @@ def bridge_topics(count, base_idx=0, world_name='team_room'):
     for offset in range(count):
         idx = base_idx + offset
         ns = f'/drone_{idx}'
-        cam_prefix = f'/world/{world_name}/model/drone_{idx}/link/camera_link/sensor/camera'
         for topic, ros_type, gz_type, direction in [
             (f'{ns}/gazebo/command/twist', 'geometry_msgs/msg/Twist', 'Twist', ']'),
             (f'{ns}/enable', 'std_msgs/msg/Bool', 'Boolean', ']'),
             (f'{ns}/odom', 'nav_msgs/msg/Odometry', 'Odometry', '['),
             (f'{ns}/scan', 'sensor_msgs/msg/LaserScan', 'LaserScan', '['),
             (f'{ns}/scan/points', 'sensor_msgs/msg/PointCloud2', 'PointCloudPacked', '['),
-            (f'{cam_prefix}/image', 'sensor_msgs/msg/Image', 'Image', '['),
-            (f'{cam_prefix}/camera_info', 'sensor_msgs/msg/CameraInfo', 'CameraInfo', '['),
+            # The fixed rgbcam (drone.sdf) publishes directly on /drone_N/image and /drone_N/camera_info.
+            (f'{ns}/image', 'sensor_msgs/msg/Image', 'Image', '['),
+            (f'{ns}/camera_info', 'sensor_msgs/msg/CameraInfo', 'CameraInfo', '['),
         ]:
             topics.append(f'{topic}@{ros_type}{direction}gz.msgs.{gz_type}')
         remaps += [
             '-r', f'{ns}/gazebo/command/twist:={ns}/cmd_vel',
             '-r', f'{ns}/odom:=/evaluation/drone_{idx}/ground_truth',
             '-r', f'{ns}/scan/points:=/drone{offset + 1}/points',
-            '-r', f'{cam_prefix}/image:={ns}/image',
-            '-r', f'{cam_prefix}/camera_info:={ns}/camera_info',
         ]
     return topics + ['--ros-args'] + remaps
 
@@ -238,7 +245,35 @@ def terminate_process(process, sig):
         pass
 
 
+def interrupt_on_sigterm(*_):
+    """Treat SIGTERM like Ctrl+C, so the cleanup in main's finally runs.
+
+    Mission Control sends SIGTERM when Ctrl+C cleanup takes longer than the step's timeout; Python's
+    default SIGTERM action exits without running finally, leaving the bridge, XRCE agent and static TFs
+    (started in their own sessions) running.
+    """
+    raise KeyboardInterrupt
+
+
+def stop_all(processes, grace_s=8.0):
+    """SIGTERM every process group at once, wait for all together, then SIGKILL what is left.
+
+    Waiting up to 8 s per process one after another took longer than Mission Control's stop timeout with
+    three drones.
+    """
+    for process in reversed(processes):
+        terminate_process(process, signal.SIGTERM)
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline and any(p.poll() is None for p in processes):
+        time.sleep(0.1)
+    for process in processes:
+        if process.poll() is None:
+            terminate_process(process, signal.SIGKILL)
+            process.wait()
+
+
 def main():
+    signal.signal(signal.SIGTERM, interrupt_on_sigterm)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--drones', type=int, choices=(1, 3), default=1, help='run one or three PX4 instances')
     parser.add_argument('--no-gui', action='store_true')
@@ -390,6 +425,9 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        # A second Ctrl+C or SIGTERM must not cut the cleanup short.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         px4_shutdown_bin = px4_dir / 'build' / 'px4_sitl_default' / 'bin' / 'px4-shutdown'
         if px4_shutdown_bin.is_file():
             for instance in range(args.drones):
@@ -404,14 +442,7 @@ def main():
                     )
                 except subprocess.TimeoutExpired:
                     print(f'PX4 instance {instance} shutdown timed out. Stopping demo processes.', flush=True)
-        for process in reversed(processes):
-            terminate_process(process, signal.SIGTERM)
-        for process in processes:
-            try:
-                process.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                terminate_process(process, signal.SIGKILL)
-                process.wait()
+        stop_all(processes)
 
 
 if __name__ == '__main__':
