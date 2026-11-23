@@ -1,4 +1,5 @@
 import math
+import re
 import threading
 import time
 import numpy as np
@@ -11,7 +12,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy, QoSDurabilityPolicy
 
-from px4_msgs.msg import TrajectorySetpoint, VehicleStatus, OffboardControlMode, VehicleCommand
+from px4_msgs.msg import TrajectorySetpoint, VehicleStatus, OffboardControlMode, VehicleCommand, VehicleAttitude
 from visualization_msgs.msg import MarkerArray
 from custom_action_interfaces.action import TargetSetpointCoordinates
 from nav_msgs.msg import Odometry
@@ -34,6 +35,27 @@ def pose_components(msg, map_frame: str, base_frame: str):
     return q.w, q.y, q.x, q.z, p.x, p.y, p.z
 
 
+def command_target_system(configured: int, reported: int | None) -> int:
+    """
+    Return the MAVLink system id for VehicleCommand.
+
+    The configured id wins, else the one PX4 reports, else 1. PX4 SITL instance N has system
+    id N + 1 and drops commands addressed to another system, so a fixed target of 1 only ever
+    reached the first drone.
+    """
+    if configured > 0:
+        return configured
+    return reported if reported else 1
+
+
+def needs_arm_retry(setpoints: int, arming_state: int, nav_state: int, every: int = 10) -> bool:
+    """Re-send offboard mode and arm every `every` setpoints until PX4 is armed in offboard."""
+    if setpoints < every or setpoints % every:
+        return False
+    return not (arming_state == VehicleStatus.ARMING_STATE_ARMED
+                and nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD)
+
+
 class DroneFlight(Node):
 
     def __init__(self):
@@ -51,6 +73,11 @@ class DroneFlight(Node):
         self.declare_parameter('trajectory_setpoint_topic', '/fmu/in/trajectory_setpoint')
         self.declare_parameter('vehicle_command_topic', '/fmu/in/vehicle_command')
         self.declare_parameter('obstacle_map_topic', '/occupied_cells_vis_array')
+        # 0 = address commands to the system id PX4 reports in vehicle_status (instance N: N + 1).
+        self.declare_parameter('target_system', 0)
+        self.target_system = int(self.get_parameter('target_system').value)
+        self.px4_system_id = None
+        self.arming_state = 0
         self.map_frame = self.get_parameter('map_frame').value
         self.base_frame = self.get_parameter('base_frame').value
         self.get_logger().info(
@@ -428,7 +455,7 @@ class DroneFlight(Node):
         msg.param1 = param1
         msg.param2 = param2
         msg.command = command
-        msg.target_system = 1
+        msg.target_system = command_target_system(self.target_system, self.px4_system_id)
         msg.target_component = 1
         msg.source_system = 1
         msg.source_component = 1
@@ -437,6 +464,12 @@ class DroneFlight(Node):
 
     def vehicle_status_callback(self, msg):
         self.nav_state = msg.nav_state
+        self.arming_state = msg.arming_state
+        if msg.system_id and msg.system_id != self.px4_system_id:
+            self.px4_system_id = int(msg.system_id)
+            target = command_target_system(self.target_system, self.px4_system_id)
+            self.get_logger().info(
+                f'PX4 system id {self.px4_system_id}; commands go to system {target}')
 
     def execute_callback(self, goal_handle):
         blocked_handle = 0
@@ -464,7 +497,14 @@ class DroneFlight(Node):
             # Climb straight up at 1.0 m/s in body/ENU Z
             self.set_command(np.array([0.0, 0.0, 1.0], dtype=np.float32), 1.0, yaw)
 
-            if setpoint_counter == 10:
+            # First at 10 setpoints, then once a second until PX4 reports armed + offboard: a
+            # single dropped command (not ready, or misaddressed) used to leave a drone grounded.
+            if needs_arm_retry(setpoint_counter, self.arming_state, self.nav_state):
+                if setpoint_counter > 10:
+                    self.get_logger().warning(
+                        f'PX4 not armed in offboard yet (arming_state={self.arming_state}, '
+                        f'nav_state={self.nav_state}); re-sending mode and arm',
+                        throttle_duration_sec=5.0)
                 self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
                 self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
             setpoint_counter += 1
