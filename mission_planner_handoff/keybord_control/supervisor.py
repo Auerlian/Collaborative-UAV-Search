@@ -292,20 +292,47 @@ class FlightSupervisor(Node):
                 return
             self.room_offer = (view["state"], bool(view.get("selected")),
                                float(view["valid_until_monotonic"]))
+            reason = view.get("blocked_reason")
+            self.room_offer_reason = reason if isinstance(reason, str) else None
         except (KeyError, ValueError, TypeError, AttributeError):
             return
 
     def _auto_permitted(self, now):
+        return self._auto_blocker(now) is None
+
+    def _auto_stop_reason(self, now):
+        """Why AUTO is being ended, in words the operator can act on.
+
+        Both checks used to report "expired authority or flight interlock", which did not say whether the
+        camera window lost focus, the pose went stale or the planner fell silent (ThinkBook, 2026-11-23).
+        """
+        blocker = self._auto_blocker(now)
+        if blocker is not None:
+            return f"search stopped: {blocker}"
+        return "search stopped: the planner sent no command in time"
+
+    def _auto_blocker(self, now):
+        """The first condition that stops G/H, in words the operator can act on, or None."""
         scene = self.world_info.get("selection")
         scene_verified = ((scene == "ma52" and self.world_info.get("source_sha256") == AUDITED_WORLD_SHA256)
                           or (scene == "generated" and bool(self.world_info.get("source_sha256"))
                               and bool(self.world_info.get("launched_file_sha256"))))
-        return (self.drone == 0 and scene_verified
-                and self.pose_frame_id == "map" and self.pose_child_frame_id == "drone_0"
-                and self._pose_fresh(now) and self.flight_state == "FLYING" and self.motors_enabled
-                and self.keyboard_requested and now - self.last_keyboard_heartbeat <= self.mode_timeout
-                and self.input_data["focus"] and now - self.last_input_at <= self.command_timeout
-                and now >= self.input_blocked_until and not self.fatal_error and not self.external_command_fault)
+        checks = (
+            (self.drone == 0, "only drone_0 can search"),
+            (scene_verified, "the world is not verified (MA52 hash or generated SDF)"),
+            (self.pose_frame_id == "map" and self.pose_child_frame_id == "drone_0", "pose frames are not map/drone_0"),
+            (self._pose_fresh(now), "no fresh pose"),
+            (self.flight_state == "FLYING" and self.motors_enabled,
+             "take off with T and wait for a steady hover" if self.flight_state == "STOPPED"
+             else f"wait for a steady hover ({self.flight_state.lower().replace('_', ' ')})"),
+            (self.keyboard_requested and now - self.last_keyboard_heartbeat <= self.mode_timeout, "keyboard mode is off"),
+            (self.input_data["focus"] and now - self.last_input_at <= self.command_timeout,
+             "click the camera window first"),
+            (now >= self.input_blocked_until, "inputs are briefly blocked after a mode change"),
+            (not self.fatal_error, "the supervisor has a fatal error"),
+            (not self.external_command_fault, "another node is publishing velocity commands"),
+        )
+        return next((reason for ok, reason in checks if not ok), None)
 
     def _end_auto(self, reason, *, pause_room=False):
         session = getattr(self, "room_session_id", None)
@@ -357,7 +384,7 @@ class FlightSupervisor(Node):
                 return
             self.auto_sent = sent
             if now > self.auto_deadline or not self._auto_permitted(now):
-                self._end_auto("expired authority or flight interlock")
+                self._end_auto(self._auto_stop_reason(now))
                 return
             if req["phase"] == "STOP":
                 self._end_auto(str(req["reason"])[:160])
@@ -418,16 +445,23 @@ class FlightSupervisor(Node):
                 self._event("action_rejected", action=action, reason=self.auto_reason)
                 return
             idle = not any(self.input_data[k] for k in ("forward","left","vertical","keyboard_yaw","mouse_yaw","mouse_dragging"))
-            if not (fresh_action and self._auto_permitted(now) and idle and self.count_publishers(self.auto_topic) == 1):
+            executors = self.count_publishers(self.auto_topic)
+            if not (fresh_action and self._auto_permitted(now) and idle and executors == 1):
                 key = "G" if action == "go" else "H"
-                self.auto_reason = f"{key} rejected: need live MA52, focused hover and one executor"
+                blocker = (self._auto_blocker(now)
+                           or ("the key press arrived late; press it again" if not fresh_action else None)
+                           or ("release the movement keys and mouse first" if not idle else None)
+                           or f"need exactly one waypoint executor, found {executors}")
+                self.auto_reason = f"{key} rejected: {blocker}"
                 self._event("action_rejected", action=action, reason=self.auto_reason)
                 return
             if action == "room_toggle" and not self.room_paused:
                 offer = self.room_offer
                 if not offer or now > offer[2] or offer[:2] != ("SEARCHING", True):
-                    self.auto_reason = ("H rejected: room coverage already complete" if offer and
-                                        now <= offer[2] and offer[0] == "SEARCH_COMPLETE" else
+                    fresh = offer and now <= offer[2]
+                    blocked = getattr(self, "room_offer_reason", None) if fresh and offer[0] == "BLOCKED" else None
+                    self.auto_reason = ("H rejected: room coverage already complete" if fresh and offer[0] == "SEARCH_COMPLETE"
+                                        else f"H rejected: {blocked}" if blocked else
                                         "H rejected: no fresh room viewpoint with new coverage")
                     self._event("action_rejected", action=action, reason=self.auto_reason)
                     return
@@ -692,7 +726,7 @@ class FlightSupervisor(Node):
         pose_fresh = self._pose_fresh(now)
         if self.auto_task:
             if not self._auto_permitted(now) or now > self.auto_deadline:
-                self._end_auto("AUTO watchdog or flight interlock")
+                self._end_auto(self._auto_stop_reason(now))
                 return desired, True
             return self.auto_command.copy(), self.hard_zero_requested
         if self.flight_state == "TAKING_OFF":
