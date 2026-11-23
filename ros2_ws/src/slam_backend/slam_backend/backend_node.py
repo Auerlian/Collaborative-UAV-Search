@@ -53,6 +53,19 @@ def odometry_parent(keyframe_ids, keyframe_id, in_graph):
     return max(earlier) if earlier else None
 
 
+def map_scan_pose(map_to_odom, odom_pose):
+    """
+    Return the map pose of a scan taken between keyframes, or None before the robot's first keyframe.
+
+    Keyframes alone gave OctoMap one scan per metre flown, so a short PX4 flight left a map of
+    fragments (tb_px4_1: 3 scans). Scans in between are placed with the robot's latest
+    map -> odom correction; they are not re-placed after a loop closure (keyframes are).
+    """
+    if map_to_odom is None:
+        return None
+    return map_to_odom @ odom_pose
+
+
 def np_unflatten_array(array, shape):
     """Reshape a 1D numpy array into the specified shape."""
     return array.reshape(shape)
@@ -132,6 +145,8 @@ class SlamBackendNode(Node):
             self.keyframe_callback,
             KEYFRAME_QUEUE_DEPTH,
         )
+        self.map_scan_subscription = self.create_subscription(
+            KeyframeMsg, '/map_scan', self.map_scan_callback, 10)
         self.path_publishers = {
             'drone1': self.create_publisher(Path, '/map/drone1/path', 10),
             'drone2': self.create_publisher(Path, '/map/drone2/path', 10),
@@ -160,6 +175,32 @@ class SlamBackendNode(Node):
                 self.keyframes[robot_id].pop(keyframe_id, None)
             self.get_logger().error(
                 f'Dropped keyframe {keyframe_id} from {robot_id}: {type(exc).__name__}: {exc}')
+
+    def map_scan_callback(self, message):
+        """Send a scan taken between keyframes to OctoMap, placed with the latest correction."""
+        stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+        robot = message.robot_id
+        self._publish_floor_height(message)
+        if robot in self.keyframes and self.diverged(robot, ros_pose_to_matrix(message.pose), stamp):
+            # Its SLAM has diverged, but the drone flies on PX4 (Gazebo deploys 2026-11-24: within 0.05 m of
+            # the truth). Without its scans the map froze once all three had diverged, and 3D-VFH flew the
+            # drones into a kitchen it had never mapped. Place them with PX4's pose instead.
+            self._map_scan_from_px4(message, stamp)
+            return
+        pose = map_scan_pose(self.latest_map_to_odom.get(message.robot_id), ros_pose_to_matrix(message.pose))
+        if (pose is None or self._octomap_replay_timer is not None or self._octomap_reset_pending
+                or self.octomap_cloud_pub.get_subscription_count() == 0):
+            return
+        points = point_cloud2.read_points_numpy(
+            message.downsampled_cloud, field_names=('x', 'y', 'z'), skip_nans=True)
+        pose = level_pose(pose, self.roll_pitch(message.robot_id))
+        # PX4's pose nearest the scan (position and heading), else its latest position.
+        px4 = nearest_pose(getattr(self, 'px4_poses', {}).get(message.robot_id), stamp)
+        pose = self.place_scan(message.robot_id, pose, points,
+                               px4 if px4 is not None else self.px4_xyz(message.robot_id), stamp)
+        if pose is None:
+            return
+        self.gate.hold(message.robot_id, stamp, ('scan', pose, points))
 
     def _add_keyframe(self, message):
         kf_message = Keyframe(

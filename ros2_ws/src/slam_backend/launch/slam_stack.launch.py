@@ -179,7 +179,8 @@ def _launch_setup(context):
         output='screen',
         parameters=[
             sim_time_param,
-            {'drone_name': drone_name},
+            {'drone_name': drone_name, 'min_range': min_range, 'max_range': max_range,
+             'map_scan_period': float(LaunchConfiguration('map_scan_period').perform(context))},
         ],
     )
 
@@ -297,6 +298,9 @@ def generate_launch_description():
         DeclareLaunchArgument('min_range', default_value='0.5'),
         DeclareLaunchArgument('octomap_resolution', default_value='0.20'),
         DeclareLaunchArgument('octomap_max_range', default_value='20.0'),
+        DeclareLaunchArgument(
+            'map_scan_period', default_value='0.5',
+            description='Seconds between scans sent to OctoMap between keyframes (0 = keyframes only)'),
         DeclareLaunchArgument(
             'drone1_spawn',
             default_value='0.0,0.0,0.0,0.0',
