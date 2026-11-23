@@ -25,6 +25,11 @@ from .viewpoint_planner import Planner, DecisionLog
 from .waypoint_geometry import Clearance, SOURCE
 
 
+
+def stream_stale(now,last_valid,limit):
+    """True when no valid exposure has arrived for longer than limit seconds (wall clock)."""
+    return now-last_valid>limit
+
 class Inspection(Node):
     def __init__(self,args):
         super().__init__('mission_planner_inspection')
@@ -223,7 +228,8 @@ class Inspection(Node):
             write_json_atomic(self.out/'last_observation_snapshot.json',snapshot(self.p,{**d,'source':f['source']}))
 
     def watchdog(self):
-        if self.active and time.monotonic()-self.last_valid>3.:
+        if self.active and stream_stale(time.monotonic(),self.last_valid,
+                                         self.p.m.cfg['auto_room'].get('exposure_stream_stale_s',8.)):
             self.pause('EXPOSURE STREAM STALE')
 
     def close(self):
