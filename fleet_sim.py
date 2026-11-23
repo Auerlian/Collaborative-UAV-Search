@@ -219,3 +219,229 @@ class Drone:
     escalations: int = 0
 
 
+class Mission:
+    """One simulated mission of a fleet plan on a test map."""
+
+    def __init__(self, plan: FleetPlan, test_map, trace: bool = False):
+        self.plan, self.map, self.trace_on = plan, test_map, trace
+        m = test_map
+        self.known = {m.start_room}
+        self.searched = {m.start_room}          # no target is ever placed in the start room
+        self.confidence = {m.start_room: 1.0}   # what the fleet believes: chance it would have seen a target
+        self.reserved = {}                      # room -> drone index working there
+        self.closed = {}                        # room -> incident index (a crash not yet investigated)
+        self.found = {}                         # target index -> time
+        self.incidents = []                     # {room, time, drone, resolved}
+        self.visit_counts = {}                  # room -> searches started there
+        self.drones = [Drone(i, p.role, p.profile, plan.profiles[p.profile], m.spawns[i % len(m.spawns)][2],
+                             m.spawns[i % len(m.spawns)][:2], home_role=p.role)
+                       for i, p in enumerate(plan.drones)]
+        self.caution = None                     # hazard level nobody may enter after a crash (crash_caution)
+        self.last_escalation = -math.inf
+        self.decisions = {"role": 0, "profile": 0}
+        self.ranked = sorted(range(len(plan.profiles)), key=lambda i: boldness(plan.profiles[i]))
+        self.events = []
+        self.paths = [[] for _ in self.drones]  # per drone: (t0, t1, [(x, y), ...], activity)
+        self.effects = []                       # (time, sequence, function, args): applied when time is reached
+        self.sequence = 0
+
+    def at(self, t, fn, *args):
+        """Make fn(*args) take effect at time t (other drones see it only from then on)."""
+        heapq.heappush(self.effects, (t, self.sequence, fn, args))
+        self.sequence += 1
+
+    def apply_until(self, t):
+        while self.effects and self.effects[0][0] <= t:
+            _, _, fn, args = heapq.heappop(self.effects)
+            fn(*args)
+
+    # ---------- helpers ----------
+    def log(self, t, kind, **data):
+        if self.trace_on:
+            self.events.append({"t": round(t, 2), "kind": kind, **data})
+
+    def segment(self, drone, t0, t1, points, activity):
+        if self.trace_on and t1 > t0:
+            self.paths[drone.index].append({"t0": round(t0, 2), "t1": round(t1, 2),
+                                            "points": [[round(x, 2), round(y, 2)] for x, y in points],
+                                            "activity": activity})
+
+    def route(self, a, b):
+        metres, doors = self.map.route(a, b)
+        return metres, doors
+
+    def travel_seconds(self, drone, room):
+        metres, doors = self.route(drone.room, room)
+        if math.isinf(metres):
+            return math.inf
+        return metres / drone.risk.travel_mps + DOOR_PASS_S * len(doors)
+
+    def door_points(self, doors):
+        return [(self.map.doors[i].x, self.map.doors[i].y) for i in doors]
+
+    def rooms_crossed(self, a, doors):
+        """Rooms entered and left on the way along a door route: [(room, metres inside)]."""
+        out, here = [], a
+        for k in range(len(doors) - 1):
+            d, n = self.map.doors[doors[k]], self.map.doors[doors[k + 1]]
+            here = d.b if d.a == here else d.a
+            out.append((here, math.dist((d.x, d.y), (n.x, n.y))))
+        return out
+
+    def tolerance(self, drone):
+        """Hazard level the drone may enter now: its profile's, capped after a crash if crash_caution is on."""
+        tol = drone.risk.hazard_tolerance
+        return tol if self.caution is None else min(tol, self.caution)
+
+    def reachable(self, drone, room):
+        """Open-door route through known, open rooms whose hazard the drone can cross (tolerance + 1)."""
+        _, doors = self.route(drone.room, room)
+        rooms_on_way = set()
+        for i in doors:
+            d = self.map.doors[i]
+            rooms_on_way.update((d.a, d.b))
+        rooms_on_way.discard(drone.room)
+        rooms_on_way.discard(room)
+        tol = self.tolerance(drone)
+        # Crossing a room is quick, so one level above the tolerance is allowed on the way (with its risk).
+        return all(r in self.known and self.map.rooms[r].hazard <= tol + 1 and r not in self.closed for r in rooms_on_way)
+
+    # ---------- flight with risk ----------
+    def fly(self, drone, room, t, activity="travel", stop_at_door=False):
+        """Fly to a room (or the last doorway before it). Returns the arrival time, or None if the drone crashed."""
+        r = drone.risk
+        metres, doors = self.route(drone.room, room)
+        if stop_at_door and doors:
+            last = self.map.doors[doors[-1]]
+            target_xy = (last.x, last.y)
+            metres -= math.dist((last.x, last.y), self.map.rooms[room].centre)
+        else:
+            target_xy = self.map.rooms[room].centre
+        seconds = metres / r.travel_mps + DOOR_PASS_S * len(doors)
+        points = [drone.xy] + self.door_points(doors) + ([] if stop_at_door and doors else [target_xy])
+        for k, (crossed, metres_in) in enumerate(self.rooms_crossed(drone.room, doors)):
+            level = self.map.rooms[crossed].hazard
+            if level:
+                inside = metres_in / r.travel_mps
+                u = chance(self.map.seed, "cross", drone.index, crossed, drone.visits.get(("cross", crossed), 0))
+                drone.visits[("cross", crossed)] = drone.visits.get(("cross", crossed), 0) + 1
+                if u < 1.0 - math.exp(-hazard_rate(level, r, r.travel_mps) * inside):
+                    crash_t = t + seconds * (k + 1.5) / (len(doors) + 1)
+                    self.segment(drone, t, crash_t, points[:k + 2], activity)
+                    self.crash(drone, crossed, crash_t, points[k + 1], "hazard on the way")
+                    return None
+        for k, i in enumerate(doors):
+            if chance(self.map.seed, "door", drone.index, i, drone.visits.get(("door", i), 0)) < door_crash(r):
+                drone.visits[("door", i)] = drone.visits.get(("door", i), 0) + 1
+                d = self.map.doors[i]
+                crash_t = t + seconds * (k + 1) / (len(doors) + 1)
+                self.segment(drone, t, crash_t, points[:k + 2], activity)
+                self.crash(drone, d.a if d.a != drone.room else d.b, crash_t, (d.x, d.y), "doorway collision")
+                return None
+            drone.visits[("door", i)] = drone.visits.get(("door", i), 0) + 1
+        drone.energy -= seconds * drain(r.travel_mps)
+        self.segment(drone, t, t + seconds, points, activity)
+        drone.xy = target_xy
+        if not (stop_at_door and doors):
+            drone.room = room
+        return t + seconds
+
+    def crash(self, drone, room, t, xy, why):
+        drone.state = "lost"
+        drone.xy = xy
+        self.at(t, self._crashed, drone.index, room, t, why)
+
+    def _crashed(self, index, room, t, why):
+        self.incidents.append({"room": room, "time": t, "drone": index, "resolved": None, "why": why,
+                               "assigned": None})
+        level = self.map.rooms[room].hazard
+        if self.plan.rules.crash_caution and level:
+            cap = level - 1
+            if self.caution is None or cap < self.caution:
+                self.caution = cap
+                self.log(t, "control", drone=index, change="caution", to=cap,
+                         why=f"crash in a hazard {level} room: nobody enters level {level} or above")
+        self.closed[room] = len(self.incidents) - 1
+        if self.reserved.get(room) == index:
+            del self.reserved[room]
+        self.log(t, "crash", drone=index, room=room, why=why)
+
+    def _release(self, room, index):
+        if self.reserved.get(room) == index:
+            del self.reserved[room]
+
+    def _found(self, ti, t, index, room):
+        if ti not in self.found:
+            self.found[ti] = t
+            self.log(t, "found", drone=index, target=ti, room=room)
+
+    def _searched(self, room, belief, t, index):
+        self.confidence[room] = 1.0 - (1.0 - self.confidence.get(room, 0.0)) * (1.0 - belief)
+        self.searched.add(room)
+        self.log(t, "searched", drone=index, room=room, confidence=round(self.confidence[room], 3))
+
+    # ---------- tasks ----------
+    def search(self, drone, room, t):
+        """Search a room viewpoint by viewpoint. Returns the end time, or None if the drone crashed."""
+        r = drone.risk
+        rm = self.map.rooms[room]
+        visit = self.visit_counts.get(room, 0)
+        self.visit_counts[room] = visit + 1
+        n = viewpoints(rm)
+        per_view = r.dwell_s + 2.0 / r.speed_mps
+        duration = n * per_view
+        crash_t = None
+        if rm.hazard:
+            # First crash time of a Poisson process, drawn from the keyed uniform number.
+            u = chance(self.map.seed, "hazard", drone.index, room, visit)
+            when = -math.log(max(1e-12, 1.0 - u)) / hazard_rate(rm.hazard, r)
+            if when < duration:
+                crash_t = when
+        p_view = clutter_crash(rm, r)
+        for k in range(n):
+            if chance(self.map.seed, "clutter", drone.index, room, visit, k) < p_view:
+                when = (k + 0.5) * per_view
+                if crash_t is None or when < crash_t:
+                    crash_t = when
+                break
+        end = duration if crash_t is None else crash_t
+        cx, cy = rm.centre
+        sweep = [(rm.x + rm.w * ((k % 3) + 0.5) / 3, rm.y + rm.h * ((k // 3 % 3) + 0.5) / 3) for k in range(n)]
+        self.segment(drone, t, t + end, [drone.xy] + sweep[: max(1, int(n * end / duration))] + [(cx, cy)], "search")
+        drone.energy -= end * drain(r.speed_mps)
+        # Targets seen during the part of the search that was flown.
+        done = end / duration
+        for ti, target in enumerate(self.map.targets):
+            if target.room != room or ti in self.found:
+                continue
+            seen_at = chance(self.map.seed, "when", ti, visit)
+            if seen_at <= done and chance(self.map.seed, "see", ti, visit) < detection(target.cover, r):
+                self.at(t + seen_at * duration, self._found, ti, t + seen_at * duration, drone.index, room)
+        if crash_t is not None:
+            self.crash(drone, room, t + crash_t, drone.xy, "hazard" if rm.hazard else "furniture collision")
+            return None
+        # The fleet's belief: how likely this room would have shown a target, by its likely cover.
+        self.at(t + end, self._searched, room, detection("near", r), t + end, drone.index)
+        return t + end
+
+    def _resolved(self, k, t, index, room):
+        incident = self.incidents[k]
+        if incident["resolved"] is None:
+            incident["resolved"] = t
+            self.closed.pop(incident["room"], None)
+            self.log(t, "resolved", drone=index, room=incident["room"])
+        self._release(room, index)
+
+    def reveal(self, room, t, drone):
+        self.at(t, self._revealed, room, t, drone.index, drone.risk)
+
+    def _revealed(self, room, t, index, risk):
+        if room not in self.known:
+            self.known.add(room)
+            self.log(t, "revealed", drone=index, room=room, hazard=self.map.rooms[room].hazard)
+            # A peek from the doorway sees open-floor targets.
+            for ti, target in enumerate(self.map.targets):
+                if target.room == room and ti not in self.found and target.cover == "open":
+                    if chance(self.map.seed, "peek", ti) < 0.5 * detection("open", risk):
+                        self._found(ti, t, index, room)
+
