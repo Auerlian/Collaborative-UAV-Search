@@ -22,7 +22,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.signals import SignalHandlerOptions
 
 from .camera_compat import CameraCompatibilityNode, camera_frame_names
-from .common import LOG_ROOT, RUNTIME_ROOT, sha256_file, utc_now, write_json_atomic
+from .common import LOG_ROOT, PROJECT_ROOT, RUNTIME_ROOT, sha256_file, utc_now, write_json_atomic
 from .supervisor import FlightSupervisor
 
 
@@ -33,9 +33,30 @@ WORLD_CHOICES = {
 }
 
 
+def relocate_model_uris(tree: ET.ElementTree, repo_root: Path = PROJECT_ROOT.parent) -> list[tuple[str, str]]:
+    """Point absolute model paths written by another checkout at this checkout's models/ folder.
+
+    generate_world.py writes local props and targets as absolute paths. A world generated on the lab
+    VM (/mnt/robotics/...) or the Mac and synced to another machine then fails to load in Gazebo
+    ("Parser configurations requested resolved uris ... Failed to load a world"). Paths that exist
+    are left alone. Returns the (old, new) pairs that were changed.
+    """
+    moved = []
+    for uri in tree.iter("uri"):
+        text = (uri.text or "").strip()
+        if not text.startswith("/") or "/models/" not in text or Path(text).exists():
+            continue
+        local = repo_root / "models" / text.rsplit("/models/", 1)[1]
+        if local.exists():
+            uri.text = str(local)
+            moved.append((text, str(local)))
+    return moved
+
+
 def make_world(model_path: Path, count: int, source_world: Path) -> ET.ElementTree:
     """Insert copied drone models into a selected full-furniture world."""
     tree = ET.parse(source_world)
+    relocate_model_uris(tree)
     world = tree.getroot().find("world")
     model = ET.parse(model_path).getroot().find("model")
     if world is None or model is None or model.get("name") != "drone_0":
@@ -186,6 +207,61 @@ def _world_information(selection: str, source: Path, launched: Path) -> dict[str
 def _run_id() -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     return f"run_{stamp}_{uuid.uuid4().hex[:8]}"
+
+
+def _process_table() -> dict[int, tuple[int, str]]:
+    """pid -> (parent pid, start time) from /proc (Linux)."""
+    table = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        table[int(entry.name)] = (int(fields[1]), fields[19])
+    return table
+
+
+def descendants(pid: int) -> list[tuple[int, str]]:
+    """(pid, start time) of every live descendant of pid."""
+    table = _process_table()
+    children: dict[int, list[int]] = {}
+    for child, (parent, _) in table.items():
+        children.setdefault(parent, []).append(child)
+    found, stack = [], list(children.get(pid, []))
+    while stack:
+        child = stack.pop()
+        found.append((child, table[child][1]))
+        stack.extend(children.get(child, []))
+    return found
+
+
+def stop_escaped(snapshot: list[tuple[int, str]], timeout: float = 3.0) -> list[int]:
+    """SIGTERM, then SIGKILL, processes from a descendants() snapshot that are still alive.
+
+    `gz sim` starts its server in its own process group, so killing the launcher's group missed it,
+    and Gazebo Harmonic's server can hang on shutdown ignoring SIGINT/SIGTERM (ThinkBook, 2026-11-23:
+    "gz sim server" left running after Stop, reparented to the container's init). The start time
+    guards against signalling a reused PID. Returns the PIDs that had to be signalled.
+    """
+    def alive() -> list[int]:
+        table = _process_table()
+        return [pid for pid, start in snapshot if pid in table and table[pid][1] == start]
+
+    left = alive()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in left:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and alive():
+            time.sleep(0.1)
+        if not alive():
+            break
+    return left
 
 
 def _terminate_process_group(process: subprocess.Popen[Any], timeout: float = 3.0) -> None:
@@ -440,11 +516,18 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 except Exception as exc:
                     cleanup_errors.append(f"rclpy.try_shutdown: {exc!r}")
         finally:
+            escaped = [d for process in processes for d in descendants(process.pid)]
             for process in reversed(processes):
                 try:
                     _terminate_process_group(process)
                 except Exception as exc:
                     cleanup_errors.append(f"process_cleanup: {exc!r}")
+            try:
+                forced = stop_escaped(escaped)
+                if forced:
+                    cleanup_errors.append(f"stopped escaped child processes: {forced}")
+            except Exception as exc:
+                cleanup_errors.append(f"escaped_process_cleanup: {exc!r}")
             state.update(
                 {
                     "active": False,

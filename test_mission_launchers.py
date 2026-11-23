@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -233,6 +234,157 @@ while True:
         manager.start("next", "start", {})
         wait_for(manager, "next", {"running"})
         manager.stop_all()
+
+    def test_stop_kills_a_child_that_outlives_its_launcher(self):
+        # Like `ros2 run drone_flight`: the launcher exits on Ctrl+C, the node it started ignores SIGINT and
+        # SIGTERM. Before the fix Mission Control stopped waiting once the launcher exited, leaving the node
+        # running; on the lab VM a stale navigator then took the next PX4 launch's waypoint goals.
+        child = "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nwhile True: time.sleep(0.05)\n"
+        launcher = (
+            "import signal, subprocess, sys, time\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+            "print('pid', child.pid, flush=True)\n"
+            "signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n"
+            "print('READY', flush=True)\n"
+            "while True: time.sleep(0.05)\n")
+        demos = {"node": fake_demo("Node", script=launcher)}
+        demos["node"]["plan"] = lambda a, o, r: {"steps": [ml.Step("main", [sys.executable, "-c", launcher], stop_timeout_s=1)],
+                                                 "resources": {"ros-domain:0"}, "record": {}}
+        manager = ml.LaunchManager(self.runs, demos)
+        manager.start("node", "start", {})
+        wait_for(manager, "node", {"running"})
+        deadline = time.monotonic() + 5
+        while "pid" not in manager.log("node", None)["logs"]["main"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        child_pid = int(manager.log("node", None)["logs"]["main"].split("pid", 1)[1].split()[0])
+        manager.stop("node")
+        self.assertEqual(wait_for(manager, "node", {"stopping"}, timeout=5).state, "stopping")  # not "stopped" yet
+        wait_for(manager, "node", {"stopped"}, timeout=30)  # Ctrl+C 1 s, SIGTERM 10 s, then SIGKILL
+        # "stopped" only once the whole group is gone. The killed child is reparented to init, which reaps it.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(child_pid)], capture_output=True, text=True).stdout.strip()
+            if not state or state.startswith("Z"):
+                break
+            time.sleep(0.1)
+        self.assertTrue(not state or state.startswith("Z"), f"child still running: {state}")
+
+    def test_stop_ends_children_that_left_the_process_group(self):
+        # px4_demo/start.py starts the ROS bridge, XRCE agent and static TFs with start_new_session, and Gazebo's
+        # server leaves the group too. Stop killed the launcher's group only, so they kept running (ThinkBook).
+        child = "import time\nwhile True: time.sleep(0.05)\n"
+        launcher = (
+            "import signal, subprocess, sys, time\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True)\n"
+            "print('pid', child.pid, flush=True)\n"
+            "signal.signal(signal.SIGINT, lambda *_: sys.exit(0))\n"  # exits without stopping its child
+            "print('READY', flush=True)\n"
+            "while True: time.sleep(0.05)\n")
+        demos = {"node": fake_demo("Node", script=launcher)}
+        demos["node"]["plan"] = lambda a, o, r: {"steps": [ml.Step("main", [sys.executable, "-c", launcher], stop_timeout_s=1)],
+                                                 "resources": {"ros-domain:0"}, "record": {}}
+        manager = ml.LaunchManager(self.runs, demos)
+        manager.start("node", "start", {})
+        wait_for(manager, "node", {"running"})
+        deadline = time.monotonic() + 5
+        while "pid" not in manager.log("node", None)["logs"]["main"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        child_pid = int(manager.log("node", None)["logs"]["main"].split("pid", 1)[1].split()[0])
+        self.assertNotEqual(os.getpgid(child_pid), manager.find("node").processes["main"].pid)  # really escaped
+        manager.stop("node")
+        wait_for(manager, "node", {"stopped"}, timeout=30)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(child_pid)], capture_output=True, text=True).stdout.strip()
+            if not state or state.startswith("Z"):
+                break
+            time.sleep(0.1)
+        self.assertTrue(not state or state.startswith("Z"), f"escaped child still running: {state}")
+
+    def test_descendants_follow_parents_across_groups(self):
+        table = {10: (1, 100), 11: (10, 101), 12: (11, 102), 13: (1, 103), 14: (12, 104)}
+        self.assertEqual(ml.descendants(10, table), {(11, 101), (12, 102), (14, 104)})
+        self.assertEqual(ml.descendants(13, table), set())
+
+    def test_combined_mission_deploys_an_evolved_fleet_plan(self):
+        import fleet_sim as fs
+        px4 = self.runs / "PX4-Autopilot"
+        (px4 / "Tools" / "simulation" / "gz").mkdir(parents=True, exist_ok=True)
+        plan = fs.fixed_plan([("explorer", fs.RiskProfile(0.6, 0.3, 1.2, 1, 0.15))] * 3)
+        (self.runs / "evolution").mkdir(exist_ok=True)
+        run_id = "ab" * 16
+        record = {"state": "finished", "config": {"hazards": "some"}, "created": 1.0,
+                  "best": {"plan": plan.to_dict(), "val": {"score": 700.0}}}
+        (self.runs / "evolution" / f"{run_id}.json").write_text(json.dumps(record))
+        options = {"px4_dir": str(px4), "seed_mode": "explicit", "seed": 3, "fleet_plan": run_id}
+        with mock.patch.object(ml, "software_rendering", return_value=True):
+            out = ml.combined_plan("mission", options, self.runs)
+        step = next(st for st in out["steps"] if st.name == "room_mission")
+        deployment = Path(step.argv[step.argv.index("--deployment") + 1])
+        self.assertEqual(json.loads(deployment.read_text())["plan"], plan.to_dict())
+        self.assertIs(json.loads(deployment.read_text())["simulated_failures"], False)   # a full map run by default
+        with mock.patch.object(ml, "software_rendering", return_value=True):
+            dice = ml.combined_plan("mission", {**options, "simulated_failures": True}, self.runs)
+        dice_step = next(st for st in dice["steps"] if st.name == "room_mission")
+        dice_file = Path(dice_step.argv[dice_step.argv.index("--deployment") + 1])
+        self.assertIs(json.loads(dice_file.read_text())["simulated_failures"], True)
+        self.assertEqual(out["record"]["fleet_plan"], run_id)
+        fleet = next(st for st in out["steps"] if st.name == "px4_fleet")
+        self.assertEqual(fleet.argv[fleet.argv.index("--px4-dir") + 1], str(px4.resolve()))   # not the mission folder
+        for bad, why in (("not-an-id", "run ID"), ("cd" * 16, "not saved")):
+            with self.assertRaises(ml.LaunchError) as error:
+                ml.combined_plan("mission", {**options, "fleet_plan": bad}, self.runs)
+            self.assertIn(why, str(error.exception))
+        with self.assertRaises(ml.LaunchError):     # a 3-drone plan cannot fly one drone
+            ml.combined_plan("mission", {**options, "drones": 1}, self.runs)
+        with mock.patch.object(ml, "software_rendering", return_value=True):   # no plan: the fixed mission as before
+            plain = ml.combined_plan("mission", {k: v for k, v in options.items() if k != "fleet_plan"}, self.runs)
+        self.assertNotIn("--deployment", next(st for st in plain["steps"] if st.name == "room_mission").argv)
+
+    def test_combined_mission_adds_the_room_search_runner(self):
+        px4 = self.runs / "PX4-Autopilot"
+        (px4 / "Tools" / "simulation" / "gz").mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(ml, "software_rendering", return_value=True):
+            plan = ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "seed_mode": "explicit", "seed": 5,
+                                                "rooms": ["bedroom", "kitchen 2", 7]}, self.runs)
+            names = [step.name for step in plan["steps"]]
+            self.assertEqual(names[-4:], ["rviz", "room_mission", "live_feed", "target_detector"])
+            mission = next(s.argv for s in plan["steps"] if s.name == "room_mission")
+            self.assertEqual(mission[mission.index("--mode") + 1], "explore")     # the default: an unknown building
+            self.assertNotIn("--full-search", mission)
+            rooms = ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "seed_mode": "explicit", "seed": 5,
+                                                 "mode": "rooms", "rooms": ["bedroom", "kitchen 2", 7]}, self.runs)
+            mission = next(s.argv for s in rooms["steps"] if s.name == "room_mission")
+            full = ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "full_search": True}, self.runs)
+            self.assertIn("--full-search", next(s.argv for s in full["steps"] if s.name == "room_mission"))
+            with self.assertRaises(ml.LaunchError):       # no detector: nothing would ever end the mission
+                ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "detector": False}, self.runs)
+            live = next(s.argv for s in plan["steps"] if s.name == "live_feed")
+            self.assertEqual(live[live.index("--out") + 1], plan["record"]["live_dir"])
+            self.assertEqual(live[live.index("--mission") + 1], plan["record"]["mission_record"])
+            self.assertTrue(next(s.argv for s in plan["steps"] if s.name == "target_detector")[0].endswith(
+                ".venv-yolo/bin/python"))
+            quiet = ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "detector": False, "full_search": True},
+                                     self.runs)
+            self.assertNotIn("target_detector", [step.name for step in quiet["steps"]])
+            self.assertEqual(mission[:2], ["python3", "room_mission_node.py"])
+            self.assertEqual(mission[mission.index("--rooms") + 1], "bedroom,kitchen 2,7")
+            self.assertEqual(mission[mission.index("--drones") + 1], "3")
+            fleet = next(s.argv for s in plan["steps"] if s.name == "px4_fleet")
+            self.assertIn("--no-gui", fleet)                  # headless by default on a slow machine
+            self.assertEqual(fleet[fleet.index("--lidar") + 1], "light")
+            self.assertEqual(plan["record"]["kind"], "combined-mission")
+            self.assertTrue(plan["record"]["mission_record"].endswith("mission.json"))
+            setup = ml.combined_plan("setup", {"drones": 1, "px4_dir": str(px4)}, self.runs)
+            self.assertNotIn("room_mission", [s.name for s in setup["steps"]])  # setup is unchanged
+            names = [c.name for c in ml.combined_checks("mission", {"px4_dir": str(px4)})]
+            self.assertIn("Room-search mission node", names)
+            self.assertIn("Graphical desktop", names)         # RViz needs the desktop
+        for bad in ("bedroom", ["x;rm -rf /"], list(range(13))):
+            with self.assertRaises(ml.LaunchError):
+                ml.combined_plan("mission", {"px4_dir": str(px4), "rooms": bad}, self.runs)
+        with self.assertRaises(ml.LaunchError):
+            ml.combined_plan("setup", {"px4_dir": str(px4), "rooms": "all"}, self.runs)  # rooms only for a mission
 
     def test_failures_are_reported(self):
         manager = ml.LaunchManager(self.runs, {"bad": fake_demo("Bad", script="import sys; print('boom'); sys.exit(3)", ready=None)})

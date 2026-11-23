@@ -770,6 +770,40 @@ def dataset_result(output: str) -> dict:
 
 
 # ---------- Process management ----------
+def process_table() -> dict[int, tuple[int, int]]:
+    """pid -> (parent pid, start time in clock ticks) of every live process, from /proc (empty off Linux)."""
+    table = {}
+    try:
+        entries = list(Path("/proc").iterdir())
+    except OSError:
+        return table
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+            fields_after_name = stat[stat.rindex(")") + 2:].split()
+            if fields_after_name[0] == "Z":  # exited, waiting to be reaped: nothing left to stop
+                continue
+            table[int(entry.name)] = (int(fields_after_name[1]), int(fields_after_name[19]))
+        except (OSError, ValueError, IndexError):
+            continue
+    return table
+
+
+def descendants(root: int, table: dict[int, tuple[int, int]]) -> set[tuple[int, int]]:
+    """(pid, start time) of every process below root, whatever process group or session it moved to."""
+    children: dict[int, list[int]] = {}
+    for pid, (parent, _) in table.items():
+        children.setdefault(parent, []).append(pid)
+    found, todo = set(), list(children.get(root, []))
+    while todo:
+        pid = todo.pop()
+        found.add((pid, table[pid][1]))
+        todo.extend(children.get(pid, []))
+    return found
+
+
 class Launch:
     """One demo launch: its processes, logs and state."""
     def __init__(self, demo: str, action: str, plan: dict, folder: Path):
@@ -783,6 +817,12 @@ class Launch:
         self.exit_codes = {}
         self.stop_requested = False
         self.lock = Lock()
+        # Every process ever seen below a step, as (pid, start time). px4_demo/start.py starts the ROS bridge,
+        # XRCE agent and static TFs with start_new_session, and Gazebo's server leaves the group too, so
+        # killing each step's process group missed them: Stop left `gz sim` and the bridge running
+        # (ThinkBook, 2026-11-22/23). stop_launch ends the ones that escaped.
+        self.descendants: set[tuple[int, int]] = set()
+        self.descendants_scanned = 0.0
 
     def log_path(self, step: str) -> Path:
         return self.folder / f"{step}.log"
@@ -841,7 +881,7 @@ class LaunchManager:
     def active(self, launch: "Launch | None") -> bool:
         """Starting, running or stopping, or any of its processes still alive."""
         launch = self._refresh(launch)
-        return bool(launch) and (launch.state in ACTIVE or any(p.poll() is None for p in launch.processes.values()))
+        return bool(launch) and (launch.state in ACTIVE or any(self._group_alive(p) for p in launch.processes.values()))
 
     def conflicts(self, plan: dict) -> list:
         """Active launches that share a resource with this plan, with the shared resources."""
@@ -973,7 +1013,9 @@ class LaunchManager:
             if launch.state in ("finished", "failed", "stopped"):
                 return launch
             started_all = len(launch.processes) == len(launch.plan["steps"])
-            alive = [p for p in launch.processes.values() if p.poll() is None]
+            self._remember_descendants(launch)
+            # A step is alive while anything in its process group is (see stop_launch).
+            alive = [p for p in launch.processes.values() if self._group_alive(p)]
             ready = self.demos[launch.demo].get("ready")
             if launch.state == "starting" and ready and started_all and self._log_has(launch, ready):
                 launch.state = "running"
@@ -986,6 +1028,8 @@ class LaunchManager:
                     launch.state, launch.detail = "failed", "; ".join(bad) + f". See {launch.folder.name}/"
                 else:
                     launch.state, launch.detail = "finished", "all processes exited normally"
+                if launch.state in ("finished", "failed") and self._escaped(launch):
+                    Thread(target=self._stop_escaped, args=(launch,), daemon=True).start()
             elif self._any_failed(launch) and not launch.stop_requested and launch.state != "stopping":
                 bad = [f"{n} exited with {c}" for n, c in launch.exit_codes.items() if c]
                 launch.state, launch.detail = "failed", "; ".join(bad)
@@ -1021,30 +1065,93 @@ class LaunchManager:
         Thread(target=self.stop_launch, args=(launch,), daemon=True).start()
         return launch.summary()
 
+    @staticmethod
+    def _remember_descendants(launch: Launch, every_s: float = 2.0) -> None:
+        """Add the current descendants of each step to launch.descendants (at most every every_s)."""
+        now = time.monotonic()
+        if now - launch.descendants_scanned < every_s:
+            return
+        launch.descendants_scanned = now
+        table = process_table()
+        for process in launch.processes.values():
+            launch.descendants |= descendants(process.pid, table)
+
+    @staticmethod
+    def _escaped(launch: Launch) -> list[int]:
+        """Remembered descendants that are still running (same pid and start time)."""
+        table = process_table()
+        return [pid for pid, start in launch.descendants if table.get(pid, (None, None))[1] == start]
+
+    def _stop_escaped(self, launch: Launch, wait: float = 5.0) -> None:
+        """SIGTERM, then SIGKILL, the launch's descendants that outlived their process groups."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            alive = self._escaped(launch)
+            if not alive:
+                return
+            try:
+                with (launch.folder / "stop.log").open("a") as log:
+                    log.write(f"{datetime.now(timezone.utc).isoformat()} {sig.name} to processes that left their "
+                              f"step's process group: {sorted(alive)}\n")
+            except OSError:
+                pass
+            for pid in alive:
+                try:
+                    os.kill(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline and self._escaped(launch):
+                time.sleep(0.1)
+
     def stop_launch(self, launch: Launch) -> None:
         """Ctrl+C each process group, newest first, then escalate only after the launcher's own timeout."""
         with launch.lock:
             launch.stop_requested = True
             if launch.state in ("starting", "running"):
                 launch.state = "stopping"
+            launch.descendants_scanned = 0.0
+            self._remember_descendants(launch)
         for step in reversed(launch.plan["steps"]):
             process = launch.processes.get(step.name)
-            if process is None or process.poll() is not None:
+            # Each step runs in its own process group (start_new_session). Escalate until the whole group is
+            # gone, not just its leader: `ros2 run` exits on Ctrl+C while the node it started (drone_flight)
+            # can hang in shutdown and ignore SIGINT/SIGTERM. Left running, that stale navigator answered the
+            # next PX4 launch's waypoint goals (lab VM, 2026-11-22).
+            if process is None or not self._group_alive(process):
                 continue
             for sig, wait in ((signal.SIGINT, step.stop_timeout_s), (signal.SIGTERM, 10), (signal.SIGKILL, 5)):
                 try:
                     os.killpg(process.pid, sig)
                 except (ProcessLookupError, PermissionError):
                     break
-                try:
-                    process.wait(timeout=wait)
+                if self._group_exits(process, wait):
                     break
-                except subprocess.TimeoutExpired:
-                    continue
+        self._stop_escaped(launch)
         with launch.lock:
             launch.exit_codes.update({n: p.poll() for n, p in launch.processes.items()})
             if launch.state == "stopping":
                 launch.state, launch.detail = "stopped", "stopped from Mission Control"
+
+    @staticmethod
+    def _group_alive(process: subprocess.Popen) -> bool:
+        """True while any process in the step's group (pgid = leader pid) still exists."""
+        process.poll()  # reap an exited leader so it no longer counts as a member
+        try:
+            os.killpg(process.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    @classmethod
+    def _group_exits(cls, process: subprocess.Popen, wait: float) -> bool:
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if not cls._group_alive(process):
+                return True
+            time.sleep(0.1)
+        return not cls._group_alive(process)
 
     def stop_all(self) -> None:
         for launch in list(self.launches.values()):
