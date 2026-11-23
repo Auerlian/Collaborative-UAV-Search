@@ -6,14 +6,18 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 import rclpy
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import PointStamped, TransformStamped
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from tf2_ros import Buffer, TransformException, TransformListener
 from px4_msgs.msg import VehicleLocalPosition
 
-from .slam_pose_math import corrected_pose, map_xy_from_px4_ned, map_z_from_px4_ned, transform_matrix
+from .slam_pose_math import (HeadingOffset, corrected_pose, level_quaternion_from_px4_heading, map_xy_from_px4_ned,
+                              px4_map_yaw, wrap_angle,
+                              map_z_from_px4_ned, MAX_TILT_DEG, tilt_deg, transform_matrix)
+
+PX4_RATE_POSE_PERIOD_S = 0.1         # at most 10 Hz (CPU: three adapters)
 
 
 def _transform_matrix(message: TransformStamped):
@@ -62,6 +66,10 @@ class SlamPoseAdapter(Node):
             raise ValueError('require_px4_position needs px4_local_position_topic')
         self.latest_px4_position = None
         self.latest_px4_position_variance = None
+        self.latest_px4_heading = None
+        self.heading_offset = HeadingOffset()      # PX4's heading is a steady few degrees off the map
+        self.heading_history = deque(maxlen=40)    # (monotonic s, PX4 heading): no offset sample while turning
+        self.attitude_fallbacks = 0
         self.px4_position_received_monotonic = None
         self.px4_subscription = None
         if self.px4_local_position_topic:
@@ -120,6 +128,26 @@ class SlamPoseAdapter(Node):
                 p = np.asarray(self.latest_px4_position, dtype=float)
                 px4_position_variance = self.latest_px4_position_variance
         q = Rotation.from_matrix(map_to_base[:3, :3]).as_quat()
+        tilt = tilt_deg(map_to_base[:3, :3])
+        learn_heading_offset(self, map_to_base, tilt)
+        if getattr(self, 'px4_rate_period', 0.0) > 0 and self.latest_px4_heading is not None:
+            # The same yaw as the PX4-rate poses in between: SLAM's is ~1 s late (see px4_rate_pose_hz).
+            q = level_quaternion_from_px4_heading(self.latest_px4_heading, heading_offset(self))
+        if tilt > MAX_TILT_DEG:
+            # SLAM has diverged (Gazebo deploy 2026-11-23: KISS-ICP put drones upside down while PX4 flew them
+            # level). Flying on that heading breaks navigation: use PX4's heading, level, or drop the pose.
+            heading = self.latest_px4_heading
+            age = (float('inf') if self.px4_position_received_monotonic is None else
+                   time.monotonic() - self.px4_position_received_monotonic)
+            if heading is None or age > self.px4_height_max_age_s:
+                self.reject(f'SLAM attitude implausible (tilt {tilt:.0f} deg) and no fresh PX4 heading')
+                return
+            q = level_quaternion_from_px4_heading(heading, heading_offset(self))
+            self.attitude_fallbacks += 1
+            if self.attitude_fallbacks == 1 or self.attitude_fallbacks % 200 == 0:
+                self.get_logger().warning(
+                    f'SLAM attitude implausible (tilt {tilt:.0f} deg): using the PX4 heading, level '
+                    f'({self.attitude_fallbacks} poses so far)')
         result.pose.pose.position.x, result.pose.pose.position.y, result.pose.pose.position.z = map(float, p)
         (result.pose.pose.orientation.x, result.pose.pose.orientation.y,
          result.pose.pose.orientation.z, result.pose.pose.orientation.w) = map(float, q)
@@ -139,6 +167,10 @@ class SlamPoseAdapter(Node):
                 or not np.isfinite([north, east, down]).all()):
             self.latest_px4_position = None
             return
+        heading = float(msg.heading)
+        self.latest_px4_heading = heading if np.isfinite(heading) else None
+        if self.latest_px4_heading is not None:
+            self.__dict__.setdefault('heading_history', deque(maxlen=40)).append((time.monotonic(), heading))
         x, y = map_xy_from_px4_ned(self.map_origin_x, self.map_origin_y, north, east)
         z = map_z_from_px4_ned(self.map_origin_z, down)
         self.latest_px4_position = (x, y, z)

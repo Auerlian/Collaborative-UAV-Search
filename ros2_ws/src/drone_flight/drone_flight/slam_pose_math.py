@@ -43,3 +43,35 @@ def map_xy_from_px4_ned(map_origin_x, map_origin_y, local_north, local_east):
     # Generated Gazebo worlds declare ENU. PX4 local x is north and local y
     # is east, so map x receives east while map y receives north.
     return float(values[0] + values[3]), float(values[1] + values[2])
+
+
+MAX_TILT_DEG = 35.0  # a multirotor in these missions never tilts this far; SLAM that says so has diverged
+
+
+def tilt_deg(rotation_matrix) -> float:
+    """Return the angle between the body z axis and the map's up direction, in degrees."""
+    up = float(np.clip(np.asarray(rotation_matrix, dtype=float)[2, 2], -1.0, 1.0))
+    return float(np.degrees(np.arccos(up)))
+
+
+def level_quaternion_from_px4_heading(heading_ned: float, offset: float = 0.0) -> np.ndarray:
+    """
+    Return a level ENU attitude (x, y, z, w) from PX4's NED heading, turned by `offset` (radians).
+
+    PX4's heading is measured from north towards east; the ENU map's yaw is measured from east
+    towards north, so yaw = pi/2 - heading. offset is HeadingOffset.value(): PX4's heading is a steady
+    few degrees off the map in Gazebo.
+    """
+    yaw = px4_map_yaw(heading_ned) + float(offset)
+    return np.array([0.0, 0.0, np.sin(yaw / 2.0), np.cos(yaw / 2.0)])
+
+
+def px4_map_yaw(heading_ned: float) -> float:
+    """The map (ENU) yaw for PX4's NED heading."""
+    return np.pi / 2.0 - float(heading_ned)
+
+
+def wrap_angle(a: float) -> float:
+    return float((a + np.pi) % (2.0 * np.pi) - np.pi)
+
+
