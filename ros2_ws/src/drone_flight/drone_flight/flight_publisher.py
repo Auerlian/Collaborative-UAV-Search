@@ -48,6 +48,47 @@ def command_target_system(configured: int, reported: int | None) -> int:
     return reported if reported else 1
 
 
+PEER_MAX_AGE_S = 1.0        # teammate poses older than this are ignored
+PEER_BODY_RADIUS_M = 0.35   # x500 with props: points on this ring stand in for a teammate
+PEER_STOP_RADIUS_M = 1.0    # never keep moving toward a teammate closer than this
+PEER_YIELD_RADIUS_M = 1.6   # the higher-numbered drone already gives way from this far
+PEER_YIELD_MAX_S = 10.0     # after this long, stop waiting and let 3D-VFH steer around
+
+
+def drone_number(name: str):
+    """Return N for 'droneN/...' or '/mission_planner/droneN/...', else None."""
+    match = re.search(r'drone(\d+)', name or '')
+    return int(match.group(1)) if match else None
+
+
+def peer_obstacle_points(peers, radius=PEER_BODY_RADIUS_M):
+    """Return pseudo obstacle points (N x 3) for teammates: centre, a ring and top/bottom."""
+    if not peers:
+        return np.empty((0, 3), dtype=np.float32)
+    angles = np.linspace(0.0, 2.0 * math.pi, 8, endpoint=False)
+    offsets = [(0.0, 0.0, 0.0), (0.0, 0.0, 0.15), (0.0, 0.0, -0.15)]
+    offsets += [(radius * math.cos(a), radius * math.sin(a), 0.0) for a in angles]
+    offsets = np.asarray(offsets, dtype=np.float32)
+    centres = np.asarray(peers, dtype=np.float32).reshape(-1, 1, 3)
+    return (centres + offsets[None, :, :]).reshape(-1, 3)
+
+
+def give_way_radius(own_number, peer_number) -> float:
+    """Return the give-way distance: higher-numbered drones yield first, from further away."""
+    if own_number is not None and peer_number is not None and own_number > peer_number:
+        return PEER_YIELD_RADIUS_M
+    return PEER_STOP_RADIUS_M
+
+
+def peer_in_the_way(own_xyz, direction_map, peer_xyz, radius) -> bool:
+    """Return True when a teammate is within `radius` and the map-frame direction closes on it."""
+    offset = np.asarray(peer_xyz, dtype=float) - np.asarray(own_xyz, dtype=float)
+    direction = np.asarray(direction_map, dtype=float)
+    if np.linalg.norm(offset) >= radius or np.linalg.norm(direction) < 1e-6:
+        return False
+    return float(direction @ offset) > 0.0
+
+
 def needs_arm_retry(setpoints: int, arming_state: int, nav_state: int, every: int = 10) -> bool:
     """Re-send offboard mode and arm every `every` setpoints until PX4 is armed in offboard."""
     if setpoints < every or setpoints % every:
@@ -171,13 +212,23 @@ class DroneFlight(Node):
             callback_group=self.heartbeat_cb_group
         )
 
+    def now_s(self):
+        """
+        Return simulation seconds (use_sim_time), or wall seconds until /clock arrives.
+
+        Pose freshness and leg deadlines used wall time; with Gazebo below real time (RTF 0.4-0.8
+        with three drones) 5 Hz lidar poses kept crossing the 0.5 s limit, so drones spent long
+        spells holding still.
+        """
+        return sim_or_wall_seconds(self.get_clock().now().nanoseconds, time.monotonic())
+
     def get_coords(self):
         with self.pose_lock:
             latest = self.latest_pose
         if latest is None:
             return None
         received, coords = latest
-        age = time.monotonic() - received
+        age = self.now_s() - received
         if age > self.pose_max_age_s:
             self.get_logger().warning(
                 f'Fused pose is stale ({age:.3f}s > {self.pose_max_age_s:.3f}s).',
@@ -193,7 +244,45 @@ class DroneFlight(Node):
                 f'{self.map_frame} -> {self.base_frame}.', throttle_duration_sec=2.0)
             return
         with self.pose_lock:
-            self.latest_pose = (time.monotonic(), coords)
+            self.latest_pose = (self.now_s(), coords)
+
+    def peer_callback(self, topic, msg):
+        p = msg.pose.pose.position
+        if msg.header.frame_id.lstrip('/') != self.map_frame.lstrip('/'):
+            return
+        if not all(math.isfinite(c) for c in (p.x, p.y, p.z)):
+            return
+        with self.peer_lock:
+            self.peer_poses[topic] = (self.now_s(), (p.x, p.y, p.z))
+
+    def fresh_peers(self, own_z=None):
+        """
+        Return [(drone number, (x, y, z))] for teammates with a pose under PEER_MAX_AGE_S.
+
+        With own_z, only teammates within SEPARATION_LAYER_M in height: a crashed teammate on the floor
+        is not an obstacle in the air (Gazebo deploy 2026-11-24: a wreck made six approach legs in a
+        row give way and abort).
+        """
+        now = self.now_s()
+        with getattr(self, 'peer_lock', threading.Lock()):
+            poses = dict(getattr(self, 'peer_poses', {}))
+        return [(drone_number(topic), xyz) for topic, (received, xyz) in poses.items()
+                if now - received <= PEER_MAX_AGE_S
+                and (own_z is None or abs(float(xyz[2]) - float(own_z)) <= SEPARATION_LAYER_M)]
+
+    def must_give_way(self, own_xyz, direction_map):
+        """Pause (up to PEER_YIELD_MAX_S) while the direction closes on a nearby teammate."""
+        own = getattr(self, 'own_number', None)
+        blocking = [n for n, xyz in self.fresh_peers(own_xyz[2])
+                    if peer_in_the_way(own_xyz, direction_map, xyz, give_way_radius(own, n))]
+        if not blocking:
+            self.yield_since = None
+            return False
+        now = self.now_s()
+        if self.yield_since is None:
+            self.yield_since = now
+            self.get_logger().info(f'Giving way to drone{blocking[0]}')
+        return now - self.yield_since < PEER_YIELD_MAX_S
 
     def get_yaw(self, w, y, x, z):
         yaw = math.atan2((2.0 * ((w * z) + (x * y))), (1.0 - 2.0 * (pow(z, 2) + pow(y, 2))))
@@ -209,6 +298,8 @@ class DroneFlight(Node):
         return yaw_matrix @ target_delta
 
     def listener_callback(self, msg):
+        points = [(p.x, p.y, p.z) for m in msg.markers if m.ns == 'map' for p in m.points]
+        self.map_points = np.asarray(points, dtype=np.float32).reshape(-1, 3)   # for backing away
         with self.mutex:
             first_snapshot = self.octomap_node_points is None
             self.octomap_node_points = msg
@@ -228,7 +319,7 @@ class DroneFlight(Node):
             marker.ns == 'map' and marker.points for marker in msg.markers
         )
 
-    def create_histogram(self, msg, u, v, g, yaw):
+    def create_histogram(self, msg, u, v, g, yaw, extra_points=None):
         a = math.radians(4.0)
         theta_max = math.radians(45.0)
         r_max = self.r_max
@@ -237,15 +328,14 @@ class DroneFlight(Node):
         num_pitch_bins = int(math.floor((2.0 * theta_max) / a))  # 22
         bins = np.zeros((num_yaw_bins, num_pitch_bins), dtype=np.float32)
 
-        if msg is None:
-            return bins
-
-        pts_list = [
+        pts_list = [] if msg is None else [
             (p.x, p.y, p.z)
             for m in msg.markers
             if m.ns == 'map'
             for p in m.points
         ]
+        if extra_points is not None and len(extra_points):
+            pts_list.extend(map(tuple, np.asarray(extra_points, dtype=np.float32).tolist()))
         if not pts_list:
             return bins
 
@@ -535,11 +625,23 @@ class DroneFlight(Node):
 
             with self.mutex:
                 points = self.octomap_node_points
-            histogram_bins = self.create_histogram(points, u, v, g, yaw)
+            peers = self.fresh_peers(g)   # teammates in the air near its height, not wrecks
+            # Only teammates with right of way are obstacles; lower-priority ones make room (see
+            # separation_velocity). Each treating the other as a wall left three drones stalled round one
+            # doorway, every room attempt aborted and failed (Gazebo deploy 2026-11-24).
+            obstacles = [xyz for n, xyz in peers if not yields_to_me(getattr(self, 'own_number', None), n)]
+            histogram_bins = self.create_histogram(points, u, v, g, yaw, peer_obstacle_points(obstacles))
 
-            vbest, speed = self.select_best_direction(histogram_bins, drone_target_coords, v_pre)
+            vbest, speed = self.select_best_direction(histogram_bins, drone_target_coords, v_pre,
+                                                      altitude=g, target_z=target_z)
 
-            if speed == 0.0:
+            if speed > 0.0 and self.must_give_way((u, v, g), body_to_map(vbest, yaw)):
+                # Waiting for a teammate is not "blocked": it must not abort the goal.
+                self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
+                rate.sleep()
+                continue
+
+            if speed == 0.0 and not teammate_near((u, v, g), peers):
                 blocked_handle += 1
             elif speed > 0.0:
                 blocked_handle = 0
