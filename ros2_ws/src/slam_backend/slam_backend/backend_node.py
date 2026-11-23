@@ -39,6 +39,20 @@ def ros_pose_to_matrix(pose_msg) -> np.ndarray:
 def matrix_to_gtsam(T: np.ndarray) -> gtsam.Pose3:
     return gtsam.Pose3(T)
 
+
+def odometry_parent(keyframe_ids, keyframe_id, in_graph):
+    """
+    Return the newest earlier keyframe id already in the graph, or None for a robot's first.
+
+    The odometry factor normally links keyframe N to N - 1. After a tumble the processors flood
+    keyframes and one can be lost (2026-11-23 tb_mission_5: keyframe 65 arrived without 64 and
+    the backend died with KeyError: 64, taking every drone's map correction with it). T_odom is
+    the robot's odometry pose, so the factor to any earlier keyframe is still a valid constraint.
+    """
+    earlier = [k for k in keyframe_ids if k < keyframe_id and in_graph(k)]
+    return max(earlier) if earlier else None
+
+
 def np_unflatten_array(array, shape):
     """Reshape a 1D numpy array into the specified shape."""
     return array.reshape(shape)
@@ -116,7 +130,7 @@ class SlamBackendNode(Node):
             KeyframeMsg,
             "keyframe_result",
             self.keyframe_callback,
-            10,
+            KEYFRAME_QUEUE_DEPTH,
         )
         self.path_publishers = {
             'drone1': self.create_publisher(Path, '/map/drone1/path', 10),
@@ -126,8 +140,28 @@ class SlamBackendNode(Node):
         self.paths: dict[str, Path] = {robot_id: Path() for robot_id in self.keyframes}
       
     def keyframe_callback(self, message):
-        # Process the incoming keyframe message
-        self.get_logger().info(f"Received keyframe message")
+        """Add one keyframe; a bad or out-of-order keyframe is dropped instead of killing SLAM."""
+        robot_id, keyframe_id = message.robot_id, message.keyframe_id
+        self.get_logger().debug(f'Received keyframe {keyframe_id} from {robot_id}')
+        if robot_id not in self.keyframes:
+            self.get_logger().warn(f'Ignoring keyframe from unknown robot {robot_id!r}.')
+            return
+        if keyframe_id in self.keyframes[robot_id]:
+            self.get_logger().warn(f'Ignoring duplicate keyframe {keyframe_id} from {robot_id}.')
+            return
+        stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+        if self.diverged(robot_id, ros_pose_to_matrix(message.pose), stamp):
+            return
+        try:
+            self._add_keyframe(message)
+        except Exception as exc:  # noqa: BLE001 - one keyframe must never stop the backend
+            key = gtsam.symbol(self.robot_ids[robot_id], keyframe_id)
+            if not self.current_estimate.exists(key):
+                self.keyframes[robot_id].pop(keyframe_id, None)
+            self.get_logger().error(
+                f'Dropped keyframe {keyframe_id} from {robot_id}: {type(exc).__name__}: {exc}')
+
+    def _add_keyframe(self, message):
         kf_message = Keyframe(
             kf_id=message.keyframe_id,
             gtsam_key= gtsam.symbol(self.robot_ids[message.robot_id], message.keyframe_id),
@@ -145,16 +179,23 @@ class SlamBackendNode(Node):
         """Process a specific keyframe for a given robot."""
         new_factor = gtsam.NonlinearFactorGraph()
         new_values = gtsam.Values()
-        if keyframe_id == 0:
-            # Add prior factor for the first keyframe
+        parent_id = odometry_parent(
+            self.keyframes[robot_id], keyframe_id,
+            lambda k: self.current_estimate.exists(self.keyframes[robot_id][k].gtsam_key))
+        if parent_id is not None and parent_id != keyframe_id - 1:
+            self.get_logger().warn(
+                f'{robot_id}: keyframe {keyframe_id} linked to {parent_id} '
+                f'({keyframe_id - parent_id - 1} missing)')
+        if parent_id is None:
+            # Add prior factor for the robot's first keyframe (normally 0)
             kf = self.keyframes[robot_id][keyframe_id]
             T_map_0 = self.spawn_transforms[robot_id] @ kf.T_odom
             pose_map_0 = matrix_to_gtsam(T_map_0)
             new_factor.add(gtsam.PriorFactorPose3(kf.gtsam_key, pose_map_0, self.prior_noise))
             new_values.insert(kf.gtsam_key, pose_map_0)
-        elif keyframe_id > 0:
-            # Add odometry factor for subsequent keyframes
-            kf_prev = self.keyframes[robot_id][keyframe_id - 1]
+        else:
+            # Add odometry factor from the newest earlier keyframe in the graph
+            kf_prev = self.keyframes[robot_id][parent_id]
             kf_curr = self.keyframes[robot_id][keyframe_id]
             T_prev = matrix_to_gtsam(kf_prev.T_odom)
             T_curr = matrix_to_gtsam(kf_curr.T_odom)
@@ -186,15 +227,11 @@ class SlamBackendNode(Node):
                 self.publish_correction(active_robot, max(keyframes))
         self.update_global_map(robot_id, keyframe_id, loop_detected)
         self.map_dirty = True
-        if keyframe_id == 0 or loop_detected:
+        if parent_id is None or loop_detected:
             self.publish_global_map()
         self.publish_optimized_map(robot_id, keyframe_id, loop_detected)
         if reset_octomap:
             self.reset_octomap_and_replay()
-        elif self._octomap_replay_timer is not None:
-            self._octomap_replay_keyframes.append(
-                self.keyframes[robot_id][keyframe_id]
-            )
         else:
             self.send_keyframe_to_octomap(
                 kf,
@@ -233,7 +270,8 @@ class SlamBackendNode(Node):
             kf
             for other_robot, robot_keyframes in self.keyframes.items()
             for kf in robot_keyframes.values()
-            if other_robot != robot_id or kf.kf_id < (keyframe_id - 19)
+            if (other_robot != robot_id or kf.kf_id < (keyframe_id - 19))
+            and not self.gate.tainted(other_robot, kf.stamp)   # never close a loop on a diverged robot's scans
         ]
         if not candidates:
             return False
@@ -330,7 +368,8 @@ class SlamBackendNode(Node):
         self._octomap_reset_pending = False
         self._last_octomap_reset_time = time.monotonic()
         self._octomap_replay_keyframes = sorted(
-            (kf for robot_keyframes in self.keyframes.values() for kf in robot_keyframes.values()),
+            (kf for robot, robot_keyframes in self.keyframes.items() for kf in robot_keyframes.values()
+             if not self.gate.tainted(robot, kf.stamp)),
             key=lambda kf: kf.stamp,
         )
         self._octomap_replay_index = 0
