@@ -33,6 +33,7 @@ setup(
     entry_points={
         'console_scripts': [
             'slam_backend_node = slam_backend.backend_node:main',
+            'map_quality = slam_backend.map_quality:main',
         ],
     },
 )
