@@ -473,7 +473,7 @@ class BrowserJourneys(unittest.TestCase):
         buttons = self.page.locator(".home-grid > a.home-button")
         self.assertEqual(buttons.count(), 7)
         expected = [("world", "Alex · World & Dataset"), ("vision", "Ma · Vision"), ("search", "Fan · Room Search"),
-                    ("slam", "Ahmad · SLAM"), ("px4", "Abdal · PX4 Navigation"), ("strategy", "James · Strategy Race"),
+                    ("slam", "Ahmad · SLAM"), ("px4", "Abdal · PX4 Navigation"), ("coordination", "James · Fleet Coordination"),
                     ("combined", "Combined Mission")]
         for index, (demo, title) in enumerate(expected):
             self.assertEqual(buttons.nth(index).get_attribute("data-demo"), demo)
