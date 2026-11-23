@@ -18,6 +18,10 @@ def environment_signature(path):
             text = 'package://assets/'+text.split('/ma52_scene/.runtime/models/',1)[1]
         elif text.startswith('/') and '/ma52_scene/' in text:
             text = 'package://'+text.split('/ma52_scene/',1)[1]
+        elif text.startswith('/') and '/models/' in text:
+            # Generated worlds name local props by absolute path; the launch copy points them at this
+            # checkout (simulation.relocate_model_uris), so compare them independent of location.
+            text = 'repo://models/'+text.rsplit('/models/',1)[1]
         return node.tag, sorted(node.attrib.items()), text, [signature(child) for child in node]
     # Never access poses of figures. The UAV is validated by its separate model hash.
     return [signature(n) for n in world if n.tag in ('include','frame') or
