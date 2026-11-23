@@ -244,3 +244,178 @@ def snapshot(grid, drone, waypoints, active, goal, status):
     return out
 
 
+class GridNavigator(Node):
+    """Plan clicked grid goals with A* and fly them through drone_flight."""
+
+    def __init__(self):  # noqa: D107
+        super().__init__('grid_navigator')
+        p = self.declare_parameter
+        self.cruise_z = float(p('cruise_z', 1.5).value)  # drone_flight first climbs to ~1.35 m
+        self.band = float(p('band', 0.6).value)
+        self.resolution = float(p('resolution', 0.2).value)
+        self.inflation = float(p('inflation', 0.45).value)
+        self.snapshot_path = str(p('snapshot_path', '').value)
+        self.drone_name = str(p('drone_name', 'drone1').value)
+        latched = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1,
+                             reliability=QoSReliabilityPolicy.RELIABLE,
+                             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+        cells_topic = p('cells_topic', '/octomap_point_cloud_centers').value
+        pose_topic = p('pose_topic', '/mission_planner/drone1/slam_pose').value
+        self.create_subscription(PointCloud2, cells_topic, self.on_cells, latched)
+        self.create_subscription(Odometry, pose_topic, self.on_pose, qos_profile_sensor_data)
+        self.create_subscription(PointStamped, '/grid_navigator/goal', self.on_goal, 10)
+        self.create_subscription(Empty, '/grid_navigator/cancel', self.on_cancel, 10)
+        self.create_subscription(Keyframe, p('scan_topic', '/map_scan').value, self.on_scan, 10)
+        self.action = ActionClient(self, TargetSetpointCoordinates,
+                                   p('action', 'target_setpoint_coordinates').value)
+        self.grid, self.drone, self.goal, self.cells, self.quat = None, None, None, None, None
+        self.seen_keys = set()
+        self.waypoints, self.active, self.goal_handle = [], -1, None
+        self.status = 'waiting for the SLAM map'
+        self.run = 0  # bumped on every new goal or cancel, so stale callbacks are ignored
+        self.create_timer(float(p('snapshot_period', 0.5).value), self.write_snapshot)
+
+    def on_cells(self, msg):
+        self.cells = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'))
+        self.rebuild()
+        if self.grid is not None and self.status == 'waiting for the SLAM map':
+            self.status = 'ready: click a cell'
+
+    def rebuild(self):
+        """Rebuild the grid from the latest SLAM map and the cells seen so far."""
+        if self.cells is None:
+            return
+        try:
+            self.grid = build_grid(self.cells, self.cruise_z, self.band, self.resolution,
+                                   self.inflation, seen_keys=list(self.seen_keys))
+        except ValueError:
+            pass
+
+    def on_pose(self, msg):
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        p = msg.pose.pose.position
+        self.drone = {'x': p.x, 'y': p.y, 'z': p.z, 'yaw': yaw}
+        self.quat = (q.x, q.y, q.z, q.w)
+        # The drone is where it is: that cell is empty whatever the lidar says.
+        self.seen_keys.update(map(tuple, cell_keys([(p.x, p.y)], self.resolution).tolist()))
+
+    def on_scan(self, msg):
+        """Mark the cells crossed by this scan's rays at cruise height as seen and empty."""
+        if msg.robot_id != self.drone_name or self.drone is None or self.quat is None:
+            return
+        x, y, z, w = self.quat
+        rotation = np.array([
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        points = point_cloud2.read_points_numpy(msg.downsampled_cloud, field_names=('x', 'y', 'z'))
+        here = np.array([self.drone['x'], self.drone['y'], self.drone['z']])
+        points = np.asarray(points, dtype=float).reshape((-1, 3)) @ rotation.T + here
+        ends = points[np.abs(points[:, 2] - self.cruise_z) <= self.band, :2]
+        self.seen_keys.update(map(tuple, ray_keys(here[:2], ends, self.resolution).tolist()))
+
+    def on_goal(self, msg):
+        goal = (msg.point.x, msg.point.y)
+        self.get_logger().info(f'Grid goal x={goal[0]:.2f} y={goal[1]:.2f}')
+        self.rebuild()
+        if self.grid is None or self.drone is None:
+            self.status = 'refused: no SLAM map or drone pose yet'
+            return
+        waypoints, reason = plan(self.grid, (self.drone['x'], self.drone['y']), goal)
+        if waypoints is None:
+            self.status = f'refused: {reason}'
+            self.get_logger().warning(self.status)
+            return
+        self.cancel_current()
+        self.run += 1
+        self.goal, self.waypoints, self.active = list(goal), waypoints, 0
+        self.status = f'flying: waypoint 1 of {len(waypoints)}'
+        self.send(self.run)
+
+    def on_cancel(self, _msg):
+        self.run += 1
+        self.cancel_current()
+        self.waypoints, self.active = [], -1
+        self.status = 'cancelled: holding position'
+
+    def cancel_current(self):
+        if self.goal_handle is not None:
+            self.goal_handle.cancel_goal_async()
+            self.goal_handle = None
+
+    def send(self, run):
+        if run != self.run or not 0 <= self.active < len(self.waypoints):
+            return
+        if not self.action.wait_for_server(timeout_sec=2.0):
+            self.status = 'failed: drone_flight is not running'
+            return
+        x, y = self.waypoints[self.active]
+        goal = TargetSetpointCoordinates.Goal()
+        goal.x, goal.y, goal.z = float(x), float(y), float(self.cruise_z)
+        self.action.send_goal_async(goal).add_done_callback(lambda f: self.on_accepted(f, run))
+
+    def on_accepted(self, future, run):
+        handle = future.result()
+        if run != self.run:
+            handle.cancel_goal_async()
+            return
+        if not handle.accepted:
+            self.status = 'failed: drone_flight rejected the waypoint (no map or pose)'
+            return
+        self.goal_handle = handle
+        handle.get_result_async().add_done_callback(lambda f: self.on_result(f, run))
+
+    def on_result(self, future, run):
+        if run != self.run:
+            return
+        self.goal_handle = None
+        result = future.result()
+        if result.status != GoalStatus.STATUS_SUCCEEDED:
+            self.status = f'stopped at waypoint {self.active + 1}: {result.result.result}'
+            return
+        self.active += 1
+        if self.active >= len(self.waypoints):
+            self.status = 'arrived: holding at the goal'
+            self.active = -1
+            return
+        # Replan from here with everything seen on the way: walls found in flight change the route.
+        self.rebuild()
+        waypoints, reason = plan(self.grid, (self.drone['x'], self.drone['y']), self.goal)
+        if waypoints is None:
+            self.status = f'stopped: {reason}'
+            self.active = -1
+            return
+        self.waypoints, self.active = waypoints, 0
+        self.status = f'flying: waypoint 1 of {len(self.waypoints)}'
+        self.send(run)
+
+    def write_snapshot(self):
+        if not self.snapshot_path:
+            return
+        self.rebuild()
+        data = snapshot(self.grid, self.drone, self.waypoints, self.active, self.goal, self.status)
+        data['cruise_z'] = self.cruise_z
+        path = Path(self.snapshot_path)
+        tmp = path.with_suffix('.tmp')
+        try:
+            tmp.write_text(json.dumps(data))
+            os.replace(tmp, path)
+        except OSError as error:
+            self.get_logger().warning(f'cannot write {path}: {error}', throttle_duration_sec=10.0)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = GridNavigator()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

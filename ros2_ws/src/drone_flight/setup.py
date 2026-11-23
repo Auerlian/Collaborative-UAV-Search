@@ -26,6 +26,7 @@ setup(
         'console_scripts': [
             'drone_flight = drone_flight.flight_publisher:main',
             'slam_pose_adapter = drone_flight.slam_pose_adapter:main',
+            'grid_navigator = drone_flight.grid_navigator:main',
         ],
     },
 )
