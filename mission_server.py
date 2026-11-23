@@ -25,6 +25,7 @@ import webbrowser
 
 from mission_launchers import DEMOS, LaunchError, LaunchManager, world_preview
 from strategy_jobs import StrategyJobs
+from fleet_jobs import FleetJobs, parse_config as parse_fleet_config
 from strategy_race import GENES, SCENARIOS, parse_settings
 from strategy_search import DIAGNOSTICS, FORMAT, MAX_PROPOSALS, RaceConfig, load_run, parse_config, rank
 
@@ -151,6 +152,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, self.server.list_recordings())
             elif path == "/api/demos":
                 self.reply(200, self.server.launches.status())
+            elif path == "/api/evolution":
+                self.reply(200, self.server.fleet.list())
+            elif path.startswith("/api/evolution/") and path.endswith("/replay"):
+                query = parse_qs(urlsplit(self.path).query)
+                run_id = path[len("/api/evolution/"):-len("/replay")]
+                which = (query.get("plan") or ["best"])[0]
+                seed = int((query.get("seed") or ["0"])[0])
+                self.reply(200, self.server.fleet.replay(run_id, which, seed))
+            elif path.startswith("/api/evolution/"):
+                self.reply(200, self.server.fleet.read(path[len("/api/evolution/"):]))
+            elif path == "/api/demos/px4/grid":
+                self.reply(200, self.server.px4_grid())
             elif path.startswith("/api/demos/") and path.endswith("/log"):
                 key = DEMO_KEYS.get(path[len("/api/demos/"):-len("/log")])
                 if key is None:
@@ -208,6 +221,14 @@ class Handler(BaseHTTPRequestHandler):
                 config, proposals, previous = parse_start(request)
                 run_id = self.server.jobs.start(config, proposals, previous)
                 self.reply(202, {"id": run_id, "epoch": self.server.epoch})
+            elif path == "/api/evolution":
+                if not isinstance(request, dict) or set(request) - {"config"}:
+                    raise ValueError("Expected a config object")
+                run_id = self.server.fleet.start(parse_fleet_config(request.get("config", {})))
+                self.reply(202, {"id": run_id})
+            elif path == "/api/evolution/stop":
+                self.server.fleet.stop()
+                self.reply(202, {"status": "stopping"})
             elif path == "/api/stop":
                 self.reply(202, self.server.stop(request))
             elif path == "/api/world/preview":
@@ -246,6 +267,7 @@ class MissionServer(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(32)
         self.epoch = secrets.token_hex(8)  # Changes on every server start, so the page notices a restart.
         self.jobs = StrategyJobs(directory)
+        self.fleet = FleetJobs(directory / "evolution")  # James: evolved roles, tasks and risk profiles
         self.recordings = directory / "recordings"
         self.stop_requested = set()
         self.launches = LaunchManager(directory)
