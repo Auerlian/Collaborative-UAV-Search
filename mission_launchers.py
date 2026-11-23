@@ -578,6 +578,11 @@ def px4_dir(options: dict) -> Path:
     return Path(value).expanduser().resolve()
 
 
+def px4_grid_path(runs: Path) -> Path:
+    """Where the PX4 card's grid_navigator writes its grid, drone and route for the page."""
+    return runs / "px4_grid.json"
+
+
 def px4_plan(action: str, options: dict, runs: Path) -> dict:
     if action == "start":
         options = only(options, {"px4_dir", "gazebo_gui", "slow_machine"})
@@ -595,6 +600,9 @@ def px4_plan(action: str, options: dict, runs: Path) -> dict:
             Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py", "rviz:=false"], ros=True, delay_s=15, env=env),
             Step("rviz", ["rviz2", "-d", str(SLAM_RVIZ), "--ros-args", "-p", "use_sim_time:=true"], ros=True, delay_s=2, env=env),
             Step("navigator", ["ros2", "run", "drone_flight", "drone_flight"], ros=True, delay_s=5, env=env),
+            # Click-a-cell navigation: A* on a 2D grid from the SLAM map, flown through the navigator.
+            Step("grid", ["ros2", "run", "drone_flight", "grid_navigator", "--ros-args", "-p", "use_sim_time:=true",
+                          "-p", f"snapshot_path:={px4_grid_path(runs)}"], ros=True, delay_s=1, env=env),
         ], "resources": {f"ros-domain:{domain}", "udp-port:8888", "px4-sitl:0"},
             "record": {"px4_dir": str(folder), "gazebo_gui": gui, "slow_machine": slow,
                        "lidar": "light" if slow else "full", "ros_domain": domain}}
@@ -608,6 +616,20 @@ def px4_plan(action: str, options: dict, runs: Path) -> dict:
         return {"steps": [Step("goal", ["ros2", "action", "send_goal", "/target_setpoint_coordinates", ACTION_TYPE, text, "--feedback"],
                                ros=True, stop_timeout_s=10, env=isolated(domain, None))], "resources": set(), "attach": "px4",
                 "record": {"goal": goal, "ros_domain": domain}}
+    if action in ("grid_goal", "grid_cancel"):
+        domain = ros_domains()["px4"]
+        if action == "grid_goal":
+            options = only(options, {"x", "y"})
+            x, y = (number(options, k, -100.0, 100.0, 0.0) for k in ("x", "y"))
+            topic, kind = "/grid_navigator/goal", "geometry_msgs/msg/PointStamped"
+            text = "{header: {frame_id: map}, point: {x: %s, y: %s, z: 0.0}}" % (x, y)
+            record = {"goal": {"x": x, "y": y}, "ros_domain": domain}
+        else:
+            only(options, set())
+            topic, kind, text, record = "/grid_navigator/cancel", "std_msgs/msg/Empty", "{}", {"ros_domain": domain}
+        return {"steps": [Step(action, ["ros2", "topic", "pub", "--once", "-w", "1", topic, kind, text],
+                               ros=True, stop_timeout_s=5, env=isolated(domain, None))],
+                "resources": set(), "attach": "px4", "record": record}
     raise LaunchError(f"Unknown action {action}")
 
 

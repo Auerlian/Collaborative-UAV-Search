@@ -29,8 +29,8 @@
     form: {world: {seed_mode: 'random', seed: 0, width: 20, depth: 15, min_room: 3, max_room: 9, detail: 'full', target_difficulty: 'easy',
       min_targets: 3, no_furniture: false, colour_rooms: false, use_for_simulator: false},
     dataset: {mode: 'objects', count: 3, scan: 50, plan_only: true, names: 'Sofa'},
-    slam: {loops: 1, gazebo_gui: false}, px4: {px4_dir: '', gazebo_gui: true}, goal: {x: 2, y: 2, z: 1},
-    combined: {seed_mode: 'random', seed: 0, drones: 3, gazebo_gui: true}, view: {world_file: 'world.sdf'}},
+    slam: {loops: 1, gazebo_gui: false}, px4: {px4_dir: '', gazebo_gui: true, slow_machine: null}, goal: {x: 2, y: 2, z: 1},
+    combined: {seed_mode: 'random', seed: 0, drones: 3, gazebo_gui: true, slow_machine: null, rooms: 'all', detector: true, search: 'targets', target_difficulty: 'easy', min_targets: 3}, view: {world_file: 'world.sdf'}},
 
     served() { return root.MCLab && root.MCLab.served; },
     get message() { const r = root.MCApp.state.route; return this.messages[r.demo || 'home'] || ''; },
@@ -81,6 +81,74 @@
       this.busy = false;
       this.refresh();
     },
+    // ---------- PX4 grid map (drone_flight grid_navigator) ----------
+    pollGrid() {
+      if (this.gridTimer) return;
+      const tick = async () => {
+        if (root.MCApp.state.route.demo !== 'px4') { clearInterval(this.gridTimer); this.gridTimer = null; return; }
+        try { const r = await fetch('/api/demos/px4/grid', {cache: 'no-store'}); this.grid = r.ok ? await r.json() : null; } catch (error) { this.grid = null; }
+        const canvas = document.getElementById('px4-grid'); if (canvas) this.drawGrid(canvas);
+        const status = document.getElementById('px4-grid-status'); if (status) status.textContent = this.gridStatus();
+      };
+      tick(); this.gridTimer = setInterval(tick, 700);
+    },
+    gridStatus() {
+      const g = this.grid;
+      if (!g || !g.active) return 'Start the PX4 demo to see the map.';
+      const age = g.age_s > 3 ? ` (last update ${Math.round(g.age_s)} s ago)` : '';
+      const where = g.drone ? ` Drone at x ${g.drone.x.toFixed(1)}, y ${g.drone.y.toFixed(1)}, z ${g.drone.z.toFixed(1)} m.` : ' No SLAM pose yet.';
+      return `${g.status || 'waiting'}.${where}${age}`;
+    },
+    drawGrid(canvas) {
+      const g = this.grid; const ctx = canvas.getContext('2d');
+      if (!g || !g.rows) {
+        canvas.width = 640; canvas.height = 120; ctx.fillStyle = '#fafafa'; ctx.fillRect(0, 0, 640, 120);
+        ctx.fillStyle = '#555'; ctx.font = '14px system-ui, sans-serif';
+        ctx.fillText(g && g.active ? 'Waiting for the SLAM map…' : 'The map appears here once the PX4 demo is running.', 16, 64); return;
+      }
+      const scale = Math.max(2, Math.floor(Math.min(640 / g.cols, 520 / g.rows)));
+      canvas.width = g.cols * scale; canvas.height = g.rows * scale; canvas.dataset.scale = scale;
+      const px = (x) => (x - g.origin[0]) / g.resolution * scale;            // map x -> canvas x
+      const py = (y) => canvas.height - (y - g.origin[1]) / g.resolution * scale; // map y (up) -> canvas y (down)
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#eee'; ctx.lineWidth = 1;
+      for (let x = Math.ceil(g.origin[0]); px(x) < canvas.width; x += 1) { ctx.beginPath(); ctx.moveTo(px(x), 0); ctx.lineTo(px(x), canvas.height); ctx.stroke(); }
+      for (let y = Math.ceil(g.origin[1]); py(y) > 0; y += 1) { ctx.beginPath(); ctx.moveTo(0, py(y)); ctx.lineTo(canvas.width, py(y)); ctx.stroke(); }
+      const cell = (i, colour) => { const row = Math.floor(i / g.cols), col = i % g.cols; ctx.fillStyle = colour; ctx.fillRect(col * scale, canvas.height - (row + 1) * scale, scale, scale); };
+      (g.unseen || []).forEach((i) => cell(i, '#e6ecf5'));
+      g.blocked.forEach((i) => cell(i, '#cfcfcf'));
+      g.occupied.forEach((i) => cell(i, '#111'));
+      ctx.strokeStyle = '#767676'; ctx.beginPath(); ctx.moveTo(px(0) - 6, py(0)); ctx.lineTo(px(0) + 6, py(0)); ctx.moveTo(px(0), py(0) - 6); ctx.lineTo(px(0), py(0) + 6); ctx.stroke();
+      if (g.waypoints && g.waypoints.length && g.drone && g.waypoint >= 0) {
+        ctx.strokeStyle = '#1a5fd0'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(px(g.drone.x), py(g.drone.y));
+        g.waypoints.slice(g.waypoint).forEach(([x, y]) => ctx.lineTo(px(x), py(y))); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = '#1a5fd0'; g.waypoints.slice(g.waypoint, -1).forEach(([x, y]) => { ctx.beginPath(); ctx.arc(px(x), py(y), 3, 0, 2 * Math.PI); ctx.fill(); });
+      }
+      if (g.goal) { ctx.strokeStyle = '#1d7a3e'; ctx.lineWidth = 2; const [x, y] = g.goal; ctx.beginPath(); ctx.arc(px(x), py(y), 7, 0, 2 * Math.PI); ctx.stroke(); }
+      if (g.drone) {
+        const x = px(g.drone.x), y = py(g.drone.y);
+        ctx.fillStyle = '#ff604d'; ctx.beginPath(); ctx.arc(x, y, 6, 0, 2 * Math.PI); ctx.fill();
+        ctx.strokeStyle = '#c22d1a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 14 * Math.cos(g.drone.yaw), y - 14 * Math.sin(g.drone.yaw)); ctx.stroke();
+      }
+    },
+    gridPoint(canvas, event) {
+      const g = this.grid; if (!g || !g.rows) return null;
+      const rect = canvas.getBoundingClientRect(); const scale = Number(canvas.dataset.scale);
+      const col = Math.floor((event.clientX - rect.left) * canvas.width / rect.width / scale);
+      const row = g.rows - 1 - Math.floor((event.clientY - rect.top) * canvas.height / rect.height / scale);
+      if (col < 0 || row < 0 || col >= g.cols || row >= g.rows) return null;
+      const index = row * g.cols + col;
+      return {x: Math.round((g.origin[0] + (col + 0.5) * g.resolution) * 100) / 100, y: Math.round((g.origin[1] + (row + 0.5) * g.resolution) * 100) / 100,
+        blocked: g.occupied.includes(index) || g.blocked.includes(index), unseen: (g.unseen || []).includes(index)};
+    },
+    gridClick(canvas, event) {
+      const point = this.gridPoint(canvas, event); if (!point) return;
+      if (point.blocked) { this.gridNote = `x ${point.x}, y ${point.y} is a wall or too close to one for the drone. Pick a white cell.`; root.MCApp.render(); return; }
+      if (point.unseen) { this.gridNote = `x ${point.x}, y ${point.y} has not been seen by the lidar yet, so no safe route is known. Pick a white cell.`; root.MCApp.render(); return; }
+      this.gridNote = `Sent x ${point.x}, y ${point.y}; the route appears in a few seconds.`;
+      this.act('px4', 'grid_goal', {x: point.x, y: point.y});
+    },
+
     async stop(demo, goal) {
       try { await this.post(`/api/demos/${demo}/stop`, goal ? {goal: true} : {}); this.message = 'Stop requested (Ctrl+C sent to the launcher). Waiting for it to close.'; }
       catch (error) { this.message = `Stop failed: ${error.message}`; }
@@ -129,6 +197,19 @@
       }
       const input = h('input', Object.assign({value: String(value), oninput: () => { this.form[group][key] = attrs.type === 'number' ? Number(input.value) : input.value; }}, attrs));
       return h('label', {}, label, input);
+    },
+    slowToggle(group) {
+      // null = not touched: the server picks (light lidar when this machine has no GPU render node).
+      const auto = !!(this.status && this.status[group] && this.status[group].software_rendering);
+      const value = this.form[group].slow_machine;
+      const input = h('input', {type: 'checkbox', onchange: () => { this.form[group].slow_machine = input.checked; }});
+      input.checked = value === null ? auto : !!value;
+      return h('label', {class: 'toggle'}, input,
+        `Slow machine: lighter lidar (256×16 at 5 Hz)${value === null ? (auto ? ' · auto: no GPU found' : ' · auto: GPU found') : ''}`);
+    },
+    slowOption(group) {
+      const value = this.form[group].slow_machine;
+      return value === null ? {} : {slow_machine: !!value};
     },
     checks(name) {
       const s = this.status && this.status[name];
@@ -315,6 +396,22 @@
         this.launchPanel('slam')]);
     },
 
+    gridPanel(running) {
+      const canvas = h('canvas', {id: 'px4-grid', width: 640, height: 120, 'aria-label': 'Grid map of the SLAM map. Click a free cell to fly there.',
+        style: 'max-width: 100%; cursor: crosshair; border: 1px solid var(--line); border-radius: 8px; display: block;',
+        onclick: (e) => running && this.gridClick(canvas, e),
+        onmousemove: (e) => { const point = this.gridPoint(canvas, e); const out = document.getElementById('px4-grid-readout');
+          if (out) out.textContent = point ? `x ${point.x}, y ${point.y}${point.blocked ? ' (blocked)' : point.unseen ? ' (not seen yet)' : ''}` : ''; }});
+      this.drawGrid(canvas);
+      const flying = !!(this.grid && this.grid.active && /^flying/.test(this.grid.status || ''));
+      return h('section', {class: 'panel'}, h('h2', {}, 'Grid map: click a cell to fly there'),
+        h('p', {class: 'small'}, 'The SLAM map flattened to 0.2 m cells at cruise height (1.5 m). White: seen by the lidar and empty. Black: walls. Grey: too close to a wall for the drone. Pale blue: not seen yet. Click a white cell: the drone (red, with its heading) plans an A* route through seen space, flies it through the 3D-VFH navigator and replans at each corner; a cell it cannot reach is refused.'),
+        h('p', {class: 'small', id: 'px4-grid-status', role: 'status'}, this.gridStatus()),
+        this.gridNote ? h('p', {class: 'small', role: 'alert'}, this.gridNote) : null, canvas,
+        h('div', {class: 'chips'}, h('span', {class: 'small muted', id: 'px4-grid-readout'}),
+          h('button', {class: 'btn', type: 'button', disabled: !running || !flying, onclick: () => this.act('px4', 'grid_cancel', {})}, 'Stop and hold')));
+    },
+
     viewPx4() {
       const goalEntry = this.logs['px4-goal']; const result = goalEntry && goalEntry.result;
       const s = this.status && this.status.px4; const running = s && s.launch && ['starting', 'running'].includes(s.launch.state);
@@ -322,9 +419,10 @@
       return this.page('px4', 'Follows px4_demo/README.md: DDS agent, px4_demo/start.py with one PX4 drone in the test room, the SLAM stack, RViz and the drone_flight 3D-VFH navigator.',
         ['Gazebo with the PX4 x500 in the test room, and RViz with the SLAM map.', 'Waypoint feedback (current x, y, z) from /target_setpoint_coordinates.', 'The action result: reached and holding, or blocked.'],
         [h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Start'), this.field('px4', 'px4_dir', 'PX4-Autopilot checkout path', {placeholder: '/home/you/PX4-Autopilot'}),
-          this.field('px4', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}),
-          this.controls('px4', 'start', () => ({px4_dir: this.form.px4.px4_dir, gazebo_gui: !!this.form.px4.gazebo_gui}), 'Start PX4 demo'),
+          this.field('px4', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}), this.slowToggle('px4'),
+          this.controls('px4', 'start', () => ({px4_dir: this.form.px4.px4_dir, gazebo_gui: !!this.form.px4.gazebo_gui, ...this.slowOption('px4')}), 'Start PX4 demo'),
           h('p', {class: 'small muted'}, 'The root simulator (python3 start.py) is a separate entry point and is not changed.')),
+        this.gridPanel(running),
         h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Waypoint (map frame, metres)'),
           h('p', {class: 'small'}, 'Check in RViz that the map and drone1/base_link transform are there, then pick a reachable point on the map.'),
           h('div', {class: 'form-grid'}, this.field('goal', 'x', 'x', {type: 'number', step: '0.1'}), this.field('goal', 'y', 'y', {type: 'number', step: '0.1'}), this.field('goal', 'z', 'z', {type: 'number', step: '0.1', min: '0.2', max: '5'})),

@@ -405,6 +405,21 @@ while True:
         self.assertTrue(ml.SLAM_RVIZ.is_file())
         plan = ml.px4_plan("goal", {"x": 1.5, "y": -2, "z": 1}, self.runs)
         self.assertEqual(plan["steps"][0].argv[-2:], ["{x: 1.5, y: -2.0, z: 1.0}", "--feedback"])
+        # Click-a-cell navigation: the start runs grid_navigator, a click publishes one grid goal.
+        px4 = self.runs / "PX4-Autopilot"
+        (px4 / "Tools" / "simulation" / "gz").mkdir(parents=True, exist_ok=True)
+        grid = next(st for st in ml.px4_plan("start", {"px4_dir": str(px4)}, self.runs)["steps"] if st.name == "grid")
+        self.assertEqual(grid.argv[:4], ["ros2", "run", "drone_flight", "grid_navigator"])
+        self.assertIn(f"snapshot_path:={self.runs / 'px4_grid.json'}", grid.argv)
+        click = ml.px4_plan("grid_goal", {"x": 2.3, "y": -1}, self.runs)
+        self.assertEqual(click["attach"], "px4")
+        self.assertEqual(click["steps"][0].argv[-3:], ["/grid_navigator/goal", "geometry_msgs/msg/PointStamped",
+                                                       "{header: {frame_id: map}, point: {x: 2.3, y: -1.0, z: 0.0}}"])
+        self.assertEqual(ml.px4_plan("grid_cancel", {}, self.runs)["steps"][0].argv[-3:],
+                         ["/grid_navigator/cancel", "std_msgs/msg/Empty", "{}"])
+        for bad in ({"x": True, "y": 1}, {"x": 1, "y": "2"}, {"x": 1, "y": 2, "z": 1}, {"x": 500, "y": 0}):
+            with self.assertRaises(ml.LaunchError):
+                ml.px4_plan("grid_goal", bad, self.runs)
 
     def test_results_are_read_from_the_demo_outputs(self):
         sample = """Waiting for an action server to become available...
