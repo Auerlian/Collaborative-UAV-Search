@@ -66,6 +66,92 @@ def map_scan_pose(map_to_odom, odom_pose):
     return map_to_odom @ odom_pose
 
 
+def implausible_attitude(T_odom) -> float | None:
+    """
+    Return the tilt in degrees if a keyframe's odometry attitude is implausible for flight, else None.
+
+    A multirotor in these missions never tilts past MAX_TILT_DEG. KISS-ICP that says otherwise has
+    diverged, or the drone has crashed: in the Gazebo deploy of 2026-11-23 it put two drones
+    upside down (roll -146 and -170 deg) while PX4 flew them level, and their scans, inserted at
+    those attitudes, sprayed the shared OctoMap above the roof and under the floor.
+    """
+    up = float(np.clip(np.asarray(T_odom)[2, 2], -1.0, 1.0))
+    tilt = float(np.degrees(np.arccos(up)))
+    return tilt if tilt > MAX_TILT_DEG else None
+
+
+def implausible_motion(previous, current) -> str | None:
+    """
+    Return why the motion between two (stamp seconds, T_odom) poses is implausible for flight, else None.
+
+    Gazebo deploy 2026-11-23: a diverging KISS-ICP flooded keyframes 0.3 s apart that jumped
+    1.8 m and turned 56 deg (6 m/s, 180 deg/s) while the tilt hovered around the threshold.
+    """
+    (t0, a), (t1, b) = previous, current
+    dt = t1 - t0
+    if dt <= 0.0:
+        return None
+    metres = float(np.linalg.norm(np.asarray(b)[:3, 3] - np.asarray(a)[:3, 3]))
+    turn = float(np.degrees(R.from_matrix(np.asarray(a)[:3, :3].T @ np.asarray(b)[:3, :3]).magnitude()))
+    if metres > 0.5 and metres / dt > MAX_SPEED_MPS:
+        return f'moved {metres:.1f} m in {dt:.1f} s'
+    if turn > 20.0 and turn / dt > MAX_TURN_DEG_S:
+        return f'turned {turn:.0f} deg in {dt:.1f} s'
+    return None
+
+
+NED_TO_ENU = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+FRD_TO_FLU = np.diag([1.0, -1.0, -1.0])
+PX4_ATTITUDE_MAX_AGE_S = 0.5
+PX4_ATTITUDE_MAX_ERROR_DEG = 25.0
+
+
+def kf_robot(node, kf):
+    """The robot a keyframe belongs to."""
+    for robot, keyframes in node.keyframes.items():
+        if keyframes.get(kf.kf_id) is kf:
+            return robot
+    return None
+
+
+class MapGate:
+    """
+    Hold map insertions for MAP_DELAY_S and drop those of a robot found to have diverged.
+
+    A divergence is only recognised a keyframe or two after it starts; holding insertions back
+    lets the scans from those seconds be dropped instead of spraying the shared OctoMap.
+    A diverged robot stays quarantined: its odometry frame is wrong from then on.
+    """
+
+    def __init__(self, delay_s: float = MAP_DELAY_S):  # noqa: D107
+        self.delay = delay_s
+        self.items = []          # (stamp seconds, robot, item)
+        self.quarantined = {}    # robot -> stamp seconds of the divergence
+
+    def hold(self, robot, stamp, item):
+        self.items.append((float(stamp), robot, item))
+
+    def quarantine(self, robot, stamp):
+        self.quarantined.setdefault(robot, float(stamp))
+
+    def tainted(self, robot, stamp) -> bool:
+        since = self.quarantined.get(robot)
+        return since is not None and float(stamp) >= since - self.delay
+
+    def release(self, now) -> list:
+        """Items old enough to insert; tainted ones are dropped."""
+        ready, kept = [], []
+        for stamp, robot, item in self.items:
+            if self.tainted(robot, stamp):
+                continue
+            (ready if stamp + self.delay <= now else kept).append((stamp, robot, item))
+        self.items = kept
+        return [item for _, _, item in ready]
+
+
+KEYFRAME_QUEUE_DEPTH = 100  # was 10: three tumbling drones send bursts of keyframes
+
+
 def np_unflatten_array(array, shape):
     """Reshape a 1D numpy array into the specified shape."""
     return array.reshape(shape)
@@ -83,6 +169,34 @@ class SlamBackendNode(Node):
         self.robot_ids = {'drone1': 'a', 'drone2': 'b', 'drone3': 'c'}  # Add more robot IDs as needed
         self.count_since_last_loop_closure = 0
         self.octomap_cloud_pub = self.create_publisher(PointCloud2, '/octomap_cloud_in', 50)
+        self.gate = MapGate()          # map insertions wait, and diverged robots are quarantined (see diverged)
+        self.last_pose = {}            # robot -> (stamp seconds, T_odom) of the last plausible pose
+        self.create_timer(0.5, self._release_map)
+        # PX4 attitude per robot ("drone1=/fmu/out/vehicle_attitude"): map scans take PX4's roll and pitch
+        self.px4_attitude = {}         # robot -> (receipt seconds, (roll, pitch))
+        self._attitude_subscriptions = []
+        self.px4_position = {}         # robot -> (receipt seconds, map xyz)
+        self.px4_rotations = {}        # robot -> latest PX4 attitude as a map-from-body rotation
+        self.px4_poses = {}            # robot -> recent (seconds, map xyz, rotation): scans of a diverged robot
+        self.disagree_since = {}       # robot -> stamp its scans first disagreed with PX4
+        for entry in [t for t in self.declare_parameter('px4_position_topics', ['']).value if t]:
+            from px4_msgs.msg import VehicleLocalPosition
+            from rclpy.qos import qos_profile_sensor_data
+            robot, topic = entry.split('=', 1)
+            self._attitude_subscriptions.append(self.create_subscription(
+                VehicleLocalPosition, topic,
+                lambda message, robot=robot: self._px4_position(robot, message),
+                qos_profile_sensor_data))
+        topics = [t for t in self.declare_parameter('px4_attitude_topics', ['']).value if t]
+        if topics:
+            from px4_msgs.msg import VehicleAttitude
+            from rclpy.qos import qos_profile_sensor_data
+            for entry in topics:
+                robot, topic = entry.split('=', 1)
+                self._attitude_subscriptions.append(self.create_subscription(
+                    VehicleAttitude, topic,
+                    lambda message, robot=robot: self._px4_attitude(robot, message),
+                    qos_profile_sensor_data))
         self.octomap_reset_client = self.create_client(Empty, '/octomap_server/reset')
         self._octomap_replay_keyframes = []
         self._octomap_replay_index = 0
@@ -176,6 +290,38 @@ class SlamBackendNode(Node):
             self.get_logger().error(
                 f'Dropped keyframe {keyframe_id} from {robot_id}: {type(exc).__name__}: {exc}')
 
+    def diverged(self, robot_id, T_odom, stamp) -> bool:
+        """True if this robot is quarantined, or its odometry (attitude or motion) is implausible now."""
+        if not hasattr(self, 'gate'):   # nodes built without __init__ (unit tests)
+            self.gate, self.last_pose = MapGate(), {}
+        if robot_id in self.gate.quarantined:
+            return True
+        tilt = implausible_attitude(T_odom)
+        reason = f'tilt {tilt:.0f} deg' if tilt is not None else None
+        level = self.roll_pitch(robot_id) if hasattr(self, 'px4_attitude') else None
+        if reason is None and level is not None:
+            px4_tilt = tilt_between(np.eye(3), level)
+            if px4_tilt > MAX_TILT_DEG:     # PX4 itself says the drone is tipping over: a real crash
+                reason = f'PX4 attitude tilt {px4_tilt:.0f} deg'
+        if reason is None and level is not None:
+            map_to_odom = getattr(self, 'latest_map_to_odom', {}).get(robot_id)
+            rotation = np.asarray(T_odom)[:3, :3]
+            if map_to_odom is not None:
+                rotation = np.asarray(map_to_odom)[:3, :3] @ rotation
+            off = tilt_between(rotation, level)
+            if off > PX4_ATTITUDE_MAX_ERROR_DEG:
+                reason = f'{off:.0f} deg off the PX4 attitude'
+        if reason is None and robot_id in self.last_pose:
+            reason = implausible_motion(self.last_pose[robot_id], (stamp, T_odom))
+        if reason is None:
+            self.last_pose[robot_id] = (stamp, T_odom)
+            return False
+        self.gate.quarantine(robot_id, stamp)
+        self.get_logger().error(
+            f'{robot_id}: SLAM odometry implausible ({reason}): diverged or crashed. Its keyframes and scans '
+            f'from {MAP_DELAY_S:.0f} s before now on are kept out of the map for the rest of the mission.')
+        return True
+
     def map_scan_callback(self, message):
         """Send a scan taken between keyframes to OctoMap, placed with the latest correction."""
         stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
@@ -201,6 +347,24 @@ class SlamBackendNode(Node):
         if pose is None:
             return
         self.gate.hold(message.robot_id, stamp, ('scan', pose, points))
+
+    def _map_scan_from_px4(self, message, stamp):
+        robot = message.robot_id
+        pose = nearest_pose(getattr(self, 'px4_poses', {}).get(robot), stamp)
+        if (pose is None or self._octomap_replay_timer is not None or self._octomap_reset_pending
+                or self.octomap_cloud_pub.get_subscription_count() == 0):
+            return
+        points = point_cloud2.read_points_numpy(
+            message.downsampled_cloud, field_names=('x', 'y', 'z'), skip_nans=True)
+        offset = self.yaw_offset(robot)
+        if offset is not None:          # PX4's heading is a steady few degrees off the map: turn it back
+            pose = pose.copy()
+            pose[:3, :3] = R.from_euler('z', offset).as_matrix() @ pose[:3, :3]
+        key = f'{robot}/px4'   # its own key: the SLAM quarantine does not apply to these
+        pose = self.place_scan(key, pose, points, None, stamp, floor_robot=robot)
+        if pose is not None and key not in self.gate.quarantined:
+            # Straight in, not held back: PX4's pose does not diverge, and 3D-VFH needs the map now.
+            self.send_points_to_octomap(pose, points, self.next_octomap_stamp())
 
     def _add_keyframe(self, message):
         kf_message = Keyframe(
@@ -274,10 +438,25 @@ class SlamBackendNode(Node):
         if reset_octomap:
             self.reset_octomap_and_replay()
         else:
-            self.send_keyframe_to_octomap(
-                kf,
-                self.next_octomap_stamp(),
-            )
+            self.gate.hold(robot_id, kf.stamp, ('keyframe', kf))
+
+    def add_floor_factor(self, robot_id, kf, new_factor, guess):
+        """Hold a keyframe's map height to the floor it sees (the first sighting sets the floor)."""
+        height = floor_height(kf.points, guess.rotation().matrix())
+        if height is None:
+            return
+        z = float(guess.translation()[2])
+        if robot_id not in self.floor_z:
+            self.floor_z[robot_id] = z - height
+            self.get_logger().info(f'{robot_id}: floor at z = {self.floor_z[robot_id]:.2f} m in map')
+            return
+        target = floor_prior(z, self.floor_z[robot_id], height)
+        if target is None:
+            return
+        translation = np.asarray(guess.translation(), dtype=float)
+        translation[2] = target
+        new_factor.add(gtsam.PriorFactorPose3(
+            kf.gtsam_key, gtsam.Pose3(guess.rotation(), translation), self.floor_noise))
 
     @staticmethod
     def scan_context_distance(
@@ -564,6 +743,20 @@ class SlamBackendNode(Node):
         )
         self.map_dirty = False
 
+    def _release_map(self):
+        """Insert held keyframes and scans that are old enough and not from a quarantined robot."""
+        now = self.get_clock().now().nanoseconds * 1e-9
+        for item in self.gate.release(now):
+            if item[0] == 'keyframe':
+                if self._octomap_replay_timer is not None:
+                    self._octomap_replay_keyframes.append(item[1])
+                else:
+                    self.send_or_hold_keyframe(item[1])
+            elif (self._octomap_replay_timer is None and not self._octomap_reset_pending
+                  and self.octomap_cloud_pub.get_subscription_count() > 0):
+                _, pose, points = item
+                self.send_points_to_octomap(pose, points, self.next_octomap_stamp())
+
     def send_or_hold_keyframe(self, kf: Keyframe):
         """
         Send a keyframe to OctoMap, or hold it until octomap_server subscribes.
@@ -588,7 +781,13 @@ class SlamBackendNode(Node):
 
     def send_keyframe_to_octomap(self, kf: Keyframe, stamp_msg):
         """Publish a keyframe cloud with its optimized pose for octomap."""
-        pose_matrix = self.current_estimate.atPose3(kf.gtsam_key).matrix()
+        pose = self.current_estimate.atPose3(kf.gtsam_key).matrix()
+        pose = level_pose(pose, kf.roll_pitch)
+        offset = floor_offset(pose, kf.points, self.floor_z.get(kf_robot(self, kf)))
+        if off_px4(pose, kf.px4_xyz) or (offset is not None and abs(offset) > FLOOR_MAX_CORRECTION_M):
+            return                        # the optimised keyframe is still misplaced
+        pose = raised(pose, offset or 0.0)
+        self.send_points_to_octomap(pose, kf.points, stamp_msg)
 
     def send_points_to_octomap(self, pose_matrix, points, stamp_msg):
         """Publish a base_link cloud for octomap, with map -> octomap_sensor set to its pose."""
