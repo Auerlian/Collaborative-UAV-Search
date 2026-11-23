@@ -9,7 +9,13 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 from math import sqrt
 import open3d as o3d
+from collections import deque
 from drone_measurements.msg import Keyframe
+
+
+def first_keyframe_can_go(keyframe_id: int, subscribers: int) -> bool:
+    """Later keyframes always go; the first one only once someone (the backend) is subscribed."""
+    return keyframe_id > 0 or subscribers > 0
 
 
 class KeyframeProcessor(Node):
@@ -92,6 +98,14 @@ class KeyframeProcessor(Node):
         if self.latest_point_cloud is None:
             self.get_logger().warn("No point cloud available to save for keyframe.")
             return False
+        # The first keyframe anchors map -> droneN/odom in the backend, and the next one only comes after
+        # 1 m of motion. Published before DDS has matched the backend, it is lost and a grounded drone never
+        # gets a SLAM pose, so hold it (retried on the next odometry message) until the backend subscribes.
+        if not first_keyframe_can_go(self.keyframe_id_counter, self.result_publisher.get_subscription_count()):
+            self.get_logger().warn("Holding the first keyframe until the SLAM backend subscribes.",
+                                   throttle_duration_sec=2.0)
+            return False
+
             
             
         if self.latest_point_cloud is not None:
