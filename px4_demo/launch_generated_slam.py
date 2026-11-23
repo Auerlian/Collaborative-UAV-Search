@@ -33,13 +33,17 @@ def spawn_arguments(world_path: Path, count: int) -> list[str]:
     return result
 
 
-def launch_command(world_path: Path, count: int, height_fusion: bool = True) -> list[str]:
+def launch_command(world_path: Path, count: int, height_fusion: bool = True,
+                   map_scan_period: float | None = None) -> list[str]:
     spawns = spawn_arguments(world_path, count)
     drones = ",".join(f"drone{index + 1}" for index in range(count))
     command = ["ros2", "launch", "slam_backend", "multi_slam_stack.launch.py",
                f"auto_install_deps:=false", f"drones:={drones}", "rviz:=false",
                f"px4_height_fusion:={'true' if height_fusion else 'false'}"]
     command.extend(f"drone{index + 1}_spawn:={spawn}" for index, spawn in enumerate(spawns))
+    if map_scan_period is not None:
+        # Scans between keyframes for OctoMap (drone_frontend map_scan_period); 0 = keyframes only.
+        command.append(f"map_scan_period:={map_scan_period:g}")
     return command
 
 
@@ -48,9 +52,11 @@ def main(argv=None) -> int:
     parser.add_argument("--world", type=Path, required=True)
     parser.add_argument("--drones", type=int, choices=(1, 3), default=3)
     parser.add_argument("--px4-height-fusion", action="store_true")
+    parser.add_argument("--map-scan-period", type=float, default=None,
+                        help="seconds between map scans per drone (0 = keyframes only; default: the launch file's)")
     args = parser.parse_args(argv)
     try:
-        command = launch_command(args.world, args.drones, args.px4_height_fusion)
+        command = launch_command(args.world, args.drones, args.px4_height_fusion, args.map_scan_period)
     except (OSError, ValueError, ET.ParseError) as error:
         parser.error(str(error))
     print("Launching generated-world SLAM: " + " ".join(command), flush=True)
