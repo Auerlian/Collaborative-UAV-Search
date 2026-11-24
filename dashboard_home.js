@@ -444,23 +444,66 @@
     },
 
     viewCombined() {
-      const c = this.form.combined; const entry = this.logs.combined; const s = this.status && this.status.combined;
+      const c = this.form.combined; const s = this.status && this.status.combined;
+      const launch = s && s.launch; const live = launch && ['starting', 'running'].includes(launch.state);
       const seedRadio = (mode, label) => { const input = h('input', {type: 'radio', name: 'combined_seed', value: mode, onchange: () => { c.seed_mode = mode; root.MCApp.render(); }}); input.checked = c.seed_mode === mode; return h('label', {class: 'toggle'}, input, label); };
-      return h('div', {}, this.homeLink(), h('div', {class: 'head-row'}, h('h1', {}, 'Combined Mission'), chip(this.stateOf('combined').label, this.stateOf('combined').tone)),
-        h('div', {class: 'chips'}, h('a', {class: 'btn primary', href: '#/all', style: 'text-decoration:none'}, 'Open Mission Control dashboard'),
-          h('a', {class: 'btn', href: '#/demo/strategy', style: 'text-decoration:none'}, 'Saved runs and recordings')),
-        h('div', {class: 'notice warn'}, h('div', {}, h('strong', {}, 'Combined runner missing'), h('span', {}, ` ${(s && s.gap) || 'No verified combined mission runner exists yet.'}`),
-          h('p', {class: 'small'}, 'The dashboard opens live experiments, saved runs and recordings (live, recorded and fixture views are labelled). When a runner writes a mission record, open it with /?run=<id> or /?recording=<folder>.'))),
+      const missionOptions = () => {
+        const text = (c.rooms || 'all').trim();
+        const rooms = text.toLowerCase() === 'all' ? 'all' : text.split(',').map((r) => r.trim()).filter(Boolean);
+        const o = {seed_mode: c.seed_mode, drones: Number(c.drones), detector: !!c.detector, ...this.slowOption('combined'),
+          mode: c.search === 'rooms' ? 'rooms' : 'explore', full_search: c.search === 'full'};
+        if (c.search === 'rooms') o.rooms = rooms;
+        if (c.fleet_plan) o.fleet_plan = c.fleet_plan;
+        if (c.seed_mode === 'explicit') o.seed = Number(c.seed);
+        return o;
+      };
+      const watch = h('a', {class: `play${live ? '' : ' ghost'}`, href: '#/live', style: '--crew:#4cc9f0'}, live ? '◉ Watch live in Mission Control' : 'Open Mission Control');
+      return h('div', {}, this.briefing('combined', 'Three PX4 drones explore a freshly generated building they know nothing about and search it for the hidden targets: Alex\'s world, Ahmad\'s SLAM, Abdal\'s navigation, Fan\'s search, James\'s roles and risk and Ma\'s YOLO detector, all live in Mission Control. These are the advanced settings; the launch screen starts the same mission with defaults.', watch),
         h('div', {class: 'grid-2'}, h('div', {class: 'stack'},
-          h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'World and fleet setup'),
-            h('div', {class: 'chips', role: 'radiogroup', 'aria-label': 'World seed'}, seedRadio('random', 'Fresh random world (default for live)'), seedRadio('explicit', 'Fixed seed (tests and replays)'),
+          h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, '▶ Launch the final mission'),
+            h('p', {class: 'small'}, 'Generates a world, starts the PX4 fleet, SLAM, the navigators, the room-search mission, the live feed and the YOLO detector. Mission Control shows the Gazebo map, the LiDAR OctoMap, the search grid, the risk zones and the drone cameras, and records it all for replay.'),
+            h('div', {class: 'chips', role: 'radiogroup', 'aria-label': 'World seed'}, seedRadio('random', 'Fresh random world'), seedRadio('explicit', 'Fixed seed'),
               c.seed_mode === 'explicit' ? this.field('combined', 'seed', 'Seed', {type: 'number', min: '0'}) : null),
-            h('div', {class: 'form-grid'}, this.field('combined', 'drones', 'Drones', {options: [1, 3], number: true})), this.field('combined', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}),
-            h('p', {class: 'small muted'}, 'Generates world.sdf with generate_world.py, then starts the root simulator python3 start.py. The resolved seed and settings are saved in mission_runs/combined/.'),
-            this.controls('combined', 'setup', () => { const o = {seed_mode: c.seed_mode, drones: Number(c.drones), gazebo_gui: !!c.gazebo_gui}; if (c.seed_mode === 'explicit') o.seed = Number(c.seed); return o; }, 'Generate world and start fleet')),
-          this.launchPanel('combined')),
-        h('div', {class: 'stack'}, this.checks('combined'), h('section', {class: 'panel'}, h('h2', {}, 'Saved setups'), this.setups.length ? h('ul', {class: 'list'}, this.setups.slice(0, 10).map((r) => h('li', {},
-          h('span', {}, h('strong', {}, `seed ${r.world.seed}`), ` (${r.world.seed_mode}) · ${r.fleet.drones} drone(s) · ${new Date(r.created).toLocaleString()}`), h('span', {class: 'small mono'}, r.setup_id)))) : h('p', {class: 'muted'}, 'None yet.')))));
+            h('label', {class: 'field'}, 'Mission', (() => {
+              const choices = [['targets', 'Find the hidden targets: unknown building, stop when all are found'],
+                ['full', 'Full search: unknown building, map and search every space'],
+                ['rooms', 'Known floor plan (the earlier room mission, for comparison)']];
+              const select = h('select', {onchange: () => { c.search = select.value; root.MCApp.render(); }},
+                choices.map(([v, t]) => { const o = new Option(t, v); o.selected = c.search === v; return o; }));
+              return select;
+            })()),
+            h('p', {class: 'small muted'}, c.search === 'rooms'
+              ? 'The drones get the room list and routes from the generated world.'
+              : 'The drones know only how many targets are hidden. They map the building with SLAM as they fly, explore its frontiers and search its floor with their cameras.'),
+            h('div', {class: 'form-grid'}, this.field('combined', 'drones', 'Drones', {options: [1, 3], number: true}),
+              c.search === 'rooms' ? h('label', {}, 'Rooms (all, or: bedroom, kitchen 2, 7)', (() => { const input = h('input', {value: c.rooms, oninput: () => { c.rooms = input.value; }}); return input; })()) : null),
+            h('label', {class: 'field'}, 'Fleet plan (James: roles, risk profiles and hazard rooms)', (() => {
+              const plans = this.plans || [];
+              const select = h('select', {onchange: () => { c.fleet_plan = select.value; }},
+                new Option('None: fixed roles, no risk zones', ''),
+                plans.map((p) => { const o = new Option(`${p.id.slice(0, 8)} · ${p.config.drones} drones · score ${p.best_val}${p.beats_baselines ? ' · beats baselines' : ''}`, p.id); o.selected = p.id === c.fleet_plan; return o; }));
+              return select;
+            })()),
+            this.field('combined', 'detector', 'Chameleon YOLO detector on the drone cameras (finds targets; slows the simulation on this CPU)', {type: 'checkbox'}),
+            this.slowToggle('combined'),
+            this.controls('combined', 'mission', missionOptions, '▶ Launch mission'),
+            h('p', {class: 'small muted'}, 'On a machine without a GPU Gazebo runs headless; Mission Control and RViz show the mission. The record is saved in mission_runs/missions/<run>/ (mission.json and live/).')),
+          this.launchPanel('combined'),
+          h('details', {class: 'panel'}, h('summary', {}, 'Advanced: start the fleet only (no mission)'),
+            this.field('combined', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}),
+            this.controls('combined', 'setup', () => { const o = {seed_mode: c.seed_mode, drones: Number(c.drones), gazebo_gui: !!c.gazebo_gui, ...this.slowOption('combined')}; if (c.seed_mode === 'explicit') o.seed = Number(c.seed); return o; }, 'Generate world and start fleet'))),
+        h('div', {class: 'stack'},
+          h('section', {class: 'panel'}, h('h2', {}, 'Mission briefing: what you will see'), h('ul', {},
+            h('li', {}, 'Gazebo map: the generated building, furniture, lamps and the true targets, with each drone\'s trail and camera view.'),
+            h('li', {}, 'LiDAR OctoMap: the occupied cells the navigators avoid, built by the multi-drone SLAM.'),
+            h('li', {}, 'Explored map: what the drones themselves have mapped with SLAM, the floor their cameras have searched and the frontiers still to explore (Fan\'s room grid in the known-floor-plan mission).'),
+            h('li', {}, 'Risk zones: James\'s hazard levels, revealed as drones enter, and any incidents.'),
+            h('li', {}, 'Drone cameras: each drone\'s camera with the chameleon detector\'s boxes; two sightings confirm a target.'),
+            h('li', {}, 'For every drone: its room, role, task, speed and battery, plus the mission clock, rooms searched and targets found.'))),
+          h('details', {class: 'panel'}, h('summary', {}, 'Still missing'), h('p', {class: 'small'}, (s && s.gap) || '')),
+          this.preflight('combined'),
+          h('section', {class: 'panel'}, h('h2', {}, 'Saved setups'), this.setups.length ? h('ul', {class: 'list'}, this.setups.slice(0, 6).map((r) => h('li', {},
+            h('span', {}, h('strong', {}, `seed ${r.world.seed}`), ` (${r.world.seed_mode}) · ${r.fleet.drones} drone(s) · ${new Date(r.created).toLocaleString()}`), h('span', {class: 'small mono'}, r.setup_id)))) : h('p', {class: 'muted'}, 'None yet.')))));
     },
   };
 
