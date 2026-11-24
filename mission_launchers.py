@@ -652,21 +652,97 @@ def px4_checks(action: str, options: dict) -> list:
     return checks
 
 
+MISSION_RVIZ = ROOT / "mission_room_search.rviz"
+ROOM_SPEC = re.compile(r"[A-Za-z0-9 _]{1,40}")
+
+
+def mission_rooms(options: dict) -> str:
+    """`rooms`: "all" or up to 12 room references (type, "type N", room id), e.g. ["bedroom", "kitchen 2"]."""
+    rooms = options.get("rooms", "all")
+    if rooms == "all":
+        return "all"
+    if (not isinstance(rooms, list) or not 1 <= len(rooms) <= 12
+            or not all(isinstance(r, (str, int)) and ROOM_SPEC.fullmatch(str(r)) for r in rooms)):
+        raise LaunchError('rooms must be "all" or a list of up to 12 room names or ids')
+    return ",".join(str(r).strip() for r in rooms)
+
+
+FLEET_RUN = re.compile(r"[0-9a-f]{32}")
+
+
+def fleet_deployment(options: dict, runs: Path, drones: int) -> dict | None:
+    """The evolved fleet plan named by `fleet_plan` (a Fleet Coordination run ID), checked for this fleet."""
+    run_id = options.get("fleet_plan")
+    if run_id in (None, ""):
+        return None
+    if not isinstance(run_id, str) or not FLEET_RUN.fullmatch(run_id):
+        raise LaunchError("fleet_plan must be a Fleet Coordination run ID")
+    path = runs / "evolution" / f"{run_id}.json"
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise LaunchError("That Fleet Coordination run is not saved here") from None
+    if record.get("state") != "finished" or not record.get("best") or "profiles" not in record["best"]["plan"]:
+        raise LaunchError("That Fleet Coordination run has no finished plan to deploy (evolve again)")
+    plan = record["best"]["plan"]
+    if len(plan["drones"]) != drones:
+        raise LaunchError(f"The plan is for {len(plan['drones'])} drones; choose {len(plan['drones'])} drones or evolve for {drones}")
+    return {"source_run": run_id, "plan": plan, "hazards": record["config"]["hazards"],
+            "validation": record["best"]["val"], "evolved": record.get("created")}
+
+
 def combined_plan(action: str, options: dict, runs: Path) -> dict:
-    if action != "setup":
+    if action not in ("setup", "mission"):
         raise LaunchError(f"Unknown action {action}")
-    options = only(options, WORLD_OPTIONS | {"drones", "gazebo_gui", "px4_dir"})
+    mission = action == "mission"
+    options = only(options, WORLD_OPTIONS | {"drones", "gazebo_gui", "px4_dir", "slow_machine"}
+                   | ({"rooms", "fleet_plan", "simulated_failures", "detector", "mode", "full_search"} if mission else set()))
+    rooms = mission_rooms(options) if mission else None
+    # Mission Control's live view (mission_live_feed.py) and the chameleon YOLO detector on the drone cameras.
+    detector = flag(options, "detector", True) if mission else False
+    # explore (default): the drones know only how many targets are hidden and explore the building from their own
+    # SLAM map, stopping when every target is found (or, in full search, when nothing is left). rooms: the earlier
+    # mission, with room tasks planned on the generated world.
+    mode = options.get("mode", "explore") if mission else None
+    if mission and mode not in ("explore", "rooms"):
+        raise LaunchError("mode must be explore or rooms")
+    full_search = flag(options, "full_search", False) if mission else False
+    if mission and mode == "explore" and not detector and not full_search:
+        raise LaunchError("An exploration mission stops when the detector has found every target: turn the "
+                          "detector on, or choose full search")
     drones = choice(options, "drones", (1, 3), 3)
-    gui = flag(options, "gazebo_gui", True)
+    deployment = fleet_deployment(options, runs, drones) if mission else None
+    if deployment is not None:
+        # Off by default: a full map run with every drone; only real crashes and the battery take drones out.
+        deployment["simulated_failures"] = flag(options, "simulated_failures", False)
+    slow = flag(options, "slow_machine", software_rendering())
+    # The mission defaults to headless Gazebo on a slow machine: three PX4 drones are only fast enough
+    # there without the Gazebo window (RViz still shows the map, paths and coverage).
+    gui = flag(options, "gazebo_gui", not (mission and slow))
     folder = px4_dir(options)
-    world = world_plan("generate", {**{k: v for k, v in options.items() if k not in ("drones", "gazebo_gui", "px4_dir")},
+    world = world_plan("generate", {**{k: v for k, v in options.items() if k not in ("drones", "gazebo_gui", "px4_dir", "slow_machine", "rooms", "fleet_plan", "simulated_failures", "detector", "mode", "full_search")},
                                     "use_for_simulator": True}, runs)
     setup_id = secrets.token_hex(8)
     record = {"setup_id": setup_id, "kind": "combined-setup", "created": datetime.now(timezone.utc).isoformat(),
               "world": world["record"], "fleet": {"drones": drones, "launcher": "px4_demo/start.py",
-              "px4_dir": str(folder), "gazebo_gui": gui},
-              "mission_runner": "PX4 + multi-drone SLAM sensor stack; task execution is not connected",
+              "px4_dir": str(folder), "gazebo_gui": gui, "slow_machine": slow, "lidar": "light" if slow else "full"},
+              "mission_runner": (("room_mission_node.py --mode explore: frontier exploration and camera search of an unknown "
+                                  "building from the drones' own SLAM map" if mode == "explore" else
+                                  "room_mission_node.py --mode rooms: FleetCoordinator SEARCH_ROOM tasks on the known floor plan")
+                                 if mission else "PX4 + multi-drone SLAM sensor stack; task execution is not connected"),
               "missing": COMBINED_GAP}
+    if mission:
+        run_id = f"mission-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{setup_id[:6]}"
+        record.update(kind="combined-mission", rooms=rooms, mission_run=run_id,
+                      mission_record=str(runs / "missions" / run_id / "mission.json"),
+                      live_dir=str(runs / "missions" / run_id / "live"), detector=detector, mode=mode,
+                      full_search=full_search)
+        if deployment is not None:
+            # Mission control flies the evolved plan: roles, risk profiles and rules (fleet_deploy.py).
+            mission_folder = runs / "missions" / run_id
+            mission_folder.mkdir(parents=True, exist_ok=True)
+            (mission_folder / "deployment.json").write_text(json.dumps(deployment, indent=1))
+            record.update(deployment=str(mission_folder / "deployment.json"), fleet_plan=deployment["source_run"])
     domain = ros_domains()["combined"]
     record["fleet"]["ros_domain"] = domain
     px4_resources = {f"px4-sitl:{index}" for index in range(drones)}
@@ -675,11 +751,15 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
     return {"steps": world["steps"] + [
                 Step("px4_fleet", ["python3", "px4_demo/start.py", "--drones", str(drones),
                                     "--world", "world.sdf", "--px4-dir", str(folder)]
-                     + ([] if gui else ["--no-gui"]), ros=True, delay_s=1, stop_timeout_s=30,
+                     + ([] if gui else ["--no-gui"]) + (["--lidar", "light"] if slow else []),
+                     ros=True, delay_s=1, stop_timeout_s=30,
                      env=isolated(domain, None)),
+                # On a slow machine three drones' map scans (2 Hz each) cost about a core; 2 s is enough
+                # for the OctoMap the navigators avoid (the fleet flies at most 1 m/s).
                 Step("multi_drone_slam", ["python3", "px4_demo/launch_generated_slam.py",
                                            "--world", "world.sdf", "--drones", str(drones),
-                                           "--px4-height-fusion"], ros=True, delay_s=20,
+                                           "--px4-height-fusion"] + (["--map-scan-period", "2"] if slow else []),
+                     ros=True, delay_s=20,
                      stop_timeout_s=20, env=isolated(domain, None)),
                 *[
                     Step(
@@ -691,28 +771,63 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
                          "-p", f"status_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/out/vehicle_status_v1",
                          "-p", f"offboard_mode_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/offboard_control_mode",
                          "-p", f"trajectory_setpoint_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/trajectory_setpoint",
-                         "-p", f"vehicle_command_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/vehicle_command"],
+                         "-p", f"vehicle_command_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/vehicle_command",
+                         # Teammates' poses: drone_flight treats them as obstacles and gives way (no other deconfliction).
+                         "-p", "peer_pose_topics:=" + ",".join(f"/mission_planner/drone{peer + 1}/slam_pose"
+                                                            for peer in range(drones) if peer != index)],
                         ros=True, delay_s=2, stop_timeout_s=20,
                         env=isolated(domain, None))
                     for index in range(drones)
                 ],
+                *([
+                    Step("rviz", ["rviz2", "-d", str(MISSION_RVIZ)], ros=True, delay_s=2, stop_timeout_s=10,
+                         env=isolated(domain, None)),
+                    # Waits for poses itself; navigators refuse goals until SLAM poses are fresh.
+                    Step("room_mission", ["python3", "room_mission_node.py", "--world", "world.sdf",
+                                          "--drones", str(drones), "--mode", mode, "--run-id", run_id,
+                                          "--out", str(runs / "missions" / run_id)]
+                         + (["--rooms", rooms] if mode == "rooms" else [])
+                         + (["--full-search"] if full_search else [])
+                         + (["--deployment", str(runs / "missions" / run_id / "deployment.json")] if deployment else []),
+                         ros=True, delay_s=30, stop_timeout_s=15, env=isolated(domain, None)),
+                    # Mission Control's live view: Gazebo truth, the OctoMap, cameras, mission state; recorded.
+                    Step("live_feed", ["python3", "mission_live_feed.py", "--world", "world.sdf",
+                                       "--drones", str(drones), "--out", str(runs / "missions" / run_id / "live"),
+                                       "--mission", str(runs / "missions" / run_id / "mission.json")],
+                         ros=True, delay_s=1, stop_timeout_s=10, env=isolated(domain, None)),
+                    *([Step("target_detector", [str(PLANNER / ".venv-yolo" / "bin" / "python"),
+                                                "mission_target_detector.py", "--drones", str(drones)],
+                            ros=True, delay_s=1, stop_timeout_s=10, env=isolated(domain, None))] if detector else []),
+                ] if mission else []),
             ], "resources": {"file:world.sdf", f"ros-domain:{domain}", "udp-port:8888", *px4_resources},
             "record": record, "save_setup": True}
 
 
 def combined_checks(action: str, options: dict) -> list:
-    checked = only(options, WORLD_OPTIONS | {"drones", "gazebo_gui", "px4_dir"})
+    checked = only(options, WORLD_OPTIONS | {"drones", "gazebo_gui", "px4_dir", "slow_machine", "rooms", "fleet_plan",
+                                             "simulated_failures", "detector", "mode", "full_search"})
     checks = px4_checks("start", {"px4_dir": str(px4_dir(checked))})
-    if not flag(checked, "gazebo_gui", True):
+    if action == "mission":  # RViz shows the mission, so the desktop stays required even with headless Gazebo
+        checks += [path_check("Room-search mission node", ROOT / "room_mission_node.py", "restore room_mission_node.py"),
+                   path_check("Mission RViz layout", MISSION_RVIZ, "restore mission_room_search.rviz"),
+                   path_check("Mission Control live feed", ROOT / "mission_live_feed.py", "restore mission_live_feed.py")]
+        if flag(checked, "detector", True):
+            checks += [path_check("Inference environment `.venv-yolo`", PLANNER / ".venv-yolo" / "bin" / "python",
+                                  "bash handoff/tools/setup.sh (inside mission_planner_handoff)"),
+                       path_check("Chameleon detector weights", PLANNER / "model_weights" / "chameleon_best.pt",
+                                  "restore mission_planner_handoff/model_weights/chameleon_best.pt")]
+    elif not flag(checked, "gazebo_gui", True):
         checks = [check for check in checks if check.name != "Graphical desktop"]
     return checks
 
 
-COMBINED_GAP = ("No complete combined mission runner exists yet. The Combined Mission launch now starts PX4 with "
-                "the multi-drone SLAM sensor stack and one namespaced waypoint action server per drone, but it does not "
-                "yet run room tasks, the ROS task/role/collaboration/risk coordinator, detector-driven search, or a "
-                "mission record that Mission Control can open and replay by run ID. PX4 arming and moving SLAM pose "
-                "accuracy remain unvalidated; the current room-search executor is single-UAV.")
+COMBINED_GAP = ("The final mission explores an unknown building: the drones know only how many targets are hidden. "
+                "They map it from their own OctoMap and lidar, fly to frontiers and camera-search viewpoints, confirm "
+                "chameleon YOLO sightings from two viewpoints, and fly home when all targets are found (full search: "
+                "when nothing reachable is left). Doorways and corridors too narrow to pass in are flown one drone at "
+                "a time. Still open in Gazebo: missions find 1 of 3-4 targets so far, about one drone is lost per run, "
+                "and with YOLO on the CPU the simulation runs at about 0.4x real time. The known-floor-plan room "
+                "search is kept as the 'rooms' mode.")
 
 
 DEMOS = {
@@ -721,18 +836,21 @@ DEMOS = {
               "actions": ["generate", "view", "dataset", "control_panel"],
               "entry": "generate_world.py, capture_dataset.py, control_panel.py"},
     "vision": {"title": "Vision", "owner": "Ma", "plan": vision_plan, "checks": vision_checks, "actions": ["start"],
-               "ready": r"supervisor are ready", "entry": "mission_planner_handoff/run_ma52.sh"},
+               "ready": r"supervisor are ready",
+               "entry": "mission_planner_handoff/run_ma52.sh (MA52), or main.py run --scene generated when MA52 is not provisioned"},
     "search": {"title": "Room Search", "owner": "Fan", "plan": search_plan, "checks": search_checks, "actions": ["start"],
-               "ready": r"MANUAL READY", "entry": "mission_planner_handoff/start_search.sh"},
+               "ready": r"MANUAL READY",
+               "entry": "mission_planner_handoff/start_search.sh (MA52), or --scene generated when MA52 is not provisioned"},
     "search_generated": {"title": "Room Search (generated world)", "owner": "Fan", "plan": search_generated_plan, 
                         "checks": search_generated_checks, "actions": ["start"],
                         "ready": r"MANUAL READY", "entry": "mission_planner_handoff/start_search.sh --scene generated"},
     "slam": {"title": "SLAM", "owner": "Ahmad", "plan": slam_plan, "checks": slam_checks, "actions": ["start"],
              "entry": "ros2 launch drone_slam_sim sim.launch.py + ros2 launch slam_backend slam_stack.launch.py"},
-    "px4": {"title": "PX4 Navigation", "owner": "Abdal", "plan": px4_plan, "checks": px4_checks, "actions": ["start", "goal"],
+    "px4": {"title": "PX4 Navigation", "owner": "Abdal", "plan": px4_plan, "checks": px4_checks, "actions": ["start", "goal", "grid_goal", "grid_cancel"],
             "ready": r"Started 1 drone", "entry": "px4_demo/start.py + drone_flight"},
     "combined": {"title": "Combined Mission", "owner": "Team", "plan": combined_plan, "checks": combined_checks,
-                 "actions": ["setup"], "entry": "px4_demo/start.py + multi_slam_stack.launch.py (sensor checkpoint)"},
+                 "actions": ["setup", "mission"],
+                 "entry": "px4_demo/start.py + multi_slam_stack.launch.py; mission: + room_mission_node.py (exploration and target search)"},
 }
 
 
