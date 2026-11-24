@@ -1,5 +1,6 @@
 """Publish SLAM orientation with PX4 local XYZ aligned to the generated ENU map."""
 
+from collections import deque
 import time
 
 import numpy as np
@@ -18,6 +19,48 @@ from .slam_pose_math import (HeadingOffset, corrected_pose, level_quaternion_fro
                               map_z_from_px4_ned, MAX_TILT_DEG, tilt_deg, transform_matrix)
 
 PX4_RATE_POSE_PERIOD_S = 0.1         # at most 10 Hz (CPU: three adapters)
+BASE_LINK_HEIGHT_M = 0.24            # X500 base_link above the frame PX4 reports (gear on the floor at 0)
+HEIGHT_BIAS_SMOOTHING = 0.15
+HEIGHT_BIAS_GATE_M = 0.25            # a floor reading further off is a table top or a low bed, not the floor
+HEIGHT_MATCH_S = 0.15                # a floor reading is compared with PX4's height this close to its stamp
+HEIGHT_BIAS_LIMIT_M = 0.25           # PX4's baro was off by up to 0.21 m (Gazebo deploys 2026-11-24)
+HEIGHT_STEADY_MPS = 0.08             # ... and only while the drone is not climbing or descending
+
+
+def px4_height_at(history, stamp, match=HEIGHT_MATCH_S, steady=HEIGHT_STEADY_MPS):
+    """
+    Return PX4's raw height at a scan's stamp from [(seconds, z)], or None if no sample is close or it is moving.
+
+    Compared with PX4's current height instead, a scan arriving ~1 s late during a climb read as "lower
+    than PX4 thinks", so the corrected height under-read and the drone climbed on: 1.15 to 1.33 m while it
+    read 1.22 m (Gazebo deploy 2026-11-24).
+    """
+    near = [(abs(t - stamp), t, z) for t, z in history if abs(t - stamp) <= 1.0]
+    if not near:
+        return None
+    gap, t, z = min(near)
+    if gap > match:
+        return None
+    window = [(t2, z2) for t2, z2 in history if abs(t2 - t) <= 0.5]
+    if len(window) >= 2:
+        (t0, z0), (t1, z1) = window[0], window[-1]
+        if t1 > t0 and abs(z1 - z0) / (t1 - t0) > steady:
+            return None
+    return z
+
+
+def updated_height_bias(bias, measured_z, px4_z, smoothing=HEIGHT_BIAS_SMOOTHING, gate=HEIGHT_BIAS_GATE_M):
+    """Return PX4's height bias after one floor reading, or the old bias if the reading is implausible."""
+    error = measured_z - px4_z
+    if abs(error - bias) > gate:
+        return bias
+    return (1.0 - smoothing) * bias + smoothing * error
+
+
+def clamped_bias(bias, limit=HEIGHT_BIAS_LIMIT_M):
+    return float(min(max(bias, -limit), limit))
+
+
 
 
 def _transform_matrix(message: TransformStamped):
@@ -37,6 +80,13 @@ class SlamPoseAdapter(Node):
         self.declare_parameter('base_frame', 'drone1/base_link')
         self.declare_parameter('max_correction_age_s', 2.0)
         self.declare_parameter('px4_local_position_topic', '')
+        self.declare_parameter('floor_height_topic', '')   # base_link above the floor, from the SLAM backend
+        self.declare_parameter('range_topic', '')          # downward rangefinder (drone.sdf range_link)
+        # On: under CPU load (YOLO, three SLAMs) SLAM poses came every 2-3 s, and drone_flight held height on a
+        # pose that old: it overshot to 1.6-1.8 m, then dived to 0.4 m, until each drone hit something (Gazebo run
+        # 040439, all three lost). Position is PX4's anyway; with this on, every pose's yaw is PX4's heading too
+        # (turning SLAM's ~1 s late orientation made the yaw jump back and forth during turns, 2026-11-24).
+        self.declare_parameter('px4_rate_pose_hz', 10.0)   # poses between SLAM's, from PX4 (0: off)
         self.declare_parameter('map_origin_x', 0.0)
         self.declare_parameter('map_origin_y', 0.0)
         self.declare_parameter('map_origin_z', 0.0)
@@ -79,6 +129,15 @@ class SlamPoseAdapter(Node):
         self.tf_buffer = Buffer(cache_time=rclpy.duration.Duration(seconds=10.0))
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.publisher = self.create_publisher(Odometry, self.output_topic, qos_profile_sensor_data)
+        self.height_bias = 0.0
+        hz = float(self.get_parameter('px4_rate_pose_hz').value)
+        self.px4_rate_period = 1.0 / hz if hz > 0 else 0.0
+        floor_topic = self.get_parameter('floor_height_topic').value
+        if floor_topic:
+            self.create_subscription(PointStamped, floor_topic, self.on_floor_height, 10)
+        range_topic = self.get_parameter('range_topic').value
+        if range_topic:
+            self.create_subscription(LaserScan, range_topic, self.on_range, qos_profile_sensor_data)
         self.subscription = self.create_subscription(
             Odometry, self.odom_topic, self.on_odometry, qos_profile_sensor_data)
         self.rejected = 0
@@ -173,11 +232,31 @@ class SlamPoseAdapter(Node):
             self.__dict__.setdefault('heading_history', deque(maxlen=40)).append((time.monotonic(), heading))
         x, y = map_xy_from_px4_ned(self.map_origin_x, self.map_origin_y, north, east)
         z = map_z_from_px4_ned(self.map_origin_z, down)
-        self.latest_px4_position = (x, y, z)
+        self.latest_px4_raw_z = z
+        now = self.get_clock().now().nanoseconds * 1e-9
+        self.__dict__.setdefault('raw_z_history', deque(maxlen=200)).append((now, z))
+        # Corrected by the floor the lidar sees (see on_floor_height): baro drifted 0.1-0.2 m in flight.
+        self.latest_px4_position = (x, y, z + getattr(self, 'height_bias', 0.0))
         self.latest_px4_position_variance = tuple(
             sigma * sigma if np.isfinite(sigma) and sigma > 0 else 0.25
             for sigma in (eph, eph, epv)
         )
+    def on_floor_height(self, msg):
+        """Learn PX4's height bias from base_link's height above the floor in a lidar scan."""
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        last_range = getattr(self, 'last_range_monotonic', None)
+        if last_range is not None and time.monotonic() - last_range < RANGE_QUIET_S:
+            return          # the rangefinder sees the floor: the largest plane below may be a bed top
+        raw = px4_height_at(list(getattr(self, 'raw_z_history', [])), stamp)
+        if raw is None:
+            return
+        measured = float(msg.point.z) - BASE_LINK_HEIGHT_M
+        before = getattr(self, 'height_bias', 0.0)
+        self.height_bias = clamped_bias(updated_height_bias(before, measured, raw))
+        if getattr(self, 'floor_readings', 0) == 0:
+            self.get_logger().info(f'height from the floor: PX4 bias {self.height_bias:+.2f} m')
+        self.floor_readings = getattr(self, 'floor_readings', 0) + 1
+
 
     def reject(self, reason):
         self.rejected += 1
