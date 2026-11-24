@@ -17,6 +17,14 @@ from px4_msgs.msg import TrajectorySetpoint, VehicleStatus, OffboardControlMode,
 from visualization_msgs.msg import MarkerArray
 from custom_action_interfaces.action import TargetSetpointCoordinates
 from nav_msgs.msg import Odometry
+from drone_flight.guidance import (DIRECT_SLOWDOWN_M, DIRECT_SPEED_MAX, direct_leg_command,
+                                    direct_leg_timeout, enu_yaw_rate_to_ned,
+                                    line_carrot, square_yaw, tilt_from_px4_quaternion, yaw_rate_toward,
+                                    yaw_settled)
+
+TIPPED_OVER_DEG = 60.0     # PX4 attitude this far off level ...
+TIPPED_OVER_S = 0.5        # ... for this long: the drone has crashed, so its motors are stopped
+FORCE_DISARM = 21196.0     # MAV_CMD_COMPONENT_ARM_DISARM param2: disarm even in flight
 from rclpy.qos import qos_profile_sensor_data
 
 
@@ -1127,6 +1135,10 @@ class DroneFlight(Node):
 
             rate.sleep()
 
+        if direct:
+            return self._fly_direct(goal_handle, rate, result_msg, target_x, target_y, target_z,
+                                    use_yaw, target_yaw)
+
         # --- Phase 2: 3D-VFH Obstacle-Avoiding Navigation to Goal ---
         while rclpy.ok():
             if goal_handle.is_cancel_requested:
@@ -1186,10 +1198,7 @@ class DroneFlight(Node):
 
                 # Command zero velocity hover upon arrival
                 self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
-
-                goal_handle.succeed()
-                result_msg.result = "Goal reached successfully."
-                return result_msg
+                return self._finish_goal(goal_handle, rate, result_msg, use_yaw, target_yaw)
 
             elif blocked_handle > 30:
                 self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
@@ -1210,6 +1219,126 @@ class DroneFlight(Node):
         self.hold_still()
         goal_handle.canceled()
         result_msg.result = 'Goal cancelled; holding position.'
+        return result_msg
+
+    def _publish_position_feedback(self, goal_handle, u, v, g):
+        feedback_msg = TargetSetpointCoordinates.Feedback()
+        feedback_msg.current_x = float(u)
+        feedback_msg.current_y = float(v)
+        feedback_msg.current_z = float(g)
+        goal_handle.publish_feedback(feedback_msg)
+
+    def _finish_goal(self, goal_handle, rate, result_msg, use_yaw, target_yaw, timeout_s=30.0):
+        """Optionally turn in place to the goal heading, then succeed."""
+        if use_yaw:
+            deadline = self.now_s() + timeout_s
+            settled_since = None
+            while rclpy.ok():
+                if goal_handle.is_cancel_requested:
+                    return self._cancelled(goal_handle, result_msg)
+                coords = self.get_coords()
+                if coords is None:
+                    self.hold_still()
+                    rate.sleep()
+                    continue
+                w, y, x, z, u, v, g = coords
+                yaw = self.get_yaw(w, y, x, z)
+                if yaw_settled(yaw, target_yaw):
+                    self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw, 0.0)
+                    settled_since = settled_since or self.now_s()
+                    if self.now_s() - settled_since >= 0.5:
+                        break
+                else:
+                    settled_since = None
+                    self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw, yaw_rate_toward(yaw, target_yaw))
+                self._publish_position_feedback(goal_handle, u, v, g)
+                if self.now_s() > deadline:
+                    self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw, 0.0)
+                    goal_handle.abort()
+                    result_msg.result = f"Goal aborted: heading not reached within {timeout_s:.0f} s."
+                    return result_msg
+                rate.sleep()
+        coords = self.get_coords()
+        if coords is not None:
+            self.last_goal_xyz = (float(coords[4]), float(coords[5]), float(coords[6]))
+        goal_handle.succeed()
+        result_msg.result = "Goal reached successfully."
+        return result_msg
+
+    def _fly_direct(self, goal_handle, rate, result_msg, target_x, target_y, target_z, use_yaw, target_yaw):
+        """Straight, slow leg without 3D-VFH (see guidance.direct_leg_command), e.g. through a door."""
+        try:
+            return DroneFlight._fly_direct_line(self, goal_handle, rate, result_msg, target_x,
+                                                target_y, target_z, use_yaw, target_yaw)
+        finally:
+            self.leg_axis = None      # separation backs off in any direction again
+
+    def _fly_direct_line(self, goal_handle, rate, result_msg, target_x, target_y, target_z, use_yaw,
+                         target_yaw):
+        deadline = None
+        line_start = None
+        square = None
+        while rclpy.ok():
+            if goal_handle.is_cancel_requested:
+                return self._cancelled(goal_handle, result_msg)
+            if self.crashed:
+                goal_handle.abort()
+                result_msg.result = f'Goal aborted: the drone has crashed ({self.crashed}).'
+                return result_msg
+            coords = self.get_coords()
+            if coords is None:
+                self.hold_still()
+                rate.sleep()
+                continue
+            w, y, x, z, u, v, g = coords
+            yaw = self.get_yaw(w, y, x, z)
+            delta = self.get_target_pos(yaw, target_x, target_y, target_z, u, v, g)
+            if line_start is None:
+                # The line runs from where the previous goal ended (the door approach point) when the
+                # drone is still near it; an overshoot from there is steered back onto the line.
+                here = np.array([u, v, g], dtype=np.float64)
+                last = self.last_goal_xyz
+                line_start = (np.asarray(last) if last is not None
+                              and np.linalg.norm(np.asarray(last) - here) < 1.0 else here)
+                heading = math.atan2(target_y - line_start[1], target_x - line_start[0])
+                self.leg_axis = (math.cos(heading), math.sin(heading))
+                square = square_yaw(yaw, heading)
+                align_until = self.now_s() + 15.0
+            if square is not None:
+                # Turn square to the doorway before moving (holding position), then hold that yaw.
+                if not yaw_settled(yaw, square) and self.now_s() < align_until:
+                    self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw, yaw_rate_toward(yaw, square))
+                    self._publish_position_feedback(goal_handle, u, v, g)
+                    rate.sleep()
+                    continue
+                square = None
+            if deadline is None:
+                deadline = self.now_s() + direct_leg_timeout(float(np.linalg.norm(delta)))
+            self._publish_position_feedback(goal_handle, u, v, g)
+            if all(abs(float(c)) < 0.1 for c in delta):
+                self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
+                return self._finish_goal(goal_handle, rate, result_msg, use_yaw, target_yaw)
+            if self.now_s() > deadline:
+                self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
+                goal_handle.abort()
+                result_msg.result = "Goal aborted: direct leg timed out."
+                return result_msg
+            carrot = line_carrot(line_start, (target_x, target_y, target_z), (u, v, g))
+            leg_speed = getattr(self, 'goal_max_speed', 0.0) or DIRECT_SPEED_MAX
+            slowdown = max(DIRECT_SLOWDOWN_M, 1.2 * leg_speed)
+            direction, speed = direct_leg_command(
+                self.get_target_pos(yaw, carrot[0], carrot[1], carrot[2], u, v, g), leg_speed, slowdown)
+            # Slow down for the goal itself, not for the carrot (which stays a lookahead ahead).
+            speed = min(speed, direct_leg_command(delta, leg_speed, slowdown)[1])
+            if speed > 0.0 and self.must_give_way((u, v, g), body_to_map(direction, yaw)):
+                self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
+                deadline += 0.1  # the wait does not count against the leg's time budget
+                rate.sleep()
+                continue
+            self.set_command(direction, speed, yaw)
+            rate.sleep()
+        goal_handle.abort()
+        result_msg.result = "Node shutting down."
         return result_msg
 
     def goal_callback(self, goal_request):
