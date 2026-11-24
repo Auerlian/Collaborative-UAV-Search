@@ -297,6 +297,16 @@ class DroneFlight(Node):
             qos_profile,
             callback_group=self.sensor_cb_group
         )
+        # Gazebo deploy 2026-11-24: a drone that struck a wall end tumbled, PX4 kept its motors running,
+        # and it careered round the room into a teammate. A drone tipped over is disarmed and stays down.
+        self.crashed = None
+        self.last_goal_xyz = None       # where the last goal ended (a direct leg's line starts there)
+        self._tipped_since = None
+        attitude_topic = re.sub(r'vehicle_status(_v\d+)?$', 'vehicle_attitude',
+                                self.get_parameter('status_topic').value)
+        self.attitude_sub = self.create_subscription(
+            VehicleAttitude, attitude_topic, self.vehicle_attitude_callback, qos_profile_sensor_data,
+            callback_group=self.sensor_cb_group)
 
         self.publisher_offboard_mode = self.create_publisher(
             OffboardControlMode,
@@ -793,6 +803,20 @@ class DroneFlight(Node):
         msg.from_external = True
         self.publisher_vehicle_command.publish(msg)
 
+    def vehicle_attitude_callback(self, msg):
+        tilt = tilt_from_px4_quaternion(msg.q)
+        if self.crashed or tilt <= TIPPED_OVER_DEG:
+            self._tipped_since = None
+            return
+        now = time.monotonic()
+        self._tipped_since = self._tipped_since or now
+        if now - self._tipped_since >= TIPPED_OVER_S:
+            self.crashed = f'tipped over ({tilt:.0f} deg off level)'
+            self.get_logger().error(f'Crashed: {self.crashed}. Stopping the motors (force disarm); '
+                                    'no more goals are accepted.')
+            for _ in range(3):
+                self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 0.0, FORCE_DISARM)
+
     def vehicle_status_callback(self, msg):
         self.nav_state = msg.nav_state
         self.arming_state = msg.arming_state
@@ -958,6 +982,9 @@ class DroneFlight(Node):
         self.get_logger().info(
             f"Received target destination request: x={goal_request.x}, y={goal_request.y}, z={goal_request.z}"
         )
+        if self.crashed:
+            self.get_logger().warning(f'Rejecting navigation goal: the drone has crashed ({self.crashed}).')
+            return GoalResponse.REJECT
         with self.mutex:
             obstacle_map = self.octomap_node_points
         if not self.has_usable_obstacle_map(obstacle_map):
