@@ -78,6 +78,28 @@ def pitch_allowed(theta_p, altitude, target_z, band=ALTITUDE_BAND_M,
     return np.ones(theta_p.shape, dtype=bool)
 
 
+HOLD_GAIN = 0.8            # 1/s: vertical speed per metre of height error while holding
+HOLD_SPEED_LIMIT = 0.3     # m/s
+HOLD_POSE_MAX_AGE_S = 2.0  # a height this old is still good enough for the slow hold loop
+
+
+def sim_or_wall_seconds(clock_ns: int, wall_s: float) -> float:
+    """Return node-clock seconds once /clock is running (it reads 0 before), else wall seconds."""
+    return clock_ns * 1e-9 if clock_ns > 0 else wall_s
+
+
+def altitude_hold_speed(hold_z, z, gain=HOLD_GAIN, limit=HOLD_SPEED_LIMIT) -> float:
+    """
+    Return the up-positive vertical speed that pulls a hovering drone back to hold_z.
+
+    Offboard control here is velocity-only, so a zero setpoint has no height reference: PX4
+    drifted 1.3 m up during one 36 s hold in tb_mission_3 and the drone scraped the ceiling.
+    """
+    if hold_z is None or z is None or not (math.isfinite(hold_z) and math.isfinite(z)):
+        return 0.0
+    return float(np.clip(gain * (hold_z - z), -limit, limit))
+
+
 PEER_MAX_AGE_S = 1.0        # teammate poses older than this are ignored
 PEER_BODY_RADIUS_M = 0.35   # x500 with props: points on this ring stand in for a teammate
 PEER_STOP_RADIUS_M = 1.0    # never keep moving toward a teammate closer than this
@@ -117,6 +139,56 @@ def peer_in_the_way(own_xyz, direction_map, peer_xyz, radius) -> bool:
     if np.linalg.norm(offset) >= radius or np.linalg.norm(direction) < 1e-6:
         return False
     return float(direction @ offset) > 0.0
+
+
+OVERHEAD_IGNORE_M = 0.45    # rotors 0.30 m above the reported height, plus a margin
+BACK_OFF_CLEAR_M = 0.7      # backing away needs this much room behind
+SEPARATION_M = 1.1          # centre to centre: X500s with props touch at 0.77 m
+SEPARATION_HARD_M = 0.85    # closer than this, both drones back off whatever their priority
+SEPARATION_SPEED = 0.25     # m/s
+SEPARATION_LAYER_M = 0.6    # teammates further apart in height (one landed or crashed) are ignored
+DEADLOCK_S = 10.0           # blocked this long by the teammate guard: step aside (right of way)
+DEADLOCK_YIELDER_S = 20.0   # ... and the drone that should have given way, if it is still blocked
+SIDESTEP_S = 5.0            # step aside this long at SEPARATION_SPEED (1.25 m) ...
+SIDESTEP_WAIT_S = 12.0      # ... then hover here until the teammate is PEER_YIELD_RADIUS_M away, at most this long
+
+
+def ceiling_capped(v, z, ceiling=MAX_CLIMB_ALTITUDE_M):
+    """
+    Return the velocity v (x, y, z up) with its climb removed, and a descent added, above the ceiling.
+
+    Gazebo deploy 2026-11-24 (search at 1.15 m): drones spent 7-20% of their flight above the 1.20 m
+    ceiling, up to 1.42 m (rotors at 1.72 m, above lamp bottoms at 1.55 m): takeoff overshoot and
+    level legs drifting up. The 3D-VFH pitch limit alone never brought them back down.
+    """
+    v = np.asarray(v, dtype=float).copy()
+    if z is not None and z > ceiling:
+        v[2] = min(v[2], -float(np.clip(2.0 * (z - ceiling) + 0.05, 0.05, 0.3)))
+    return v
+
+
+def takeoff_climb_speed(z, takeoff_altitude) -> float:
+    """Climb at up to 1 m/s, slowing over the last 0.5 m so the drone does not overshoot into the lamps."""
+    return float(np.clip(2.0 * (takeoff_altitude - z), 0.2, 1.0))
+
+
+POSITION_HOLD_GAIN = 0.6     # 1/s
+POSITION_HOLD_LIMIT = 0.2    # m/s
+POSITION_HOLD_DEADBAND = 0.03
+
+
+def position_hold_velocity(hold_xy, xy):
+    """Return the map-frame (vx, vy) that pulls a hovering drone back to the spot where it stopped."""
+    if hold_xy is None or xy is None:
+        return 0.0, 0.0
+    error = np.asarray(hold_xy, dtype=float) - np.asarray(xy, dtype=float)
+    if float(np.linalg.norm(error)) < POSITION_HOLD_DEADBAND:
+        return 0.0, 0.0
+    v = POSITION_HOLD_GAIN * error
+    norm = float(np.linalg.norm(v))
+    if norm > POSITION_HOLD_LIMIT:
+        v *= POSITION_HOLD_LIMIT / norm
+    return float(v[0]), float(v[1])
 
 
 def needs_arm_retry(setpoints: int, arming_state: int, nav_state: int, every: int = 10) -> bool:
@@ -162,7 +234,12 @@ class DroneFlight(Node):
         self.cmd_v_best = np.zeros(3, dtype=np.float32)
         self.cmd_speed = 0.0
         self.cmd_yaw = 0.0
+        self.cmd_yaw_rate = 0.0  # ENU rad/s; only non-zero while turning to a goal heading
         self.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
+        self.hold_z = None  # map-frame height held while hovering; set by the first goal
+        self.peer_lock = threading.Lock()
+        self.peer_poses = {}  # topic -> (received sim s, (x, y, z))
+        self.yield_since = None
 
         self.r_max = 2.0
 
@@ -556,7 +633,28 @@ class DroneFlight(Node):
 
         self.publisher_trajectory.publish(msg)
 
-    def set_command(self, v_best: np.ndarray, speed: float, yaw: float):
+    def hold_still(self):
+        """
+        Command zero velocity while the fused pose is stale.
+
+        Otherwise the 20 Hz heartbeat keeps streaming the last command (often a 0.3 m/s descent).
+        """
+        with self.setpoint_lock:
+            yaw = self.cmd_yaw
+        self.set_command(np.zeros(3, dtype=np.float32), 0.0, yaw)
+
+    def on_parameters(self, parameters):
+        """Accept a new max_speed_mps (finite, >= 0) while flying; other parameters are left alone."""
+        for parameter in parameters:
+            if parameter.name == 'max_speed_mps':
+                value = float(parameter.value)
+                if not math.isfinite(value) or value < 0.0:
+                    return SetParametersResult(successful=False, reason='max_speed_mps must be >= 0')
+                self.max_speed = value
+                self.get_logger().info(f'Speed limit {value:.2f} m/s (0 = none)')
+        return SetParametersResult(successful=True)
+
+    def set_command(self, v_best: np.ndarray, speed: float, yaw: float, yaw_rate: float = 0.0):
         with self.setpoint_lock:
             self.cmd_v_best = np.asarray(v_best, dtype=np.float32).copy()
             self.cmd_speed = float(speed)
@@ -606,12 +704,21 @@ class DroneFlight(Node):
     def execute_callback(self, goal_handle):
         blocked_handle = 0
         setpoint_counter = 0
-        takeoff_altitude = 1.5
+        # Climb to the goal's height (at most 1.5 m): a fixed 1.5 m climb put the rotors (0.30 m above
+        # the reported height) into the ceiling lamps (bottoms at 1.55 m) the room search flies under.
+        takeoff_altitude = min(1.5, max(0.8, float(goal_handle.request.z)))
         v_pre = np.array([1.0, 0.0, 0.0], dtype=np.float32)
 
         target_x = goal_handle.request.x
         target_y = goal_handle.request.y
         target_z = goal_handle.request.z
+        self.hold_z = float(target_z)
+        # Optional fields (custom_action_interfaces); defaults keep the original behaviour.
+        use_yaw = bool(getattr(goal_handle.request, 'use_yaw', False))
+        target_yaw = float(getattr(goal_handle.request, 'yaw', 0.0))
+        direct = bool(getattr(goal_handle.request, 'direct', False))
+        # Per-leg speed from mission control (doors slow, open legs at the profile's search or transit speed).
+        self.goal_max_speed = max(0.0, float(getattr(goal_handle.request, 'max_speed', 0.0) or 0.0))
 
         rate = self.create_rate(10.0)  # 10 Hz synchronized with simulation clock
         result_msg = TargetSetpointCoordinates.Result()
@@ -633,8 +740,9 @@ class DroneFlight(Node):
             w, y, x, z, u, v, g = coords
             yaw = self.get_yaw(w, y, x, z)
 
-            # Climb straight up at 1.0 m/s in body/ENU Z
-            self.set_command(np.array([0.0, 0.0, 1.0], dtype=np.float32), 1.0, yaw)
+            # Climb straight up (body/ENU Z), slowing near the takeoff height
+            self.set_command(np.array([0.0, 0.0, 1.0], dtype=np.float32),
+                             takeoff_climb_speed(g, takeoff_altitude), yaw)
 
             # First at 10 setpoints, then once a second until PX4 reports armed + offboard: a
             # single dropped command (not ready, or misaddressed) used to leave a drone grounded.
