@@ -200,3 +200,163 @@ OVERHEAD_MARGIN_M = 0.15
 CEILING_HUNG_TOP_M = 2.4      # generated rooms are 2.5 m high; lamps hang from 2.5 m
 
 
+def hanging_near(grid, a, b, radius=X500_RADIUS_M + 0.16) -> float | None:
+    """
+    Return the lowest bottom of a hanging object (a ceiling lamp) the segment a-b passes under or beside
+    within `radius`, if it is low enough to reach the rotors (with OVERHEAD_MARGIN_M), else None.
+
+    Gazebo deploy 2026-11-24: a drone on a straight leg passed right under a lamp (bottom 1.55 m) at a true
+    1.25 m, rotors at 1.55 m, and struck it. Fan's clearance checks +-0.14 m about the drone's height only.
+    """
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    top = max(a[2], b[2]) + ROTOR_TOP_M + OVERHEAD_MARGIN_M
+    room = grid.region_at(a[:2])
+    rooms = {r for r in (room, grid.region_at(b[:2])) if r is not None}
+    lowest = None
+    for r in rooms:
+        for lo, hi in grid.for_region(r).boxes:
+            # Only things hanging from the ceiling (lamps, chandeliers: their tops reach it). Not standing
+            # furniture or walls, and not wall-hung pictures and mirrors (bottoms near 1.0 m): counting those
+            # sent a leg down to 0.56 m into a cabinet (Gazebo deploy 2026-11-24).
+            if lo[2] < 0.3 or lo[2] > top or hi[2] - lo[2] > 2.4 or hi[2] < CEILING_HUNG_TOP_M:
+                continue
+            n = max(2, int(np.linalg.norm(b[:2] - a[:2]) / 0.05) + 1)
+            pts = a[:2] + (b[:2] - a[:2]) * np.linspace(0.0, 1.0, n)[:, None]
+            gap = np.hypot(np.clip(pts[:, 0], lo[0], hi[0]) - pts[:, 0], np.clip(pts[:, 1], lo[1], hi[1]) - pts[:, 1])
+            if float(gap.min()) < radius:
+                lowest = lo[2] if lowest is None else min(lowest, lo[2])
+    return None if lowest is None else float(lowest)
+
+
+def under_hanging_altitude(grid, a, b, altitude) -> float:
+    """The leg's height: the search height, or lower to pass a hanging object close by with the margin."""
+    bottom = hanging_near(grid, a, b)
+    if bottom is None:
+        return altitude
+    return min(altitude, bottom - ROTOR_TOP_M - OVERHEAD_MARGIN_M)
+
+
+def clear_line(grid, a, b) -> bool:
+    """True when the straight segment a-b stays in one room and clear of its walls and furniture by Fan's
+    flight margins (`waypoint_geometry.Clearance`: 0.48 m horizontal, 0.14 m vertical, from the SDF map).
+
+    The mission flies such legs `direct` (drone_flight's slow straight leg) instead of 3D-VFH: VFH inflates
+    every map cell by 0.72 m, sees doorways and nearby walls as closed and, when blocked, can wander and sink
+    (lab VM, 2026-11-22: 3.5 m off course, down to 0.21 m).
+    """
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    room = grid.region_at(a[:2])
+    if room is None or room != grid.region_at(b[:2]):
+        return False
+    cache = grid.__dict__.setdefault('_mission_clearance', {})
+    if room not in cache:
+        from mission_planner.waypoint_geometry import Clearance
+        cache[room] = Clearance(grid.for_region(room))
+    return bool(cache[room].reachable(a, [b])[0])
+
+
+PATH_STEP_M = 0.2
+
+
+def _clearance(grid, room):
+    cache = grid.__dict__.setdefault('_mission_clearance', {})
+    if room not in cache:
+        from mission_planner.waypoint_geometry import Clearance
+        cache[room] = Clearance(grid.for_region(room))
+    return cache[room]
+
+
+# The X500's real envelope about the reported height z (see SEARCH_ALTITUDE_M): gear at z, rotors at z + 0.30,
+# 0.39 m radius. Path planning margins: 0.03 m sideways, 0.10 m under the gear, 0.15 m over the rotors.
+BODY_XY_M = X500_RADIUS_M + 0.03
+# 0.10 m over the rotors, not OVERHEAD_MARGIN_M: legs lowered under a lamp pass it by exactly that margin, and an
+# envelope touching the lamp's bottom left a bathroom's approach point with no path (Gazebo deploy 2026-11-24).
+BODY_BELOW_M, BODY_ABOVE_M = 0.10, ROTOR_TOP_M + 0.10
+
+
+def body_clear(c, start, ends, xy=BODY_XY_M):
+    """Mask: straight segments from start to each end that keep the drone's envelope off Fan's boxes."""
+    from mission_planner.region_map import blocked_segments
+    lift = (BODY_ABOVE_M - BODY_BELOW_M) / 2          # test the envelope's centre with its half-height
+    margin = np.array([xy, xy, (BODY_ABOVE_M + BODY_BELOW_M) / 2])
+    start = np.asarray(start, float) + [0.0, 0.0, lift]
+    ends = np.asarray(ends, float).reshape(-1, 3) + [0.0, 0.0, lift]
+    (x0, y0), (x1, y1) = c.room
+    inside = ((ends[:, 0] > x0 + xy) & (ends[:, 0] < x1 - xy) & (ends[:, 1] > y0 + xy) & (ends[:, 1] < y1 - xy))
+    return inside & ~blocked_segments(start, ends, c.boxes, margin)
+
+
+def clear_path(grid, a, b, step=PATH_STEP_M) -> list | None:
+    """
+    Return straight, clear segments from a to b inside one room ([b] if the line itself is clear), else None.
+
+    3D-VFH legs dithered: PX4 flew the commanded 0.25 m/s but the direction kept flipping, so drones made
+    0.04-0.1 m/s of progress (Gazebo deploys 2026-11-24). Planning around furniture on Fan's map (A* with the
+    X500's real envelope, then pulled taut) lets those legs be flown direct, along a line, at the leg's speed.
+    Fan's +-0.48 m, +-0.14 m margins split a 3 m corridor with a table into two islands; the X500 fits by.
+    """
+    import heapq
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    if clear_line(grid, a, b):
+        return [tuple(b)]
+    room = grid.region_at(a[:2])
+    if room is None or room != grid.region_at(b[:2]):
+        return None
+    c = _clearance(grid, room)
+    z = float(b[2])
+    (x0, y0), (x1, y1) = c.room
+    xs, ys = np.arange(x0 + step / 2, x1, step), np.arange(y0 + step / 2, y1, step)
+    cells = np.array([(x, y, z) for x in xs for y in ys])
+    if not len(cells):
+        return None
+    free = np.array([bool(body_clear(c, p, [p])[0]) for p in cells])
+    index = {(round(p[0], 3), round(p[1], 3)): i for i, p in enumerate(cells)}
+
+    def nearest_free(pt):
+        # Waypoints (door approach points, viewpoints) may sit nearer furniture than the margins: they are
+        # flown to anyway. Join them to a nearby clear cell, checked with the bare radius.
+        d = np.linalg.norm(cells[:, :2] - pt[:2], axis=1) + np.where(free, 0.0, np.inf)
+        for k in np.argsort(d)[:8]:
+            if not np.isfinite(d[k]) or d[k] > 1.0:
+                break
+            if body_clear(c, np.r_[pt[:2], z], cells[k:k + 1], X500_RADIUS_M - 0.09)[0]:
+                return int(k)
+        return None
+    start, goal = nearest_free(a), nearest_free(b)
+    if start is None or goal is None:
+        return None
+    best, came, heap = {start: 0.0}, {}, [(0.0, start)]
+    steps = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
+    while heap:
+        _, k = heapq.heappop(heap)
+        if k == goal:
+            break
+        p = cells[k]
+        nbrs = [index.get((round(p[0] + dx * step, 3), round(p[1] + dy * step, 3))) for dx, dy in steps]
+        nbrs = [n for n in nbrs if n is not None and free[n]]
+        if not nbrs:
+            continue
+        for n, good in zip(nbrs, body_clear(c, p, cells[nbrs])):
+            cost = best[k] + float(np.linalg.norm(cells[n][:2] - p[:2]))
+            if good and cost < best.get(n, np.inf):
+                best[n], came[n] = cost, k
+                heapq.heappush(heap, (cost + float(np.linalg.norm(cells[n][:2] - cells[goal][:2])), n))
+    if goal not in best:
+        return None
+    chain, k = [goal], goal
+    while k != start:
+        k = came[k]
+        chain.append(k)
+    nodes = [np.r_[a[:2], z]] + [cells[k] for k in reversed(chain)] + [b]
+    out, here = [], 0
+    while here < len(nodes) - 1:      # pull taut: the farthest node in a clear straight line
+        ok = body_clear(c, nodes[here], nodes[here + 1:])
+        far = here + 1 + int(np.nonzero(ok)[0].max()) if ok.any() else here + 1
+        out.append(tuple(map(float, nodes[far])))
+        here = far
+    out[-1] = tuple(map(float, b))
+    return out
+
+
+# ---------- Viewpoints ----------
+
