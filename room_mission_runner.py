@@ -194,3 +194,233 @@ class CrashWatch:
         return None
 
 
+class MissionRunner:
+    def __init__(self, grid, rooms_spec, fleet, transport, *, run_id: str, out_dir: Path | None = None,
+                 clock=time.monotonic, target_coverage: float = rm.TARGET_COVERAGE,
+                 attempt_lease_s: float = ATTEMPT_LEASE_S, mission_control=None):
+        self.grid, self.transport, self.run_id, self.out_dir, self.clock = grid, transport, run_id, out_dir, clock
+        self.mc = mission_control   # fleet_deploy.DeployedControl, or None for the fixed all-finder mission
+        self.t0 = clock()
+        self.rooms = rm.Rooms(grid)
+        specs = [rooms_spec] if isinstance(rooms_spec, (str, int, tuple)) else list(rooms_spec)
+        wanted = []
+        for spec in specs:
+            for rid in self.rooms.resolve(spec):
+                if rid not in wanted:
+                    wanted.append(rid)
+        self.map_ref = MapRef(getattr(grid, 'sha', 'generated-world')[:16], 1, 'map')
+        scheduler = TaskScheduler(run_id, self.map_ref, LAB_ROUTINES,
+                                  MotionLimits(1.0, AltitudeBand(0.5, 2.0, 'map'), 0.48), ROUTE_PRODUCER,
+                                  {FactKind.VIEWS_DONE: EVIDENCE_PRODUCER}, pose_max_age_s=POSE_MAX_AGE_S,
+                                  policy_duration_s=attempt_lease_s, coordinator_epoch=f'{run_id}-runner',
+                                  executor_boot='px4-sitl')
+        self.coordinator = FleetCoordinator(scheduler, tuple(fleet),
+                                            RoleRules('fixed', {u: RoleKind.FINDER for u in fleet}))
+        self.drones = {u: Drone(u) for u in fleet}
+        self.locks = rm.DoorLocks()
+        self.coverage, self.views, self.task_room, self.labels = {}, {}, {}, {}
+        self.notes = []
+        for rid in wanted:
+            label = self.rooms.label(rid)
+            views = rm.plan_viewpoints(grid, rid, target=target_coverage)
+            if not views:
+                self.note(f'{label}: no safe viewpoint at {rm.SEARCH_ALTITUDE_M} m; not searched')
+                continue
+            task_id = f"search-{label.replace(' ', '-')}-r{rid}"
+            self.coordinator.add_task(rm.make_search_task(task_id, rid, label, views, self.stamp()), self.now())
+            self.task_room[task_id], self.labels[task_id], self.views[task_id] = rid, label, views
+            self.coverage[rid] = rm.RoomCoverage(grid, rid)
+        self.coordinator.start(self.now(), 'room-search mission')
+        for drone in self.drones.values():   # each executor acknowledges Start (collaboration gate)
+            self.control(drone, Ack(run_id, f'{run_id}/start', drone.id, self.stamp()))
+        self.finished = False
+
+    # ----- time and messages -----
+    def now(self) -> float:
+        return round(self.clock() - self.t0, 3)
+
+    def stamp(self, seconds: float | None = None) -> Stamp:
+        # The scheduler's run clock: acknowledgements, reports and evidence are refused on any other clock.
+        return self.coordinator.scheduler.stamp(self.now() if seconds is None else seconds)
+
+    def note(self, text: str) -> None:
+        self.notes.append({'t': self.now(), 'note': text})
+
+    def control(self, drone: Drone, payload) -> None:
+        drone.reports += 1
+        self.coordinator.send(Message(MessageKind.CONTROL, drone.id, drone.reports, payload), self.now())
+        self.coordinator.deliver(self.now(), budget=0)
+
+    def report(self, drone: Drone, kind: ReportKind, quiescent: bool = False) -> None:
+        scheduler = self.coordinator.scheduler
+        execution = scheduler.ledger[scheduler.find_attempt(drone.attempt)]
+        drone.attempt_reports += 1
+        self.control(drone, Report(execution.proposal.key, drone.attempt_reports, kind, self.stamp(), quiescent))
+
+    # ----- one control step -----
+    def tick(self) -> None:
+        if self.finished:
+            return
+        now = self.clock() - self.t0
+        self._check_crashes(now)
+        if self.mc is not None:
+            self._mission_control(now)
+        for drone in self.drones.values():
+            if drone.attempt:
+                self._advance(drone, now)
+            elif drone.job:
+                self._advance_job(drone, now)
+        if self.mc is not None:
+            self._decide(now)
+        self._assign()
+        if self._all_done():
+            ok = all(self.coordinator.scheduler.tasks[t].task.status == TaskStatus.COMPLETED for t in self.task_room)
+            # Collaboration's Complete needs a verified target; a room-search mission closes with Abort.
+            self.coordinator.close(self.now(), complete=False,
+                                   reason='room searches finished' if ok else 'room searches ended with failures')
+            self.finished = True
+            for drone in self.drones.values():
+                self._land(drone)
+            self.note('mission finished: every drone told to land')
+        self.write_record()
+
+    def _uav_record(self, drone: Drone):
+        pose = self.transport.pose(drone.id)
+        if pose is None or pose[3] > POSE_MAX_AGE_S:
+            return None
+        xyz, quat, _, age = pose
+        at = self.stamp(max(0.0, self.now() - age))
+        estimate = PoseEstimate(Point3(*map(float, xyz)), tuple(map(float, quat)), 'map',
+                                Provenance('slam-pose-adapter', at, 1))
+        state = ExecutionState.IDLE if drone.attempt is None else ExecutionState.TRAVELLING
+        return UAV(drone.id, search_capabilities(),
+                   HealthStatus.OPERATIONAL, state, Provenance('px4-status-adapter', at, 1), pose_estimate=estimate)
+
+    def _route(self, task_id: str, drone: Drone, xyz):
+        try:
+            route, reason = rm.plan_route(self.grid, xyz, self.task_room[task_id]), ''
+        except ValueError as exc:
+            route, reason = None, str(exc)
+        return rm.route_result(task_id, drone.id, route, self.map_ref, self.stamp(), ROUTE_PRODUCER, reason)
+
+    def _assign(self) -> None:
+        scheduler = self.coordinator.scheduler
+        waiting = [t for t, e in scheduler.tasks.items() if e.task.status in WAITING and t in self.task_room]
+        idle = [d for d in self.drones.values() if d.attempt is None and d.job is None and not d.crashed
+                and (self.mc is None or self.mc.working(d.id))]
+        busy = [d for d in self.drones.values() if d.attempt is not None]
+        uavs, routes = [], []
+        # Route facts expire after the scheduler's fact_max_age_s (10 s): refresh running attempts every tick.
+        for drone in busy:
+            pose = self.transport.pose(drone.id)
+            if pose is not None:
+                routes.append(self._route(drone.task, drone, pose[0]))
+        for drone in idle if waiting else ():
+            record = self._uav_record(drone)
+            if record is None:
+                continue
+            uavs.append(record)
+            xyz = (record.pose_estimate.position.x, record.pose_estimate.position.y, record.pose_estimate.position.z)
+            for task_id in waiting:
+                if self.mc is None or self.mc.may_search(drone.id, self.task_room[task_id]):
+                    routes.append(self._route(task_id, drone, xyz))
+        if not routes:
+            return
+        for attempt in self.coordinator.assign(uavs, routes, self.now()):
+            self._dispatch(attempt)
+
+    def _dispatch(self, attempt_id: str) -> None:
+        scheduler = self.coordinator.scheduler
+        execution = scheduler.ledger[scheduler.find_attempt(attempt_id)]
+        drone = self.drones[execution.proposal.key.uav]
+        task_id = execution.proposal.key.task
+        room = self.task_room[task_id]
+        xyz, *_ = self.transport.pose(drone.id)
+        route = rm.plan_route(self.grid, xyz, room)
+        entry = route.waypoints[-1].xyz[:2] if route.waypoints else xyz[:2]
+        ordered = {v.id: v for v in self.views[task_id]}
+        tour = rm.plan_viewpoints(self.grid, room, entry)  # same views, re-ordered from the entry point
+        legs = [Leg(w.xyz, None, w.direct, w.kind, None, w.door) for w in route.waypoints]
+        legs += [Leg(v.xyz, v.yaw, False, 'viewpoint', v.id) for v in tour if v.id in ordered]
+        # Straight legs that are clear in the map fly `direct`; 3D-VFH only where furniture blocks the line.
+        legs = shape_legs(self.grid, xyz, legs)
+        drone.attempt, drone.task, drone.legs, drone.leg = attempt_id, task_id, legs, 0
+        drone.in_flight, drone.rejects, drone.aborts, drone.attempt_reports, drone.wait_until = False, 0, 0, 0, 0.0
+        self.report(drone, ReportKind.ACCEPTED)
+        self.report(drone, ReportKind.APPLIED)
+        self.note(f'{drone.id} takes {self.labels[task_id]} ({attempt_id}): {len(route.waypoints) // 2} doors, '
+                  f'{len(legs) - len(route.waypoints)} viewpoints')
+
+    def _advance(self, drone: Drone, now: float) -> None:
+        scheduler = self.coordinator.scheduler
+        phase = scheduler.ledger[scheduler.find_attempt(drone.attempt)].phase.value
+        if phase in ('cancel_requested', 'cancelled', 'failed', 'rejected', 'succeeded'):
+            if drone.in_flight:
+                return  # let the current goal finish before releasing the drone
+            self.locks.release(drone.id)
+            if phase == 'cancel_requested':
+                self.report(drone, ReportKind.CANCELLED, quiescent=True)
+            self._release(drone)
+            return
+        if drone.in_flight:
+            outcome = self._goal_outcome(drone, now)
+            if outcome is None:
+                return
+            drone.in_flight = False
+            self._leg_outcome(drone, drone.legs[drone.leg], outcome, now)
+            return
+        if now < drone.wait_until:
+            return
+        if drone.leg >= len(drone.legs):
+            self._finish(drone)
+            return
+        leg = drone.legs[drone.leg]
+        if leg.door is not None and not self.locks.acquire(leg.door, drone.id):
+            drone.wait_until = now + 1.0   # doorway busy
+            return
+        self._send(drone, leg, now)
+
+    def _send(self, drone: Drone, leg: Leg, now: float) -> None:
+        """Send a leg's goal, noting when, and how long it may take."""
+        pose = self.transport.pose(drone.id)
+        drone.sent_at, drone.leg_limit = now, leg_time_limit(pose[0] if pose else None, leg.xyz)
+        if pose is not None and float(pose[0][2]) < TAKEOFF_BELOW_M:
+            drone.leg_limit += TAKEOFF_ALLOWANCE_S   # arming and the climb come first (24 s on the ThinkBook)
+        drone.sent_from = tuple(map(float, pose[0])) if pose else None
+        speed = self._leg_speed(drone, leg)
+        if speed:
+            self.transport.send_goal(drone.id, leg.xyz, leg.yaw, leg.direct, max_speed=speed)
+        else:
+            self.transport.send_goal(drone.id, leg.xyz, leg.yaw, leg.direct)
+        drone.in_flight = True
+
+    def _leg_speed(self, drone: Drone, leg: Leg) -> float:
+        """
+        The leg's speed under a deployed plan (0: the navigator's own): doors slow, searching at the profile's
+        search speed, everything else (approaches, transit, home, peeks, investigations) at its transit speed.
+        """
+        if self.mc is None or not PER_LEG_SPEEDS:
+            return 0.0
+        risk = self.mc.risk(drone.id)
+        if leg.kind == 'door':
+            return DOOR_SPEED_MPS
+        if leg.kind == 'viewpoint':
+            return float(risk.speed_mps)
+        return float(risk.travel_mps)
+
+    def _measure(self, drone: Drone, leg: Leg, now: float) -> None:
+        """Learn the drone's real pace from a finished leg (for its battery reserve and distance estimates)."""
+        seconds = now - drone.sent_at
+        if seconds <= 0 or drone.sent_from is None:
+            return
+        if leg.kind == 'door':
+            drone.door_s = seconds if drone.door_s is None else (
+                (1 - PACE_SMOOTHING) * drone.door_s + PACE_SMOOTHING * seconds)
+            return
+        metres = math.dist(drone.sent_from, leg.xyz)
+        if metres < 0.5:
+            return
+        pace = metres / seconds
+        drone.pace_mps = pace if drone.pace_mps is None else (
+            (1 - PACE_SMOOTHING) * drone.pace_mps + PACE_SMOOTHING * pace)
+
