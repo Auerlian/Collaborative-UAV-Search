@@ -424,3 +424,194 @@ class MissionRunner:
         drone.pace_mps = pace if drone.pace_mps is None else (
             (1 - PACE_SMOOTHING) * drone.pace_mps + PACE_SMOOTHING * pace)
 
+    def _goal_outcome(self, drone: Drone, now: float):
+        """The goal's result, or 'ABORTED' (after cancelling it) once it is over its time limit."""
+        outcome = self.transport.goal_result(drone.id)
+        if outcome is None and now - drone.sent_at > drone.leg_limit:
+            self.note(f'{drone.id}: leg to {tuple(round(v, 2) for v in drone.legs[drone.leg].xyz)} '
+                      f'over its {drone.leg_limit:.0f} s limit; cancelled')
+            if hasattr(self.transport, 'cancel'):
+                self.transport.cancel(drone.id)
+            return 'ABORTED'
+        return outcome
+
+    def _leg_outcome(self, drone: Drone, leg: Leg, outcome: str, now: float) -> None:
+        if outcome == 'SUCCEEDED':
+            self._measure(drone, leg, now)
+            if leg.kind == 'door':
+                self.locks.release(drone.id, leg.door)
+            if leg.viewpoint:
+                self._observe(drone, leg)
+                if self.mc is not None:   # hover for the profile's observation dwell before the next leg
+                    drone.wait_until = now + self.mc.risk(drone.id).dwell_s
+            drone.leg += 1
+            drone.rejects = drone.aborts = 0
+        elif outcome == 'REJECTED' and drone.rejects < REJECT_RETRIES:
+            drone.rejects += 1
+            drone.wait_until = now + RETRY_DELAY_S
+        elif outcome == 'ABORTED' and drone.aborts < ABORT_RETRIES:
+            drone.aborts += 1
+            drone.wait_until = now + RETRY_DELAY_S
+        elif leg.viewpoint and outcome == 'ABORTED':
+            # One unreachable viewpoint does not fail the room: the scheduler judges the views done.
+            self.note(f'{drone.id}: viewpoint {leg.viewpoint} unreachable; skipped')
+            drone.leg += 1
+            drone.rejects = drone.aborts = 0
+            drone.wait_until = now + RETRY_DELAY_S
+        else:
+            self.note(f'{drone.id}: {leg.kind} leg to {tuple(round(v, 2) for v in leg.xyz)} {outcome.lower()}; '
+                      f'attempt {drone.attempt} failed')
+            self.locks.release(drone.id)
+            # Hand the room to a teammate for the retry (the scheduler would otherwise re-offer it to this UAV).
+            self.coordinator.scheduler.exclude_uav(drone.task, drone.id, f'{outcome.lower()} {leg.kind} leg in this room')
+            self.report(drone, ReportKind.FAILED, quiescent=True)
+            self._release(drone)
+
+    def _observe(self, drone: Drone, leg: Leg) -> None:
+        pose = self.transport.pose(drone.id)
+        camera = self.transport.camera_age(drone.id)
+        if pose is None or camera > CAMERA_MAX_AGE_S:
+            self.note(f'{drone.id}: no fresh pose/camera at {leg.viewpoint}; viewpoint not counted')
+            return
+        xyz, quat, stamp_ns, _ = pose
+        room = self.task_room[drone.task]
+        try:
+            self.coverage[room].update(xyz, quat, stamp_ns, leg.viewpoint)
+        except ValueError as exc:   # e.g. pose drifted outside the room
+            self.note(f'{drone.id}: {leg.viewpoint} not counted: {exc}')
+
+    def _finish(self, drone: Drone) -> None:
+        room = self.task_room[drone.task]
+        done = frozenset(self.coverage[room].views_done & {v.id for v in self.views[drone.task]})
+        self.coordinator.scheduler.record_evidence(drone.attempt, FactKind.VIEWS_DONE, ViewsValue(done),
+                                                   EVIDENCE_PRODUCER, self.now(), self.now())
+        self.report(drone, ReportKind.SUCCEEDED, quiescent=True)
+        self.note(f'{drone.id} finished {self.labels[drone.task]}: {len(done)}/{len(self.views[drone.task])} views, '
+                  f'coverage {self.coverage[room].fraction:.0%}')
+        scheduler = self.coordinator.scheduler
+        if scheduler.ledger[scheduler.find_attempt(drone.attempt)].phase.value == 'cancel_requested':
+            # Success refused (views missing, e.g. one skipped as unreachable): confirm the stop, so the room
+            # is retried or closed. Unconfirmed, it stayed "running" with no drone on it.
+            self.note(f'{drone.id}: {self.labels[drone.task]} not accepted as complete; attempt stopped')
+            self.report(drone, ReportKind.CANCELLED, quiescent=True)
+        self._release(drone)
+
+    def _release(self, drone: Drone) -> None:
+        drone.attempt = drone.task = None
+        drone.legs, drone.leg, drone.in_flight = [], 0, False
+
+    def _all_done(self) -> bool:
+        scheduler = self.coordinator.scheduler
+        terminal = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+        if any(d.attempt is not None or d.job is not None for d in self.drones.values()):
+            return False
+        if all(scheduler.tasks[t].task.status in terminal for t in self.task_room):
+            return True
+        if self.mc is None:
+            return False
+        # Deployed plan: rooms nobody may take (hazards above every tolerance, or no drone left) end the mission.
+        left = [t for t in self.task_room if scheduler.tasks[t].task.status not in terminal]
+        able = [d.id for d in self.drones.values() if self.mc.working(d.id)]
+        if any(self.mc.role(u) == 'investigator' and self.mc.open_incidents_for(u) for u in able):
+            # Gazebo deploy 2026-11-24: the investigator closed one incident and, in the same tick, this check
+            # saw no drone allowed to search (still an investigator, with a second crash open) and ended the
+            # mission with 8 rooms left. After its investigations it returns to its own role.
+            return False
+        if not able or not any(self.mc.may_search(u, self.task_room[t]) for u in able for t in left):
+            if not getattr(self, '_stuck_noted', False):
+                self._stuck_noted = True
+                self.note(f'mission control: {len(left)} room(s) left that no active drone may take')
+            return not any(self._frontier_left(u) for u in able if self.mc.role(u) == 'explorer')
+        return False
+
+    # ----- deployed fleet plan (mission control) -----
+    def _seconds_to(self, uav, room) -> float:
+        pose = self.transport.pose(uav)
+        if pose is None:
+            return math.inf
+        try:
+            route = rm.plan_route(self.grid, pose[0], room)
+        except ValueError:
+            return math.inf
+        # The drone's measured pace, not the evolution model's (fs.DOOR_PASS_S = 2.5 s, profile speed): with the
+        # model's pace flights home took 3-6 min and two drones emptied their batteries on the way (Gazebo
+        # deploys 2026-11-24). A door really takes ~20 s (approach, turn square, cross).
+        drone = self.drones[uav]
+        pace = drone.pace_mps or PACE_GUESS_SHARE * self.mc.risk(uav).travel_mps
+        door_s = drone.door_s or DOOR_TIME_S
+        return route.length_m / pace + door_s * (len(route.waypoints) // 2)
+
+    def _frontier_left(self, uav) -> list:
+        """Unrevealed rooms with a route from where the drone is (peek targets)."""
+        rooms = [r for r in self.grid.regions if r not in self.mc.revealed and not self.mc.closed(r)
+                 and not any(d.job == 'peek' and d.job_room == r for d in self.drones.values())]
+        return [r for r in rooms if self._seconds_to(uav, r) < math.inf]
+
+    def _blocked_by_hazard(self) -> list:
+        flying = [u for u in self.drones if self.mc.working(u)]
+        best = max((self.mc.tolerance(u) for u in flying), default=-1)
+        terminal = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+        return [r for t, r in self.task_room.items()
+                if self.coordinator.scheduler.tasks[t].task.status not in terminal
+                and r in self.mc.revealed and self.mc.hazard(r) > best]
+
+    def _check_crashes(self, now: float) -> None:
+        """Take a drone that has really crashed out of the mission (and tell mission control)."""
+        for drone in self.drones.values():
+            if drone.crashed or (self.mc is not None and self.mc.drones[drone.id].state == 'landed'):
+                continue
+            pose = self.transport.pose(drone.id)
+            z = float(pose[0][2]) if pose is not None and pose[3] <= POSE_MAX_AGE_S else None
+            tilt = self.transport.tilt_deg(drone.id) if hasattr(self.transport, 'tilt_deg') else None
+            why = CrashWatch.check(drone, now, tilt, z)
+            if why is None:
+                continue
+            drone.crashed = why
+            self.note(f'{drone.id} crashed: {why}')
+            if self.mc is not None and self.mc.active(drone.id):
+                region = self._region_near(pose[0][:2]) if pose is not None else None
+                self.mc.fail(drone.id, region, now, f'crashed in Gazebo: {why}')
+            self._drone_failed(drone, f'crashed: {why}')
+
+    def _region_near(self, xy):
+        """
+        The room at xy, or else the nearest one (a crash in a doorway is in no room).
+
+        Gazebo run 223704-95c4: drone1 and drone3 crashed in a doorway, their incident had no room, and
+        planning the investigation to room None stopped the mission runner (KeyError in the room label).
+        """
+        region = self.grid.region_at(xy)
+        if region is not None:
+            return region
+        xy = np.asarray(xy, dtype=float)[:2]
+
+        def gap(rid):
+            lo, hi = (np.asarray(b, dtype=float) for b in self.grid.regions[rid]['bounds'])
+            return float(np.hypot(*np.maximum(np.maximum(lo - xy, xy - hi), 0.0)))
+        return min(self.grid.regions, key=gap) if self.grid.regions else None
+
+    def _mission_control(self, now: float) -> None:
+        mc = self.mc
+        for drone in self.drones.values():
+            pose = self.transport.pose(drone.id)
+            if pose is None or not mc.active(drone.id):
+                continue
+            xyz = tuple(map(float, pose[0]))
+            region = self.grid.region_at(xyz[:2])
+            dt = 0.0 if drone.last_t is None else max(0.0, now - drone.last_t)
+            speed = 0.0 if not dt or drone.last_xyz is None else math.dist(xyz[:2], drone.last_xyz[:2]) / dt
+            drone.last_xyz, drone.last_t = xyz, now
+            failure = mc.fly(drone.id, region, dt, speed, now)
+            if failure:
+                self._drone_failed(drone, failure)
+                continue
+            # A finder entering an unrevealed room reveals it, and turns back if it is too dangerous for it.
+            if drone.attempt and region is not None and region == self.task_room.get(drone.task):
+                if region not in mc.revealed:
+                    mc.reveal(region, now, drone.id)
+                    if not mc.allowed_after_reveal(drone.id, region):
+                        self.note(f'{drone.id}: {self.rooms.label(region)} is hazard {mc.hazard(region)}, above its '
+                                  f'tolerance {mc.tolerance(drone.id)}; turning back')
+                        self._abandon(drone, 'room too hazardous for this drone')
+        self._decide(now)
+
