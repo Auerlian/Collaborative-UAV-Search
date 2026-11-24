@@ -224,3 +224,149 @@
       if (last) return last.points[last.points.length - 1];
       return path.length ? path[0].points[0] : null;
     },
+    drawReplay(canvas) {
+      const r = this.replay; const m = r.map; const ctx = canvas.getContext('2d');
+      // Generated buildings are centred on the origin: fit the drawing to the rooms' real extent.
+      const x0 = Math.min(...m.rooms.map((q) => q.x)), x1 = Math.max(...m.rooms.map((q) => q.x + q.w));
+      const y0 = Math.min(...m.rooms.map((q) => q.y)), y1 = Math.max(...m.rooms.map((q) => q.y + q.h));
+      const width = canvas.clientWidth || 640; const scale = Math.max(8, Math.floor((width - 20) / (x1 - x0)));
+      canvas.width = Math.round((x1 - x0) * scale + 20); canvas.height = Math.round((y1 - y0) * scale + 20);
+      const X = (x) => 10 + (x - x0) * scale; const Y = (y) => canvas.height - 10 - (y - y0) * scale;
+      const s = this.stateAt(this.t);
+      ctx.fillStyle = '#fafafa'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      for (const room of m.rooms) {
+        const state = s.searched.has(room.id) ? 'searched' : s.known.has(room.id) ? 'known' : 'unknown';
+        ctx.fillStyle = ROOM_FILL[state]; ctx.fillRect(X(room.x), Y(room.y + room.h), room.w * scale, room.h * scale);
+        if (room.hazard && s.known.has(room.id)) {
+          ctx.fillStyle = HAZARD_FILL[room.hazard]; ctx.fillRect(X(room.x), Y(room.y + room.h), room.w * scale, room.h * scale);
+          ctx.fillStyle = '#8a2a1a'; ctx.font = `bold ${Math.max(10, scale * 0.6)}px system-ui, sans-serif`;
+          ctx.fillText(`⚠${room.hazard}`, X(room.x) + 4, Y(room.y + room.h) + Math.max(12, scale * 0.7));
+        }
+        ctx.strokeStyle = '#444'; ctx.lineWidth = 2; ctx.strokeRect(X(room.x), Y(room.y + room.h), room.w * scale, room.h * scale);
+        ctx.fillStyle = '#767676'; ctx.font = `${Math.max(9, scale * 0.45)}px system-ui, sans-serif`;
+        if (s.known.has(room.id)) ctx.fillText(room.type, X(room.x) + 4, Y(room.y) - 4);
+      }
+      for (const c of s.crashed) {
+        const room = m.rooms[c.room];
+        if (!s.resolved.has(c.room)) { ctx.strokeStyle = '#c22d1a'; ctx.lineWidth = 3; ctx.setLineDash([6, 4]); ctx.strokeRect(X(room.x) + 2, Y(room.y + room.h) + 2, room.w * scale - 4, room.h * scale - 4); ctx.setLineDash([]); }
+      }
+      for (const d of m.doors) {
+        ctx.fillStyle = d.blocked ? '#c22d1a' : '#fafafa';
+        ctx.fillRect(X(d.x) - scale * 0.45, Y(d.y) - scale * 0.45, scale * 0.9, scale * 0.9);
+        if (d.blocked) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X(d.x) - 4, Y(d.y) - 4); ctx.lineTo(X(d.x) + 4, Y(d.y) + 4); ctx.moveTo(X(d.x) + 4, Y(d.y) - 4); ctx.lineTo(X(d.x) - 4, Y(d.y) + 4); ctx.stroke(); }
+      }
+      m.targets.forEach((t, i) => {
+        ctx.beginPath(); ctx.arc(X(t.x), Y(t.y), Math.max(4, scale * 0.25), 0, 2 * Math.PI);
+        if (s.found.has(i)) { ctx.fillStyle = '#ffb000'; ctx.fill(); ctx.strokeStyle = '#7a5200'; ctx.lineWidth = 1.5; ctx.stroke(); }
+        else { ctx.strokeStyle = '#b8b8b8'; ctx.lineWidth = 1.5; ctx.setLineDash([2, 2]); ctx.stroke(); ctx.setLineDash([]); }
+      });
+      const names = profileNames(r.plan, this.record.model);
+      r.plan.drones.forEach((plan, i) => {
+        const path = r.result.trace.paths[i] || []; const colour = ROLE_COLOUR[s.roles[i]];
+        ctx.strokeStyle = colour; ctx.globalAlpha = 0.35; ctx.lineWidth = 2; ctx.beginPath();
+        let started = false;
+        for (const seg of path) {
+          if (seg.t0 > this.t) break;
+          for (const p of seg.points) { if (!started) { ctx.moveTo(X(p[0]), Y(p[1])); started = true; } else ctx.lineTo(X(p[0]), Y(p[1])); }
+        }
+        ctx.stroke(); ctx.globalAlpha = 1;
+        const pos = this.position(path, this.t); if (!pos) return;
+        const lost = s.crashed.some((c) => c.drone === i);
+        ctx.beginPath(); ctx.arc(X(pos[0]), Y(pos[1]), Math.max(7, scale * 0.42) + 3, 0, 2 * Math.PI);
+        ctx.fillStyle = lost ? '#999' : PROFILE_TONE[names[s.profiles[i]]]; ctx.fill();   // ring: current risk profile
+        ctx.beginPath(); ctx.arc(X(pos[0]), Y(pos[1]), Math.max(7, scale * 0.42), 0, 2 * Math.PI);
+        ctx.fillStyle = lost ? '#777' : colour; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.max(10, scale * 0.5)}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(lost ? '✕' : String(i + 1), X(pos[0]), Y(pos[1]) + 0.5); ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+      });
+    },
+    describeEvent(e) {
+      const who = `Drone ${e.drone + 1}`; const room = (id) => (this.replay.map.rooms[id] || {}).type || `room ${id}`;
+      return {task: `${who} → ${e.task} ${room(e.room)}`, revealed: `${who} revealed ${room(e.room)}${e.hazard ? ` (hazard ${e.hazard})` : ''}`,
+        searched: `${who} searched ${room(e.room)}`, found: `${who} found target ${e.target + 1} in ${room(e.room)}`,
+        crash: `${who} crashed in ${room(e.room)}: ${e.why}`, resolved: `${who} investigated the crash in ${room(e.room)}`,
+        landed: `${who} landed (battery ${pct(e.battery)})`, battery_reserve: `${who} heads home: battery reserve reached`,
+        control: e.change === 'role' ? `Mission control: ${who} ${e.from} → ${e.to} (${e.why})`
+          : e.change === 'profile' ? `Mission control: ${who} ${this.profileName(e.from)} → ${this.profileName(e.to)} profile (${e.why})`
+            : `Mission control: ${e.why}`}[e.kind] || `${who} ${e.kind}`;
+    },
+    profileName(index) { return profileNames(this.replay.plan, this.record.model)[index] || `profile ${index}`;
+    },
+    fillLog(list) {
+      const events = this.replay.result.trace.events.filter((e) => e.t <= this.t && e.kind !== 'task').slice(-9).reverse();
+      const sig = events.map((e) => e.t + e.kind).join('|'); if (list.dataset.sig === sig) return;
+      list.dataset.sig = sig; list.replaceChildren(...events.map((e) => h('li', {class: e.kind === 'crash' ? 'bad' : e.kind === 'found' ? 'good' : e.kind === 'control' ? 'mc' : ''},
+        h('span', {class: 'mono muted'}, `${Math.round(e.t)} s `), this.describeEvent(e))));
+    },
+
+    // ---------- drawing helpers ----------
+    chart(rec) {
+      const gens = rec.generations || []; const W = 560, H = 220, L = 52, B = 30, T = 12, R = 12;
+      const baseline = rec.baselines ? Math.min(...Object.values(rec.baselines).map((b) => b.dev.score)) : null;
+      const values = gens.flatMap((g) => [g.best, g.mean]).concat(baseline !== null ? [baseline] : []);
+      if (!values.length) return h('p', {class: 'muted'}, 'The chart starts with the first generation.');
+      const lo = Math.max(0, Math.min(...values) * 0.9), hi = Math.max(...values) * 1.05;
+      const total = Math.max(rec.config.generations - 1, 1);
+      const x = (i) => L + (W - L - R) * i / total; const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo || 1));
+      const line = (key, colour, width, dash) => svg('polyline', {points: gens.map((g, i) => `${x(i)},${y(g[key])}`).join(' '), fill: 'none', stroke: colour, 'stroke-width': width, 'stroke-dasharray': dash});
+      const ticks = [lo, (lo + hi) / 2, hi].map((v) => svg('g', {}, svg('line', {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: '#eee'}), svg('text', {x: L - 6, y: y(v) + 4, 'text-anchor': 'end', 'font-size': 11, fill: '#767676'}, Math.round(v))));
+      return svg('svg', {viewBox: `0 0 ${W} ${H}`, width: '100%', role: 'img', 'aria-label': 'Fitness per generation: best and mean score, lower is better'},
+        ticks, baseline !== null ? svg('g', {}, svg('line', {x1: L, x2: W - R, y1: y(baseline), y2: y(baseline), stroke: '#b06a00', 'stroke-dasharray': '6 4'}), svg('text', {x: W - R, y: y(baseline) - 5, 'text-anchor': 'end', 'font-size': 11, fill: '#b06a00'}, 'best hand-made plan')) : null,
+        line('mean', '#9db7e6', 2, '4 3'), line('best', '#1a5fd0', 3),
+        gens.length ? svg('circle', {cx: x(gens.length - 1), cy: y(gens[gens.length - 1].best), r: 4, fill: '#1a5fd0'}) : null,
+        svg('text', {x: (L + W) / 2, y: H - 6, 'text-anchor': 'middle', 'font-size': 11, fill: '#767676'}, 'generation'),
+        svg('text', {x: 12, y: (T + H - B) / 2, 'font-size': 11, fill: '#767676', transform: `rotate(-90 12 ${(T + H - B) / 2})`, 'text-anchor': 'middle'}, 'score (s, lower is better)'));
+    },
+    bar(label, value, lo, hi, unit, digits = 2) {
+      const f = Math.max(0, Math.min(1, (value - lo) / (hi - lo)));
+      return h('div', {class: 'gene'}, h('span', {class: 'small'}, label), h('span', {class: 'gene-track'}, h('span', {class: 'gene-fill', style: `width:${Math.round(f * 100)}%`})),
+        h('span', {class: 'small mono'}, `${Number(value).toFixed(digits)}${unit}`));
+    },
+    assignment(plan, model) {
+      const names = profileNames(plan, model);
+      return h('div', {class: 'chips'}, plan.drones.map((d, i) => h('span', {class: 'assign', style: `border-left:4px solid ${ROLE_COLOUR[d.role]}`},
+        h('strong', {}, `Drone ${i + 1}`), ` ${d.role} · `, h('span', {style: `color:${PROFILE_TONE[names[d.profile]]};font-weight:600`}, names[d.profile]))));
+    },
+    profileCards(plan, model) {
+      const names = profileNames(plan, model); const r = model.risk_ranges;
+      const order = Object.keys(names).map(Number).sort((a, b) => boldness(plan.profiles[a], r) - boldness(plan.profiles[b], r));
+      return h('div', {class: 'fleet-cards'}, order.map((index) => {
+        const p = plan.profiles[index]; const users = plan.drones.map((d, i) => (d.profile === index ? i + 1 : null)).filter((x) => x);
+        return h('article', {class: 'fleet-card', style: `border-top:4px solid ${PROFILE_TONE[names[index]]}`},
+          h('div', {class: 'head-row'}, h('h3', {}, names[index]), h('span', {class: 'small muted'}, users.length ? `start: drone ${users.join(', ')}` : 'held in reserve')),
+          this.bar('Search speed', p.speed_mps, ...r.speed_mps, ' m/s'),
+          this.bar('Transit speed', transit(p), ...(r.transit_mps || r.speed_mps), ' m/s'),
+          this.bar('Clearance', p.clearance_m, ...r.clearance_m, ' m'),
+          this.bar('Dwell', p.dwell_s, ...r.dwell_s, ' s', 1),
+          this.bar('Hazard ≤', p.hazard_tolerance, ...r.hazard_tolerance, '', 0),
+          this.bar('Reserve', p.battery_reserve * 100, r.battery_reserve[0] * 100, r.battery_reserve[1] * 100, '%', 0));
+      }));
+    },
+    rulesList(rules) {
+      const on = (yes) => chip(yes ? 'on' : 'off', yes ? 'live' : 'neutral');
+      const escalate = rules.max_escalations > 0 && rules.escalate_after < 1;
+      const row = (state, title, text) => h('li', {}, state, ' ', h('strong', {}, title), h('span', {class: 'small muted'}, ` ${text}`));
+      return h('ul', {class: 'rules'},
+        row(chip(rules.crash_response === 'nearest' ? 'nearest drone' : 'investigators only', rules.crash_response === 'nearest' ? 'live' : 'neutral'), 'Crash response',
+          rules.crash_response === 'nearest' ? 'the nearest able drone becomes investigator, then returns to its own role' : 'only drones with the investigator role go to crashes'),
+        row(on(rules.explorer_handover), 'Explorer handover', 'an explorer with no doorway left to explore becomes a finder'),
+        row(on(rules.idle_investigators_search), 'Idle investigators search', 'investigators search rooms while no crash needs them'),
+        row(on(escalate), 'Escalation', escalate ? `after ${Math.round(rules.escalate_after * 100)}% of the mission, if hazards block the rooms left, the fullest drone moves to a bolder profile (up to ${rules.max_escalations}×)` : 'never moves a drone to a bolder profile'),
+        row(on(rules.low_battery > 0), 'Low-battery safe mode', rules.low_battery > 0 ? `below ${Math.round(rules.low_battery * 100)}% battery a drone switches to the most cautious profile` : 'off'),
+        row(on(rules.crash_caution), 'Crash caution', 'after a crash in a hazard room, nobody enters that level again'));
+    },
+    policyText(policy) {
+      return kv([['Travel weight', `${policy.distance_weight.toFixed(2)} (how much travel time counts when picking the next room)`],
+        ['Small rooms first', `${policy.small_room_first.toFixed(2)} (how much a room's search time counts)`],
+        ['Re-search', policy.research ? 'yes: idle drones search again where a target may have been missed' : 'no']]);
+    },
+    comparison(rec) {
+      const rows = [['Evolved plan', rec.best.val, true], ...Object.entries(rec.baselines).map(([name, b]) => [name, b.val, false])];
+      return h('div', {class: 'table-wrap'}, h('table', {}, h('thead', {}, h('tr', {}, ['Plan', 'Score', 'All found', 'Targets found', 'Drones lost', 'Crashes left', 'Time to find all', 'Decisions'].map((c) => h('th', {scope: 'col'}, c)))),
+        h('tbody', {}, rows.map(([name, v, mine]) => h('tr', {class: mine ? 'highlight' : ''}, h('th', {scope: 'row'}, name), h('td', {class: 'mono'}, Math.round(v.score)),
+          h('td', {}, pct(v.success_rate)), h('td', {}, pct(v.found_rate)), h('td', {}, v.lost_per_mission.toFixed(2)), h('td', {}, v.unresolved_per_mission.toFixed(2)),
+          h('td', {}, seconds(v.mean_time_all_found)), h('td', {}, ((v.role_changes || 0) + (v.profile_changes || 0)).toFixed(1)))))),
+        h('p', {class: 'small muted'}, 'Per mission, averaged over the validation maps. Crashes left: crashes no drone investigated. Decisions: role and profile changes mission control made.'));
+    },
+
+    // ---------- page ----------
