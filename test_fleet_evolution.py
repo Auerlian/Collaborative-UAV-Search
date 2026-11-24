@@ -244,3 +244,35 @@ class JobTests(unittest.TestCase):
 
 
 
+class TransitSpeedTests(unittest.TestCase):
+    """Transit speed (between rooms) is evolved apart from search speed (between viewpoints)."""
+
+    def test_old_profiles_travel_at_their_search_speed(self):
+        self.assertEqual(fs.RiskProfile(0.5, 0.3, 1.0, 1, 0.1).travel_mps, 0.5)
+        self.assertEqual(fs.RiskProfile(0.5, 0.3, 1.0, 1, 0.1, 1.2).travel_mps, 1.2)
+        plan = fs.FleetPlan.from_dict({"drones": [{"role": "finder", "profile": 0}],
+                                       "profiles": [{"speed_mps": 0.5, "clearance_m": 0.3, "dwell_s": 1.0,
+                                                     "hazard_tolerance": 1, "battery_reserve": 0.1}]})
+        self.assertEqual(plan.profiles[0].travel_mps, 0.5)
+
+    def test_faster_transit_reaches_targets_sooner_and_doors_stay_slow(self):
+        slow = fs.RiskProfile(0.5, 0.3, 1.0, 1, 0.1, 0.5)
+        fast = fs.RiskProfile(0.5, 0.3, 1.0, 1, 0.1, 1.4)
+        self.assertEqual(fs.door_crash(fast), fs.door_crash(slow))    # as deployed: doors at 0.3 m/s
+        self.assertGreater(fs.hazard_rate(2, fast, fast.travel_mps), fs.hazard_rate(2, slow, slow.travel_mps))
+        self.assertEqual(fs.detection("near", fast), fs.detection("near", slow))   # search is unchanged
+        maps = ft.build_set(range(6), "none")
+        quick = fs.evaluate(fs.fixed_plan([("finder", fast)] * 3), maps)
+        steady = fs.evaluate(fs.fixed_plan([("finder", slow)] * 3), maps)
+        self.assertLess(quick["mean_time_all_found"], steady["mean_time_all_found"])
+
+    def test_evolution_explores_transit_speed(self):
+        import random
+        rng = random.Random(3)
+        speeds = {fe.random_risk(rng).transit_mps for _ in range(20)}
+        lo, hi = fs.RISK_RANGES["transit_mps"]
+        self.assertTrue(all(lo <= v <= hi for v in speeds) and len(speeds) > 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

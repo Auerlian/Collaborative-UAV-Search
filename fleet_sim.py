@@ -445,3 +445,282 @@ class Mission:
                     if chance(self.map.seed, "peek", ti) < 0.5 * detection("open", risk):
                         self._found(ti, t, index, room)
 
+    def frontiers(self):
+        """(known room, door, unknown room) for every open door from explored to unexplored space."""
+        out = []
+        for i, d in enumerate(self.map.doors):
+            if d.blocked:
+                continue
+            for a, b in ((d.a, d.b), (d.b, d.a)):
+                if a in self.known and b not in self.known and a not in self.closed:
+                    out.append((a, i, b))
+        return out
+
+    def room_cost(self, drone, room):
+        pol = self.plan.policy
+        travel = self.travel_seconds(drone, room)
+        search = search_seconds(self.map.rooms[room], drone.risk)
+        return pol.distance_weight * travel + pol.small_room_first * search * 0.5
+
+    def incident_options(self, drone):
+        tol = self.tolerance(drone)
+        return [(self.travel_seconds(drone, inc["room"]), k) for k, inc in enumerate(self.incidents)
+                if inc["resolved"] is None and inc["assigned"] in (None, drone.index)
+                and self.map.rooms[inc["room"]].hazard <= tol + 1 and self.reachable(drone, inc["room"])]
+
+    def explore_options(self, drone):
+        tol = self.tolerance(drone)
+        return [(self.travel_seconds(drone, a), a, door, b) for a, door, b in self.frontiers()
+                if b not in self.reserved and self.reachable(drone, a)
+                and (a == drone.room or self.map.rooms[a].hazard <= tol + 1)]
+
+    def choose(self, drone):
+        """The drone's next task for its current role: (kind, room, extra), or None to hover or land."""
+        tol = self.tolerance(drone)
+        if drone.role == "investigator":
+            open_incidents = self.incident_options(drone)
+            if open_incidents:
+                k = min(open_incidents)[1]
+                self.incidents[k]["assigned"] = drone.index
+                return ("investigate", self.incidents[k]["room"], k)
+            if not self.plan.rules.idle_investigators_search:
+                return None
+        if drone.role == "explorer":
+            options = self.explore_options(drone)
+            if options:
+                _, a, door, b = min(options)
+                return ("peek", b, door)
+            return None
+        rooms = [room for room in self.known
+                 if room not in self.searched and room not in self.reserved and room not in self.closed
+                 and self.map.rooms[room].hazard <= tol and self.reachable(drone, room)]
+        if rooms:
+            return ("search", min(rooms, key=lambda room: self.room_cost(drone, room)), None)
+        options = self.explore_options(drone)
+        if options:
+            return ("enter", min(options)[3], None)
+        if self.plan.policy.research:
+            again = [room for room in self.searched
+                     if room != self.map.start_room and room not in self.reserved and room not in self.closed
+                     and self.confidence.get(room, 0.0) < 0.95
+                     and self.map.rooms[room].hazard <= tol and self.reachable(drone, room)]
+            if again:
+                return ("search", min(again, key=lambda room: (self.confidence[room], self.room_cost(drone, room))), None)
+        return None
+
+    # ---------- mission control ----------
+    def set_role(self, drone, role, t, why):
+        if drone.role != role:
+            self.log(t, "control", drone=drone.index, change="role", **{"from": drone.role}, to=role, why=why)
+            drone.role = role
+            self.decisions["role"] += 1
+
+    def set_profile(self, drone, profile, t, why):
+        if drone.profile != profile:
+            self.log(t, "control", drone=drone.index, change="profile", **{"from": drone.profile}, to=profile, why=why)
+            drone.profile, drone.risk = profile, self.plan.profiles[profile]
+            self.decisions["profile"] += 1
+
+    def blocked_by_hazard(self):
+        """Known, unsearched rooms (or unexplored rooms behind known doors) no flying drone may enter now."""
+        flying = [d for d in self.drones if d.state == "flying"]
+        best = max((self.tolerance(d) for d in flying), default=-1)
+        rooms = [r for r in self.known if r not in self.searched and r not in self.closed
+                 and self.map.rooms[r].hazard > best]
+        return rooms
+
+    def control(self, t):
+        """Mission control: apply the rules to every flying drone before the next decision."""
+        rules = self.plan.rules
+        flying = [d for d in self.drones if d.state == "flying"]
+        open_incidents = [k for k, inc in enumerate(self.incidents) if inc["resolved"] is None]
+        for k in open_incidents:   # a drone sent to a crash that has since landed or crashed frees the job
+            assigned = self.incidents[k]["assigned"]
+            if assigned is not None and self.drones[assigned].state != "flying":
+                self.incidents[k]["assigned"] = None
+        # A crash with no investigator on the way: the nearest able drone becomes one (rule "nearest").
+        if rules.crash_response == "nearest":
+            for k in open_incidents:
+                inc = self.incidents[k]
+                if inc["assigned"] is not None or any(d.role == "investigator" for d in flying):
+                    continue
+                able = [d for d in flying if self.reachable(d, inc["room"])
+                        and self.map.rooms[inc["room"]].hazard <= self.tolerance(d) + 1]
+                if able:
+                    d = min(able, key=lambda x: (self.travel_seconds(x, inc["room"]), x.index))
+                    self.set_role(d, "investigator", t, f"nearest drone to the crash in {self.map.rooms[inc['room']].type}")
+                    inc["assigned"] = d.index
+        # Temporary investigators go back to their own role once no crash needs them.
+        if not open_incidents:
+            for d in flying:
+                if d.role == "investigator" and d.home_role != "investigator":
+                    self.set_role(d, d.home_role, t, "crash investigated")
+        if rules.explorer_handover:
+            for d in flying:
+                if d.role == "explorer" and not self.explore_options(d) and not any(
+                        r for r in self.reserved if r not in self.known):
+                    self.set_role(d, "finder", t, "no doorway left to explore")
+                    d.home_role = "finder"
+        # Late in the mission, if hazards block the rooms left, move the fullest drone to a bolder profile.
+        if (rules.max_escalations and t >= rules.escalate_after * DEADLINE_S
+                and t - self.last_escalation >= ESCALATION_GAP_S and self.blocked_by_hazard()):
+            bolder = [d for d in flying if d.escalations < rules.max_escalations
+                      and self.ranked.index(d.profile) < len(self.ranked) - 1]
+            if bolder:
+                d = max(bolder, key=lambda x: (x.energy, -x.index))
+                nxt = self.ranked[self.ranked.index(d.profile) + 1]
+                d.escalations += 1
+                self.last_escalation = t
+                self.set_profile(d, nxt, t, "hazards block the rooms left: bolder profile")
+        if rules.low_battery > 0:
+            for d in flying:
+                if d.energy / BATTERY < rules.low_battery and d.profile != self.ranked[0]:
+                    self.set_profile(d, self.ranked[0], t, f"battery below {rules.low_battery:.0%}: most cautious profile")
+
+    def must_go_home(self, drone, extra_seconds=0.0):
+        r = drone.risk
+        home = self.map.start_room
+        estimate = (self.travel_seconds(drone, home) + extra_seconds) * drain(r.travel_mps)
+        return drone.energy - estimate < r.battery_reserve * BATTERY + 0.02 * BATTERY
+
+    def go_home(self, drone, t):
+        r = drone.risk
+        metres, doors = self.route(drone.room, self.map.start_room)
+        planned = metres / r.travel_mps + DOOR_PASS_S * len(doors)
+        lo, hi = RETURN_NOISE
+        actual = planned * (lo + (hi - lo) * chance(self.map.seed, "return", drone.index, round(t)))
+        cost = actual * drain(r.travel_mps)
+        points = [drone.xy] + self.door_points(doors) + [self.map.spawns[drone.index % len(self.map.spawns)][:2]]
+        if cost > drone.energy:
+            share = drone.energy / cost
+            self.segment(drone, t, t + actual * share, points, "return")
+            self.crash(drone, drone.room, t + actual * share, points[-1], "battery empty")
+            return
+        drone.energy -= cost
+        self.segment(drone, t, t + actual, points, "return")
+        drone.xy, drone.room, drone.state = points[-1], self.map.start_room, "landed"
+        self.log(t + actual, "landed", drone=drone.index, battery=round(drone.energy / BATTERY, 3))
+
+    def step(self, drone):
+        t = drone.free_at
+        self.apply_until(t)
+        self.control(t)
+        if t >= DEADLINE_S or len(self.found) == len(self.map.targets):
+            self.go_home(drone, t)
+            return
+        task = self.choose(drone)
+        if task is None:
+            # Nothing to do now. Hover and look again when something changes (a room revealed or released, a
+            # crash to investigate), unless nothing more can happen: then land. Landing straight away left two
+            # of three drones on the ground while the first one held the only open doorway.
+            others = any(d.state == "flying" and d is not drone and d.free_at > t for d in self.drones)
+            if (self.effects or others) and t < DEADLINE_S:
+                wake = min(([self.effects[0][0]] if self.effects else []) +
+                           [d.free_at for d in self.drones if d.state == "flying" and d is not drone and d.free_at > t])
+                wait = min(max(wake - t, 1.0), 5.0)
+                if self.must_go_home(drone, wait):
+                    self.go_home(drone, t)
+                    return
+                drone.energy -= wait * drain(0.0)
+                self.segment(drone, t, t + wait, [drone.xy, drone.xy], "wait")
+                drone.free_at = t + wait
+                return
+            self.go_home(drone, t)
+            return
+        kind, room, extra = task
+        work = {"search": search_seconds(self.map.rooms[room], drone.risk), "peek": PEEK_S,
+                "investigate": INVESTIGATE_S, "enter": search_seconds(self.map.rooms[room], drone.risk)}[kind]
+        if self.must_go_home(drone, self.travel_seconds(drone, room) + work):
+            self.log(t, "battery_reserve", drone=drone.index, battery=round(drone.energy / BATTERY, 3))
+            self.go_home(drone, t)
+            return
+        self.reserved[room] = drone.index
+        self.log(t, "task", drone=drone.index, task=kind, room=room)
+        if kind == "peek":
+            arrive = self.fly(drone, room, t, "explore", stop_at_door=True)
+            if arrive is None:
+                return
+            self.segment(drone, arrive, arrive + PEEK_S, [drone.xy, drone.xy], "peek")
+            drone.energy -= PEEK_S * drain(drone.risk.speed_mps)
+            self.reveal(room, arrive + PEEK_S, drone)
+            self.at(arrive + PEEK_S, self._release, room, drone.index)
+            drone.free_at = arrive + PEEK_S
+        elif kind == "investigate":
+            arrive = self.fly(drone, room, t, "to incident", stop_at_door=True)
+            if arrive is None:
+                return
+            self.segment(drone, arrive, arrive + INVESTIGATE_S, [drone.xy, drone.xy], "investigate")
+            drone.energy -= INVESTIGATE_S * drain(drone.risk.speed_mps)
+            self.at(arrive + INVESTIGATE_S, self._resolved, extra, arrive + INVESTIGATE_S, drone.index, room)
+            drone.free_at = arrive + INVESTIGATE_S
+        else:
+            stop = kind == "enter"
+            arrive = self.fly(drone, room, t, "travel", stop_at_door=stop)
+            if arrive is None:
+                return
+            if stop:
+                self.reveal(room, arrive, drone)
+                if self.map.rooms[room].hazard > self.tolerance(drone):
+                    self.at(arrive, self._release, room, drone.index)
+                    drone.free_at = arrive          # too dangerous for this drone: turn back
+                    return
+                arrive = self.fly(drone, room, arrive, "travel")
+                if arrive is None:
+                    return
+            end = self.search(drone, room, arrive)
+            if end is None:
+                return
+            self.at(end, self._release, room, drone.index)
+            drone.free_at = end
+
+    def run(self) -> dict:
+        while True:
+            active = [d for d in self.drones if d.state == "flying"]
+            if not active:
+                break
+            self.step(min(active, key=lambda d: (d.free_at, d.index)))
+        self.apply_until(math.inf)
+        self.events.sort(key=lambda e: e["t"])
+        return self.result()
+
+    def result(self) -> dict:
+        n = len(self.map.targets)
+        times = sorted(self.found.values())
+        all_found = len(times) == n and (not times or times[-1] <= DEADLINE_S)
+        found_in_time = sum(1 for t in times if t <= DEADLINE_S)
+        time_score = times[-1] if all_found and times else DEADLINE_S + MISSED_TARGET_S * (n - found_in_time)
+        lost = sum(d.state == "lost" for d in self.drones)
+        unresolved = sum(1 for inc in self.incidents if inc["resolved"] is None)
+        searchable = [r.id for r in self.map.rooms if r.id != self.map.start_room]
+        coverage = sum(1 for r in searchable if r in self.searched) / max(1, len(searchable))
+        out = {"seed": self.map.seed, "score": round(time_score + LOST_DRONE_S * lost + UNRESOLVED_INCIDENT_S * unresolved, 2),
+               "all_found": all_found, "targets": n, "found": found_in_time,
+               "time_all_found": round(times[-1], 1) if all_found and times else None,
+               "lost": lost, "incidents": len(self.incidents), "unresolved": unresolved,
+               "coverage": round(coverage, 3), "success": all_found and lost == 0,
+               "role_changes": self.decisions["role"], "profile_changes": self.decisions["profile"]}
+        if self.trace_on:
+            out["trace"] = {"events": self.events, "paths": self.paths,
+                            "found": {str(k): round(v, 2) for k, v in self.found.items()}}
+        return out
+
+
+def simulate(plan: FleetPlan, test_map, trace: bool = False) -> dict:
+    return Mission(plan, test_map, trace).run()
+
+
+def evaluate(plan: FleetPlan, maps) -> dict:
+    """Mean score (lower is better) and outcome rates of a plan over test maps."""
+    runs = [simulate(plan, m) for m in maps]
+    k = len(runs)
+    return {"score": round(sum(r["score"] for r in runs) / k, 2),
+            "success_rate": round(sum(r["success"] for r in runs) / k, 3),
+            "found_rate": round(sum(r["found"] for r in runs) / max(1, sum(r["targets"] for r in runs)), 3),
+            "lost_per_mission": round(sum(r["lost"] for r in runs) / k, 3),
+            "unresolved_per_mission": round(sum(r["unresolved"] for r in runs) / k, 3),
+            "mean_time_all_found": (round(sum(r["time_all_found"] for r in runs if r["all_found"])
+                                          / max(1, sum(r["all_found"] for r in runs)), 1)),
+            "coverage": round(sum(r["coverage"] for r in runs) / k, 3),
+            "role_changes": round(sum(r["role_changes"] for r in runs) / k, 2),
+            "profile_changes": round(sum(r["profile_changes"] for r in runs) / k, 2),
+            "missions": k}
