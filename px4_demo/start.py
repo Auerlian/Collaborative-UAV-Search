@@ -153,6 +153,7 @@ def make_world(model_path, count, base_idx=0, source_world=None, lidar='full'):
         idx = base_idx + offset
         drone_xml = template.replace(base_name, f'drone_{idx}')
         drone_xml = drone_xml.replace('drone1/lidar_link', f'drone{offset + 1}/lidar_link')
+        drone_xml = drone_xml.replace('drone1/range_link', f'drone{offset + 1}/range_link')
         drone = ET.fromstring(drone_xml)
         spawn = spawns.get(f'drone_spawn_{offset}')
         if spawn is None:
@@ -176,6 +177,7 @@ def bridge_topics(count, base_idx=0, world_name='team_room'):
             (f'{ns}/enable', 'std_msgs/msg/Bool', 'Boolean', ']'),
             (f'{ns}/odom', 'nav_msgs/msg/Odometry', 'Odometry', '['),
             (f'{ns}/scan', 'sensor_msgs/msg/LaserScan', 'LaserScan', '['),
+            (f'{ns}/range', 'sensor_msgs/msg/LaserScan', 'LaserScan', '['),   # downward rangefinder
             (f'{ns}/scan/points', 'sensor_msgs/msg/PointCloud2', 'PointCloudPacked', '['),
             # The fixed rgbcam (drone.sdf) publishes directly on /drone_N/image and /drone_N/camera_info.
             (f'{ns}/image', 'sensor_msgs/msg/Image', 'Image', '['),

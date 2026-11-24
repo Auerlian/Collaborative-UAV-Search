@@ -196,6 +196,10 @@ def _launch_setup(context):
                         f"/{'fmu' if drone_names.index(drone_name) == 0 else f'px4_{drone_names.index(drone_name)}/fmu'}"
                         '/out/vehicle_local_position_v1' if px4_height_fusion else ''),
                     'require_px4_position': px4_height_fusion,
+                    # PX4's baro height corrected by the floor in the lidar scans (slam_backend publishes it)
+                    'floor_height_topic': f'/{drone_name}/floor_height' if px4_height_fusion else '',
+                    # and by the downward rangefinder (drone.sdf range_link, bridged by px4_demo/start.py)
+                    'range_topic': f"/{drone_name.replace('drone', 'drone_')}/range" if px4_height_fusion else '',
                 }],
             )
         )
@@ -207,7 +211,8 @@ def _launch_setup(context):
                 output='screen',
                 parameters=[
                     sim_time_param,
-                    {'drone_name': drone_name},
+                    {'drone_name': drone_name, 'min_range': min_range, 'max_range': max_range,
+                     'map_scan_period': float(LaunchConfiguration('map_scan_period').perform(context))},
                 ],
             )
         )
@@ -225,6 +230,14 @@ def _launch_setup(context):
                     'drone1_spawn': drone1_spawn,
                     'drone2_spawn': drone2_spawn,
                     'drone3_spawn': drone3_spawn,
+                    # Map scans take PX4's roll and pitch (KISS-ICP's drift with the light lidar)
+                    'px4_attitude_topics': [
+                        f"{name}=/{'fmu' if i == 0 else f'px4_{i}/fmu'}/out/vehicle_attitude"
+                        for i, name in enumerate(drone_names)] if px4_height_fusion else [''],
+                    # and scans whose SLAM pose drifted off the PX4 position stay out of the map
+                    'px4_position_topics': [
+                        f"{name}=/{'fmu' if i == 0 else f'px4_{i}/fmu'}/out/vehicle_local_position_v1"
+                        for i, name in enumerate(drone_names)] if px4_height_fusion else [''],
                 },
             ],
         )
@@ -309,6 +322,9 @@ def generate_launch_description():
         DeclareLaunchArgument('min_range', default_value='0.5'),
         DeclareLaunchArgument('octomap_resolution', default_value='0.20'),
         DeclareLaunchArgument('octomap_max_range', default_value='20.0'),
+        DeclareLaunchArgument(
+            'map_scan_period', default_value='0.5',
+            description='Seconds between scans sent to OctoMap between keyframes (0 = keyframes only)'),
         DeclareLaunchArgument('rviz', default_value='false'),
         OpaqueFunction(function=_launch_setup),
     ])

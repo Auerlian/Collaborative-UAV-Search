@@ -9,6 +9,7 @@ from scipy.spatial.transform import Rotation
 import rclpy
 from geometry_msgs.msg import PointStamped, TransformStamped
 from nav_msgs.msg import Odometry
+from sensor_msgs.msg import LaserScan
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -23,6 +24,20 @@ BASE_LINK_HEIGHT_M = 0.24            # X500 base_link above the frame PX4 report
 HEIGHT_BIAS_SMOOTHING = 0.15
 HEIGHT_BIAS_GATE_M = 0.25            # a floor reading further off is a table top or a low bed, not the floor
 HEIGHT_MATCH_S = 0.15                # a floor reading is compared with PX4's height this close to its stamp
+RANGE_SENSOR_HEIGHT_M = 0.19         # downward rangefinder (drone.sdf range_link) above the reported frame
+RANGE_SMOOTHING = 0.12               # per 20 Hz reading: about 0.4 s to follow a change
+RANGE_GATE_M = 0.12                  # further off: furniture under the drone, not the floor
+# The rangefinder's floor is the upper envelope of its readings: furniture only ever shortens the range.
+RANGE_UP_WINDOW_S = 5.0              # the bias rises toward this window's median (2 s: noise ratcheted it up) ...
+RANGE_UP_PERCENTILE = 50.0           # (furniture never lengthens a reading, so the median is enough)
+RANGE_UP_RATE = 0.05                 # ... 5% per 20 Hz reading (about 1 s)
+RANGE_UP_MAX_M = 0.6                 # a reading further above the bias is not the floor (noise)
+RANGE_DOWN_WINDOW_S = 20.0           # it falls only when this window's upper percentile is below it ...
+RANGE_DOWN_PERCENTILE = 90.0
+RANGE_DOWN_MPS = 0.005               # ... and at most this fast (PX4's baro drifts over minutes)
+RANGE_MIN_READINGS = 10
+RANGE_QUIET_S = 2.0                  # the lidar floor plane is used only when the rangefinder is this quiet
+RANGE_ON_GROUND_M = 0.3              # lower: nothing can be under the drone, so follow the readings both ways
 HEIGHT_BIAS_LIMIT_M = 0.25           # PX4's baro was off by up to 0.21 m (Gazebo deploys 2026-11-24)
 HEIGHT_STEADY_MPS = 0.08             # ... and only while the drone is not climbing or descending
 
@@ -59,6 +74,52 @@ def updated_height_bias(bias, measured_z, px4_z, smoothing=HEIGHT_BIAS_SMOOTHING
 
 def clamped_bias(bias, limit=HEIGHT_BIAS_LIMIT_M):
     return float(min(max(bias, -limit), limit))
+
+
+class FloorEnvelope:
+    """
+    PX4's height bias from the downward rangefinder, following the floor and never the furniture.
+
+    Gating each reading against the current bias let the bias follow a surface that changed height gradually
+    under the drone (a tilted beam sliding down the side of furniture): drone1 went from -0.05 to -0.46 m in
+    3 s, then every floor reading was 0.4 m off the gate and rejected for its last 160 s. It flew at a true
+    1.40-1.59 m reading 1.15 m into a lamp (Gazebo run 220006-9bce). Furniture only ever shortens the range,
+    so the floor is the upper envelope: the bias rises quickly toward the last 5 s's median and falls only
+    when the last 20 s's 90th percentile is below it, slowly, within PX4's plausible baro error.
+    """
+
+    def __init__(self):
+        self.readings = deque()
+        self.last_stamp = None
+
+    def update(self, bias, stamp, implied_bias, above_floor=None):
+        """
+        Return the new bias after one reading: implied_bias = (height the range gives) - PX4 height.
+
+        above_floor (the height the range gives): on the ground the bias follows the readings both ways.
+        """
+        if self.last_stamp is not None and stamp < self.last_stamp:
+            self.readings.clear()                    # the clock went back (simulation reset)
+        dt = 0.0 if self.last_stamp is None else min(max(stamp - self.last_stamp, 0.0), 1.0)
+        self.last_stamp = stamp
+        self.readings.append((stamp, float(implied_bias)))
+        while stamp - self.readings[0][0] > RANGE_DOWN_WINDOW_S:
+            self.readings.popleft()
+        recent = [e for t, e in self.readings if stamp - t <= RANGE_UP_WINDOW_S]
+        if len(recent) < RANGE_MIN_READINGS:
+            return clamped_bias(bias)
+        if above_floor is not None and above_floor < RANGE_ON_GROUND_M:
+            return clamped_bias(bias + RANGE_UP_RATE * (float(np.median(recent)) - bias))
+        up = float(np.percentile(recent, RANGE_UP_PERCENTILE))
+        if up > bias:
+            bias += RANGE_UP_RATE * (min(up, bias + RANGE_UP_MAX_M) - bias)
+        elif stamp - self.readings[0][0] >= 0.75 * RANGE_DOWN_WINDOW_S:
+            top = float(np.percentile([e for _, e in self.readings], RANGE_DOWN_PERCENTILE))
+            if top < bias:
+                bias += max(top - bias, -RANGE_DOWN_MPS * dt)
+        return clamped_bias(bias)
+
+
 
 
 
@@ -257,6 +318,37 @@ class SlamPoseAdapter(Node):
             self.get_logger().info(f'height from the floor: PX4 bias {self.height_bias:+.2f} m')
         self.floor_readings = getattr(self, 'floor_readings', 0) + 1
 
+    def on_range(self, msg):
+        """
+        Learn PX4's height bias from the downward rangefinder where it sees the floor (20 Hz).
+
+        PX4's baro height wandered +-0.15 m in flight; the space between furniture tops and the lamps is
+        0.20 m (Gazebo deploys 2026-11-24). The floor is the upper envelope of the readings (FloorEnvelope):
+        furniture under the drone only shortens them and is ignored.
+        """
+        if not msg.ranges:
+            return
+        r = float(msg.ranges[0])
+        if not np.isfinite(r) or r < msg.range_min or r > msg.range_max:
+            return
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        # Steady flight only: climbing, PX4's height lags the range and the bias crept up to its +0.25 m
+        # limit, so drone3 flew 0.25 m low into a door frame (Gazebo run 223704-95c4).
+        raw = px4_height_at(list(getattr(self, 'raw_z_history', [])), stamp, match=0.1)
+        if raw is None:
+            return
+        self.last_range_monotonic = time.monotonic()
+        envelope = self.__dict__.setdefault('floor_envelope', FloorEnvelope())
+        implied = r - RANGE_SENSOR_HEIGHT_M - raw
+        before = getattr(self, 'height_bias', 0.0)
+        self.height_bias = envelope.update(before, stamp, implied, r - RANGE_SENSOR_HEIGHT_M)
+        used = abs(implied - before) <= 0.05
+        self.range_readings = getattr(self, 'range_readings', 0) + 1
+        self.range_used = getattr(self, 'range_used', 0) + int(used)
+        if self.range_readings in (1, 500) or self.range_readings % 3000 == 0:
+            self.get_logger().info(
+                f'rangefinder: PX4 height bias {self.height_bias:+.2f} m, floor seen in '
+                f'{self.range_used}/{self.range_readings} readings')
 
     def reject(self, reason):
         self.rejected += 1
