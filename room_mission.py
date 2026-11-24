@@ -360,3 +360,118 @@ def clear_path(grid, a, b, step=PATH_STEP_M) -> list | None:
 
 # ---------- Viewpoints ----------
 
+@dataclass(frozen=True)
+class Viewpoint:
+    id: str
+    xyz: tuple
+    yaw: float
+    new_cells: int
+
+
+def plan_viewpoints(grid, room: int, start_xy=None, target: float = TARGET_COVERAGE, max_views: int = 16) -> list:
+    """Greedy set of Fan's candidate views covering `target` of the room's coverable free cells,
+    ordered as a nearest-neighbour tour from `start_xy`."""
+    planner = Planner(grid.for_region(room))
+    masks = planner.masks
+    if not len(masks):
+        return []
+    coverable = masks.any(0)
+    goal = math.ceil(target * int(coverable.sum()))
+    covered = np.zeros(masks.shape[1], bool)
+    chosen = []
+    while int(covered.sum()) < goal and len(chosen) < max_views:
+        gains = (masks & ~covered).sum(1)
+        best = int(np.argmax(gains))
+        if gains[best] == 0:
+            break
+        chosen.append((best, int(gains[best])))
+        covered |= masks[best]
+    positions = planner.positions
+    here = np.asarray(start_xy if start_xy is not None else positions[planner.views[chosen[0][0]][0]][:2], float)
+    ordered = []
+    remaining = list(chosen)
+    while remaining:
+        nxt = min(remaining, key=lambda c: float(np.linalg.norm(positions[planner.views[c[0]][0]][:2] - here)))
+        remaining.remove(nxt)
+        ordered.append(nxt)
+        here = positions[planner.views[nxt[0]][0]][:2]
+    views = []
+    for n, (index, gain) in enumerate(ordered):
+        position, yaw = planner.views[index]
+        views.append(Viewpoint(f'room{room}-v{n:02d}', tuple(float(v) for v in positions[position]),
+                               float(yaw), gain))
+    return views
+
+
+# ---------- Coverage ----------
+
+class RoomCoverage:
+    """Cells of one room seen so far, from poses held at viewpoints (Fan's `Observation`)."""
+
+    def __init__(self, grid, room: int):
+        self.room = room
+        self.map = grid.for_region(room)
+        self.obs = Observation(self.map)
+        self.views_done: set = set()
+
+    def update(self, position, quaternion, stamp_ns: int, viewpoint_id: str | None = None) -> int:
+        frame = {'stamp': int(stamp_ns), 'position': list(map(float, position)),
+                 'quaternion': list(map(float, quaternion)), 'K': self.map.k.tolist(), 'status': 'COMPLETE',
+                 'match': {'method': 'exact_timestamp', 'matched_stamp_ns': int(stamp_ns)}, 'age_s': 0.0,
+                 'optical_frame': getattr(self.map, 'optical_frame', 'drone_0/camera_optical_frame')}
+        added = self.obs.update(frame)
+        if viewpoint_id:
+            self.views_done.add(viewpoint_id)
+        return added
+
+    @property
+    def fraction(self) -> float:
+        free = self.map.free
+        return float(self.obs.checked[free].sum() / max(1, int(free.sum())))
+
+
+# ---------- Scheduler records ----------
+
+def make_search_task(task_id: str, room: int, label: str, viewpoints, created_at, *, priority: int = 1,
+                     producer: str = 'room-mission-planner', max_attempts: int = 2):
+    """A SEARCH_ROOM task in the shape task_assignment_example.make_task uses."""
+    from mission_models import CheckKind, Condition, Goal, Provenance, Task, TaskKind
+    from task_assignment import LAB_ROUTINES
+    ids = tuple(v.id for v in viewpoints)
+    if not ids:
+        raise ValueError(f'room {room} ({label}) has no safe viewpoint')
+    return Task(
+        id=task_id, kind=TaskKind.SEARCH_ROOM, goal=Goal(region_id=f'room{room}', viewpoint_ids=ids),
+        priority=priority, required_capabilities=LAB_ROUTINES[TaskKind.SEARCH_ROOM].capabilities,
+        preconditions=(), ongoing_guards=(),
+        completion_criteria=(Condition(f'{task_id}-views', CheckKind.VIEWPOINTS_INSPECTED, task_id,
+                                       required_ids=ids),),
+        created=Provenance(producer, created_at, 1), max_attempts=max_attempts)
+
+
+def route_result(task_id: str, uav_id: str, route: Route | None, map_ref, computed_at,
+                 producer: str = 'room-mission-router', reason: str = ''):
+    from task_assignment import RouteResult
+    if route is None:
+        return RouteResult(task_id, uav_id, False, None, map_ref, computed_at, producer, reason=reason or 'no route')
+    return RouteResult(task_id, uav_id, True, route.travel_cost_s, map_ref, computed_at, producer,
+                       region_ids=tuple(f'room{r}' for r in route.rooms))
+
+
+# ---------- Doorway locks ----------
+
+@dataclass
+class DoorLocks:
+    """One UAV in a doorway at a time (the scheduler makes no region reservations yet)."""
+    held: dict = field(default_factory=dict)
+
+    def acquire(self, key: tuple, uav: str) -> bool:
+        owner = self.held.get(key)
+        if owner in (None, uav):
+            self.held[key] = uav
+            return True
+        return False
+
+    def release(self, uav: str, key: tuple | None = None) -> None:
+        for k in [k for k, owner in self.held.items() if owner == uav and (key is None or k == key)]:
+            del self.held[k]
