@@ -48,6 +48,36 @@ def command_target_system(configured: int, reported: int | None) -> int:
     return reported if reported else 1
 
 
+ALTITUDE_BAND_M = 0.1     # VFH may climb/descend freely within target_z +- this
+MIN_FLIGHT_ALTITUDE_M = 0.8
+# Never climb above this: generated worlds hang ceiling lamps with bottoms at 1.55 m, and the rotors sit
+# 0.30 m above the height PX4 reports (Gazebo model frame; base_link is 0.24 m up). Drones that climbed to
+# 1.42 m, and hovered at 1.24 m, beside lamps struck them (Gazebo deploys 2026-11-24).
+MAX_CLIMB_ALTITUDE_M = 1.2    # rotors at 1.50 m, under lamp bottoms at 1.55 m
+
+
+def pitch_allowed(theta_p, altitude, target_z, band=ALTITUDE_BAND_M,
+                  floor=MIN_FLIGHT_ALTITUDE_M, ceiling=MAX_CLIMB_ALTITUDE_M):
+    """
+    Return a mask of candidate pitches (rad) that keep the drone near its goal height.
+
+    3D-VFH scores directions only by angle to the goal and to the previous direction, so near
+    walls it used to pick the steepest free window (+-35 deg) and ride it down to the floor
+    (tb_mission_2: drone1 flipped, drone2 tumbled). Below the band only level-or-climbing
+    directions are allowed; above it, level-or-descending.
+    """
+    theta_p = np.asarray(theta_p, dtype=float)
+    if altitude is None or target_z is None:
+        return np.ones(theta_p.shape, dtype=bool)
+    low = max(floor, target_z - band)
+    high = max(low, min(target_z + band, max(ceiling, target_z)))
+    if altitude < low:
+        return theta_p >= 0.0
+    if altitude > high:
+        return theta_p <= 0.0
+    return np.ones(theta_p.shape, dtype=bool)
+
+
 PEER_MAX_AGE_S = 1.0        # teammate poses older than this are ignored
 PEER_BODY_RADIUS_M = 0.35   # x500 with props: points on this ring stand in for a teammate
 PEER_STOP_RADIUS_M = 1.0    # never keep moving toward a teammate closer than this
@@ -348,7 +378,10 @@ class DroneFlight(Node):
         dz = pts[:, 2] - g
 
         d_N = np.sqrt(dx * dx + dy * dy + dz * dz)
-        valid = (d_N > 0.0) & (d_N <= r_max)
+        # Overhead things (lamps) at least OVERHEAD_IGNORE_M up are left to the height rules (search height,
+        # lamp legs, ceiling): with them inflated here, points under a lamp were unreachable and a drone
+        # aborted the same approach on 12 room attempts (Gazebo deploy 2026-11-24).
+        valid = (d_N > 0.0) & (d_N <= r_max) & (dz < OVERHEAD_IGNORE_M)
         if not np.any(valid):
             return bins
 
@@ -418,7 +451,8 @@ class DroneFlight(Node):
 
         return bins
 
-    def select_best_direction(self, bins, drone_target_coords, v_pre):
+    def select_best_direction(self, bins, drone_target_coords, v_pre, altitude=None,
+                              target_z=None):
         a = math.radians(4.0)
         theta_max = math.radians(45.0)
         num_yaw_bins, num_pitch_bins = bins.shape
@@ -451,6 +485,11 @@ class DroneFlight(Node):
         theta_y = center_i * a
         theta_y = np.where(theta_y > math.pi, theta_y - 2.0 * math.pi, theta_y)
         theta_p = theta_max - (center_j * a)
+
+        keep = pitch_allowed(theta_p, altitude, target_z)
+        if not np.any(keep):
+            return np.zeros(3, dtype=np.float32), 0.0
+        theta_y, theta_p = theta_y[keep], theta_p[keep]
 
         cos_p = np.cos(theta_p)
         V_safe = np.stack([
