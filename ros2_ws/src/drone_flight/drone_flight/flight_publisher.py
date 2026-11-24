@@ -6,7 +6,8 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
-from rclpy.action import ActionServer, GoalResponse
+from rcl_interfaces.msg import SetParametersResult
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.parameter import Parameter
@@ -199,6 +200,16 @@ def needs_arm_retry(setpoints: int, arming_state: int, nav_state: int, every: in
                 and nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD)
 
 
+def capped_speed(speed: float, limit: float) -> float:
+    """
+    Return the commanded speed under a positive limit (a non-positive limit means no limit).
+
+    The limit is the drone's risk-profile speed, set by mission control (fleet_deploy) and changed
+    during a mission when it moves the drone to another profile.
+    """
+    return min(speed, limit) if limit > 0 else speed
+
+
 class DroneFlight(Node):
 
     def __init__(self):
@@ -256,6 +267,21 @@ class DroneFlight(Node):
         self.pose_sub = self.create_subscription(
             Odometry, self.get_parameter('pose_topic').value,
             self.pose_callback, qos_profile_sensor_data)
+        # Speed limit (m/s) from the drone's risk profile; settable while flying (ros2 param set).
+        self.max_speed = float(self.declare_parameter('max_speed_mps', 0.0).value)
+        self.add_on_set_parameters_callback(self.on_parameters)
+        # Teammates' fused poses (comma-separated topics): 3D-VFH obstacles and give-way checks.
+        self.declare_parameter('peer_pose_topics', '')
+        self.own_number = drone_number(self.base_frame)
+        peer_topics = str(self.get_parameter('peer_pose_topics').value).split(',')
+        self.peer_topics = [t.strip() for t in peer_topics if t.strip()]
+        self.peer_subs = [
+            self.create_subscription(
+                Odometry, topic, lambda msg, topic=topic: self.peer_callback(topic, msg),
+                qos_profile_sensor_data, callback_group=self.sensor_cb_group)
+            for topic in self.peer_topics]
+        if self.peer_topics:
+            self.get_logger().info(f'Avoiding teammates: {", ".join(self.peer_topics)}')
 
         qos_profile = QoSProfile(
             reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -609,7 +635,7 @@ class DroneFlight(Node):
 
         return v_best, speed
 
-    def publish_trajectory_setpoint(self, v_best: np.ndarray, speed: float, yaw: float):
+    def publish_trajectory_setpoint(self, v_best: np.ndarray, speed: float, yaw: float, yaw_rate: float = 0.0):
         v_body = np.asarray(v_best, dtype=np.float32).reshape(-1) * speed
         vx_body, vy_body, vz_body = map(float, v_body)
 
@@ -629,7 +655,7 @@ class DroneFlight(Node):
         msg.velocity = [float(vx_ned), float(vy_ned), float(vz_ned)]
 
         msg.yaw = float('nan')
-        msg.yawspeed = 0.0
+        msg.yawspeed = enu_yaw_rate_to_ned(yaw_rate)
 
         self.publisher_trajectory.publish(msg)
 
@@ -657,14 +683,89 @@ class DroneFlight(Node):
     def set_command(self, v_best: np.ndarray, speed: float, yaw: float, yaw_rate: float = 0.0):
         with self.setpoint_lock:
             self.cmd_v_best = np.asarray(v_best, dtype=np.float32).copy()
-            self.cmd_speed = float(speed)
+            self.cmd_speed = capped_speed(capped_speed(float(speed), getattr(self, 'max_speed', 0.0)),
+                                          getattr(self, 'goal_max_speed', 0.0))
             self.cmd_yaw = float(yaw)
+            self.cmd_yaw_rate = float(yaw_rate)
 
     def offboard_heartbeat_timer_callback(self):
         with self.setpoint_lock:
             v_best = self.cmd_v_best
             speed = self.cmd_speed
             yaw = self.cmd_yaw
+            yaw_rate = getattr(self, 'cmd_yaw_rate', 0.0)
+
+        if speed == 0.0:
+            # Hovering (between goals, blocked, turning, stale pose): hold the goal height, and the spot
+            # where it stopped. Zero velocity alone drifted 0.1 m/s: a drone holding after the mission
+            # drifted 1.2 m into a teammate (Gazebo deploy 2026-11-24).
+            vz = altitude_hold_speed(getattr(self, 'hold_z', None), self.hold_height())
+            here = self.hold_xy_now()
+            if here is not None and getattr(self, 'hold_xy', None) is None:
+                self.hold_xy = here
+            vx, vy = position_hold_velocity(getattr(self, 'hold_xy', None), here)
+            c, s = math.cos(yaw), math.sin(yaw)
+            v = np.array([c * vx + s * vy, -s * vx + c * vy, vz], dtype=np.float32)
+            norm = float(np.linalg.norm(v))
+            if norm > 0.0:
+                v_best, speed = v / norm, norm
+        else:
+            self.hold_xy = None
+        away = self.separation()
+        if away is not None:
+            # Back away from a teammate too close, in any phase; hold height meanwhile.
+            c, s = math.cos(yaw), math.sin(yaw)
+            vz = altitude_hold_speed(getattr(self, 'hold_z', None), self.hold_height())
+            v_best = np.array([c * away[0] + s * away[1], -s * away[0] + c * away[1], vz],
+                              dtype=np.float32)
+            speed = 1.0
+        step = self.sidestep_command(yaw)
+        if step is not None:
+            v_best, speed = step
+        if getattr(self, 'leg_axis', None) is None:
+            # Keep off walls and furniture (not on straight legs: doors are crossed close to the frame, on the
+            # centre line). See wall_keep_off.
+            here = self.hold_xy_now() if hasattr(self, 'hold_xy_now') else None
+            height = self.hold_height()
+            if here is not None and height is not None:
+                off = wall_keep_off((here[0], here[1], height), getattr(self, 'map_points', None))
+                c, s = math.cos(yaw), math.sin(yaw)
+                vb = np.asarray(v_best, dtype=float) * speed
+                v_map = np.array([c * vb[0] - s * vb[1], s * vb[0] + c * vb[1], vb[2]])
+                if off is not None:
+                    v_map = keep_off_command(v_map, *off)
+                    self.hold_xy = None      # the hover spot moves with the drone, not back to the wall
+                    if not getattr(self, '_keeping_off', False):
+                        near = wall_points_near((here[0], here[1], height), self.map_points)
+                        gap = float(np.min(np.hypot(near[:, 0] - here[0], near[:, 1] - here[1])))
+                        self.get_logger().info(
+                            f'Keeping off a wall closer than {WALL_KEEP_M:.1f} m: at ({here[0]:.2f}, '
+                            f'{here[1]:.2f}), nearest point {gap:.2f} m, pushed ({off[0][0]:+.2f}, '
+                            f'{off[0][1]:+.2f}) at {off[1]:.2f} m/s', throttle_duration_sec=5.0)
+                    self._keeping_off = True
+                else:
+                    self._keeping_off = False
+                guarded = without_closing_on_walls(v_map, (here[0], here[1], height),
+                                                   getattr(self, 'map_points', None))
+                if off is not None or not np.allclose(guarded, v_map):
+                    if not np.allclose(guarded, v_map):
+                        self.hold_xy = None
+                    v_best = np.array([c * guarded[0] + s * guarded[1], -s * guarded[0] + c * guarded[1],
+                                       guarded[2]], dtype=np.float32)
+                    speed = 1.0
+        v_best, speed = self.teammate_guard(v_best, speed, yaw)
+        if speed > 0.0 and getattr(self, 'leg_axis', None) is not None:
+            # On a straight leg, hold the leg's height actively, as when hovering: the leg's direction
+            # alone descended 0.1 m at 0.02 m/s, and a drone stayed at the 1.20 m ceiling beside a lamp it
+            # was meant to pass at 1.10 m (Gazebo deploy 2026-11-24).
+            v = np.asarray(v_best, dtype=float) * speed
+            v[2] += altitude_hold_speed(getattr(self, 'hold_z', None), self.hold_height())
+            v_best, speed = v.astype(np.float32), 1.0
+        # A hard ceiling, in every phase (see ceiling_capped).
+        height = self.hold_height()
+        if height is not None and height > MAX_CLIMB_ALTITUDE_M:
+            v_best = ceiling_capped(np.asarray(v_best, dtype=float) * speed, height).astype(np.float32)
+            speed = 1.0
 
         self.publish_offboard_heartbeat()
         self.publish_trajectory_setpoint(v_best, speed, yaw)
