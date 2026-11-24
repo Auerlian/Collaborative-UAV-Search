@@ -236,3 +236,124 @@ def describe(plan: fs.FleetPlan) -> str:
     return "; ".join(parts)
 
 
+def evolve(config: EvolutionConfig, progress=None, stop=None, workers: int | None = None) -> dict:
+    """Run the evolution and return the JSON-ready record. progress(record) is called after each generation."""
+    config.check()
+    started = time.time()
+    rng = random.Random(f"fleet-evolution:{config.seed}")
+    base = baselines(config.drones)
+    record = {"format": FORMAT, "objective": OBJECTIVE, "config": asdict(config),
+              "model": {"deadline_s": fs.DEADLINE_S, "risk_ranges": fs.RISK_RANGES, "policy_ranges": fs.POLICY_RANGES,
+                        "rule_ranges": fs.RULE_RANGES, "roles": list(fs.ROLES), "crash_responses": list(fs.CRASH_RESPONSES)},
+              "dev_seeds": config.dev_seeds(), "val_seeds": config.val_seeds(),
+              "generations": [], "state": "running", "baselines": {}, "best": None, "finalists": []}
+    evaluator = Evaluator(config, workers)
+    try:
+        base_dev = dict(zip(base, evaluator.score(list(base.values()), "dev")))
+        record["baselines"] = {name: {"plan": plan.to_dict(), "dev": base_dev[name]} for name, plan in base.items()}
+        population = list(base.values()) + [random_plan(rng, config.drones)
+                                            for _ in range(config.population - len(base))]
+        champions = []   # best plan of each generation
+        for generation in range(config.generations):
+            if stop is not None and stop.is_set():
+                record["state"] = "stopped"
+                break
+            scores = evaluator.score(population, "dev")
+            ranked = sorted(zip(population, scores), key=lambda ps: (ps[1]["score"], key(ps[0])))
+            best_plan, best = ranked[0]
+            champions.append(best_plan)
+            values = [s["score"] for s in scores]
+            record["generations"].append({
+                "generation": generation, "best": best["score"], "mean": round(sum(values) / len(values), 2),
+                "worst": max(values), "success_rate": best["success_rate"], "found_rate": best["found_rate"],
+                "lost_per_mission": best["lost_per_mission"], "plan": best_plan.to_dict(),
+                "role_changes": best["role_changes"], "profile_changes": best["profile_changes"],
+                "roles": sorted(d.role for d in best_plan.drones), "elapsed_s": round(time.time() - started, 1)})
+            if progress:
+                progress(record)
+            if generation == config.generations - 1:
+                break
+            elite = [p for p, _ in ranked[:config.elite]]
+
+            def pick():
+                group = rng.sample(ranked, config.tournament)
+                return min(group, key=lambda ps: ps[1]["score"])[0]
+
+            children = []
+            while len(elite) + len(children) < config.population:
+                child = mutate(crossover(pick(), pick(), rng), rng, config.mutation)
+                children.append(child)
+            population = elite + children
+        # Validation gate: the best few plans of the run and the baselines on maps never used for selection.
+        pool = {}
+        for plan in reversed(champions):
+            pool.setdefault(key(plan), plan)
+        last = sorted(zip(population, evaluator.score(population, "dev")), key=lambda ps: ps[1]["score"])
+        for plan, _ in last:
+            if len(pool) >= config.finalists:
+                break
+            pool.setdefault(key(plan), plan)
+        finalists = list(pool.values())[:config.finalists]
+        val = evaluator.score(finalists, "val")
+        dev = evaluator.score(finalists, "dev")
+        base_val = dict(zip(base, evaluator.score(list(base.values()), "val")))
+        for name in base:
+            record["baselines"][name]["val"] = base_val[name]
+        rows = sorted(zip(finalists, dev, val), key=lambda row: row[2]["score"])
+        record["finalists"] = [{"plan": p.to_dict(), "dev": d, "val": v, "summary": describe(p)} for p, d, v in rows]
+        winner, wdev, wval = rows[0]
+        best_base = min(base_val, key=lambda n: base_val[n]["score"])
+        record["best"] = {"plan": winner.to_dict(), "dev": wdev, "val": wval, "summary": describe(winner),
+                          "beats_baselines": all(wval["score"] < base_val[n]["score"] for n in base),
+                          "best_baseline": best_base,
+                          "improvement_s": round(base_val[best_base]["score"] - wval["score"], 1)}
+        if record["state"] == "running":
+            record["state"] = "finished"
+    except Exception as error:   # noqa: BLE001 - the record says what went wrong
+        record["state"] = "failed"
+        record["error"] = f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        record["elapsed_s"] = round(time.time() - started, 1)
+        evaluator.close()
+        if progress:
+            progress(record)
+    return record
+
+
+def replay(plan: fs.FleetPlan, seed: int, hazards: str, difficulty: str) -> dict:
+    """One traced mission of a plan on one test map, for the page's replay."""
+    test_map = ft.build(seed, hazards, ft.gw.Settings(detail="basic", target_difficulty=difficulty))
+    result = fs.simulate(plan, test_map, trace=True)
+    return {"map": test_map.summary(), "result": result, "plan": plan.to_dict()}
+
+
+def main(argv=None) -> int:
+    defaults = EvolutionConfig()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    for name, value in asdict(defaults).items():
+        parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--workers", type=int, default=None)
+    args = parser.parse_args(argv)
+    config = EvolutionConfig(**{k: getattr(args, k) for k in asdict(defaults)})
+
+    def show(record):
+        if record["generations"] and record["state"] == "running":
+            g = record["generations"][-1]
+            print(f"generation {g['generation']:3d}  best {g['best']:8.1f}  mean {g['mean']:8.1f}  "
+                  f"success {g['success_rate']:.0%}  roles {', '.join(g['roles'])}  {g['elapsed_s']} s", flush=True)
+
+    record = evolve(config, show, workers=args.workers)
+    best = record["best"]
+    print(f"winner on validation maps: {best['val']['score']} (success {best['val']['success_rate']:.0%}); "
+          f"best baseline '{best['best_baseline']}': {record['baselines'][best['best_baseline']]['val']['score']}")
+    print(best["summary"])
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(record, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
