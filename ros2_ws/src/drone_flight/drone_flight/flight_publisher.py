@@ -192,6 +192,124 @@ def position_hold_velocity(hold_xy, xy):
     return float(v[0]), float(v[1])
 
 
+def without_closing(v_map, own_xyz, peers, radius=PEER_STOP_RADIUS_M):
+    """
+    Remove the part of a map-frame velocity that closes on any teammate within `radius` (xy).
+
+    The last word in the setpoint loop, in every phase and whatever the priority, after the wall keep-off
+    and give-way timeouts. Gazebo deploy 2026-11-24 (190751-308c): drone2 (right of way) flew a door leg
+    into the doorway drone3 hovered in; drone3's back-off was cancelled by the wall keep-off, and they
+    touched at 0.55 m. Moving sideways or away stays allowed, so 3D-VFH can still steer round.
+    """
+    v = np.asarray(v_map, dtype=float).copy()
+    own = np.asarray(own_xyz, dtype=float)
+    for _ in range(2):          # a second pass: clearing one teammate can close on another
+        for _, xyz in peers:
+            offset = np.asarray(xyz, dtype=float)[:2] - own[:2]
+            distance = float(np.hypot(*offset))
+            if distance >= radius or distance < 1e-6:
+                continue
+            toward = offset / distance
+            closing = float(v[:2] @ toward)
+            if closing > 0.0:
+                v[:2] -= closing * toward
+    return v
+
+
+def separation_velocity(own_xyz, own_number, peers, axis=None, obstacles=None):
+    """
+    Return a map-frame (vx, vy) that backs this drone away from a teammate too close, else None.
+
+    Gazebo deploy 2026-11-24: drone1 at a viewpoint and drone3 lining up for a door hovered 0.4-0.6 m
+    apart for 10 s, each giving way, until the give-way timed out and they collided. Separation runs
+    in every phase (hover, turn, takeoff, legs). The lower-numbered drone has right of way and holds;
+    the other backs off, unless they are closer than SEPARATION_HARD_M, when both do. On a straight
+    leg (axis: its unit direction) the drone backs off along the leg, never into a door frame.
+    """
+    own = np.asarray(own_xyz, dtype=float)
+    nearest = None
+    for number, xyz in peers:
+        offset = own - np.asarray(xyz, dtype=float)
+        if abs(offset[2]) > SEPARATION_LAYER_M:
+            continue
+        distance = float(np.hypot(offset[0], offset[1]))
+        yields = own_number is None or number is None or number < own_number
+        if distance < SEPARATION_HARD_M or (yields and distance < SEPARATION_M):
+            if nearest is None or distance < nearest[0]:
+                nearest = (distance, offset[:2], number)
+    if nearest is None:
+        return None
+    distance, away, number = nearest
+    if distance < 1e-3:   # exactly on top: split by number
+        away = np.array([1.0, 0.0]) if (own_number or 0) > (number or 0) else np.array([-1.0, 0.0])
+    away = away / np.linalg.norm(away)
+    if axis is not None:
+        axis = np.asarray(axis, dtype=float)[:2]
+        axis = axis / np.linalg.norm(axis)
+        along = float(away @ axis)
+        away = axis * (1.0 if along > 0.1 else -1.0)   # beside the leg: back out the way it came
+    if obstacles is not None and len(obstacles) and room_behind(own, away, obstacles) is False:
+        # Gazebo deploy 2026-11-24: backing away pushed a drone into a corner, onto a bed and into a wall.
+        # No room behind: step sideways where there is room (off a straight leg only), else hold.
+        side = sidestep_direction(own, own[:2] - away, obstacles, back_out=False) if axis is None else None
+        if side is None:
+            return 0.0, 0.0     # the teammate with right of way holds too, then steps aside (DEADLOCK_S)
+        away = side
+    return tuple(float(v) * SEPARATION_SPEED for v in away)
+
+
+def sidestep_direction(own_xyz, peer_xy, obstacles, back_out=True):
+    """
+    Return a map-frame unit (x, y) to step out of a teammate's way: sideways first, then straight back, else None.
+
+    Gazebo deploy 2026-11-24 (200956-9231): drone1 and drone3 met head-on, drone3 with a wall behind it, and
+    held 0.7-1.0 m apart for nine minutes. A direction counts only with BACK_OFF_CLEAR_M free along it.
+    """
+    own = np.asarray(own_xyz, dtype=float)
+    offset = own[:2] - np.asarray(peer_xy, dtype=float)[:2]
+    norm = float(np.linalg.norm(offset))
+    if norm < 1e-6:
+        return None
+    away = offset / norm
+    candidates = [np.array([-away[1], away[0]]), np.array([away[1], -away[0]])]
+    if back_out:
+        candidates.append(away)
+    for direction in candidates:
+        if obstacles is None or not len(obstacles) or room_behind(own, direction, obstacles):
+            return direction
+    return None
+
+
+def room_behind(own, direction, obstacles, clear=BACK_OFF_CLEAR_M, half_width=0.45) -> bool:
+    """True if no map point near the drone's height lies within `clear` along the (unit, xy) direction."""
+    pts = np.asarray(obstacles, dtype=float).reshape(-1, 3)
+    near = (pts[:, 2] > own[2] - 0.3) & (pts[:, 2] < own[2] + OVERHEAD_IGNORE_M)
+    d = pts[near, :2] - own[:2]
+    along = d @ direction
+    lateral = np.abs(d[:, 0] * direction[1] - d[:, 1] * direction[0])
+    return not bool(((along > 0.0) & (along < clear) & (lateral < half_width)).any())
+
+
+TEAMMATE_WAIT_M = 2.0       # stalled with a teammate this close counts as waiting, not as blocked
+
+
+def yields_to_me(own_number, peer_number) -> bool:
+    """True if the teammate gives way to this drone (it has the higher number: lower numbers go first)."""
+    return own_number is not None and peer_number is not None and peer_number > own_number
+
+
+def teammate_near(own_xyz, peers, radius=TEAMMATE_WAIT_M) -> bool:
+    own = np.asarray(own_xyz, dtype=float)
+    return any(float(np.hypot(*(np.asarray(xyz, dtype=float) - own)[:2])) < radius for _, xyz in peers)
+
+
+def body_to_map(v_body, yaw):
+    """Rotate a body-frame (yaw-only) direction into the map frame, like the setpoint publisher."""
+    bx, by, bz = map(float, np.asarray(v_body, dtype=float).reshape(-1)[:3])
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([c * bx - s * by, s * bx + c * by, bz])
+
+
 def needs_arm_retry(setpoints: int, arming_state: int, nav_state: int, every: int = 10) -> bool:
     """Re-send offboard mode and arm every `every` setpoints until PX4 is armed in offboard."""
     if setpoints < every or setpoints % every:
@@ -778,7 +896,122 @@ class DroneFlight(Node):
             speed = 1.0
 
         self.publish_offboard_heartbeat()
-        self.publish_trajectory_setpoint(v_best, speed, yaw)
+        self.publish_trajectory_setpoint(v_best, speed, yaw, yaw_rate)
+
+    def teammate_guard(self, v_best, speed, yaw):
+        """Return (v_best, speed) with any motion closing on a teammate within PEER_STOP_RADIUS_M removed."""
+        if speed <= 0.0 or not hasattr(self, 'peer_poses'):
+            return v_best, speed
+        with self.pose_lock:
+            latest = self.latest_pose
+        if latest is None or self.now_s() - latest[0] > HOLD_POSE_MAX_AGE_S:
+            return v_best, speed
+        own = latest[1][4:7]
+        peers = self.fresh_peers(own[2])
+        if not peers:
+            return v_best, speed
+        c, s = math.cos(yaw), math.sin(yaw)
+        vb = np.asarray(v_best, dtype=float) * speed
+        v_map = np.array([c * vb[0] - s * vb[1], s * vb[0] + c * vb[1], vb[2]])
+        guarded = without_closing(v_map, own, peers)
+        if np.allclose(guarded, v_map):
+            self._guarding = False
+            self.note_blocked(None, own)
+            return v_best, speed
+        self.note_blocked(min(peers, key=lambda p: math.dist(p[1][:2], own[:2])), own)
+        if not getattr(self, '_guarding', False):
+            self.get_logger().info('Not closing on a teammate within '
+                                   f'{PEER_STOP_RADIUS_M:.1f} m', throttle_duration_sec=5.0)
+        self._guarding = True
+        self.hold_xy = None
+        v = np.array([c * guarded[0] + s * guarded[1], -s * guarded[0] + c * guarded[1], guarded[2]],
+                     dtype=np.float32)
+        return v, 1.0
+
+    def note_blocked(self, peer, own):
+        """Track how long the teammate guard has blocked this drone; past DEADLOCK_S, start a sidestep."""
+        now = self.now_s()
+        if getattr(self, 'sidestep', None) is not None:
+            return
+        if peer is None:
+            if now - getattr(self, '_blocked_last', -1e9) > 1.5:     # brief gaps do not reset the count
+                self._blocked_since = None
+            return
+        number, xyz = peer
+        if (getattr(self, '_blocked_since', None) is None or getattr(self, '_blocked_peer', None) != number
+                or now - getattr(self, '_blocked_last', -1e9) > 1.5):
+            self._blocked_since, self._blocked_peer = now, number
+        self._blocked_last = now
+        own_number = getattr(self, 'own_number', None)
+        right_of_way = own_number is not None and number is not None and own_number < number
+        if now - self._blocked_since < (DEADLOCK_S if right_of_way else DEADLOCK_YIELDER_S):
+            return
+        direction = sidestep_direction(own, xyz, getattr(self, 'map_points', None))
+        self._blocked_since = now          # nowhere to go: try again after another wait
+        if direction is None:
+            return
+        self.sidestep = (now, direction, number)
+        self.get_logger().info(f'Deadlock with drone{number}: stepping aside to let it pass')
+
+    def sidestep_command(self, yaw):
+        """Body-frame (v_best, speed) while stepping aside from a deadlock (see note_blocked), else None."""
+        step = getattr(self, 'sidestep', None)
+        if step is None or getattr(self, 'crashed', None):
+            return None
+        start, direction, number = step
+        elapsed = self.now_s() - start
+        here = self.hold_xy_now()
+        peer = [xyz for n, xyz in self.fresh_peers() if n == number]
+        far = here is None or not peer or math.dist(peer[0][:2], here) >= PEER_YIELD_RADIUS_M
+        if elapsed >= SIDESTEP_S + SIDESTEP_WAIT_S or (elapsed >= SIDESTEP_S and far):
+            self.sidestep, self._blocked_since, self.hold_xy = None, None, None
+            return None
+        vz = altitude_hold_speed(getattr(self, 'hold_z', None), self.hold_height())
+        if elapsed < SIDESTEP_S:
+            self.hold_xy = None
+            vx, vy = (float(d) * SEPARATION_SPEED for d in direction)
+        else:                               # wait beside the way, holding the spot
+            if getattr(self, 'hold_xy', None) is None:
+                self.hold_xy = here
+            vx, vy = position_hold_velocity(self.hold_xy, here)
+        c, s = math.cos(yaw), math.sin(yaw)
+        return np.array([c * vx + s * vy, -s * vx + c * vy, vz], dtype=np.float32), 1.0
+
+    def separation(self):
+        """Map-frame (vx, vy) away from a teammate too close (see separation_velocity), or None."""
+        if not hasattr(self, 'peer_poses') or getattr(self, 'crashed', None):
+            return None
+        with self.pose_lock:
+            latest = self.latest_pose
+        if latest is None or self.now_s() - latest[0] > HOLD_POSE_MAX_AGE_S:
+            return None
+        own = latest[1][4:7]
+        away = separation_velocity(own, getattr(self, 'own_number', None), self.fresh_peers(own[2]),
+                                   getattr(self, 'leg_axis', None), getattr(self, 'map_points', None))
+        if away is not None and not getattr(self, '_separating', False):
+            self.get_logger().info('Backing away from a teammate closer than '
+                                   f'{SEPARATION_M:.1f} m', throttle_duration_sec=5.0)
+        self._separating = away is not None
+        return away
+
+    def hold_xy_now(self):
+        """Return the latest fused (x, y) if recent enough for the hold loop, else None."""
+        with self.pose_lock:
+            latest = self.latest_pose
+        if latest is None or self.now_s() - latest[0] > HOLD_POSE_MAX_AGE_S:
+            return None
+        return float(latest[1][4]), float(latest[1][5])
+
+    def hold_height(self):
+        """Return the latest fused height if recent enough for the hold loop, else None."""
+        with self.pose_lock:
+            latest = self.latest_pose
+        if latest is None:
+            return None
+        received, coords = latest
+        if self.now_s() - received > HOLD_POSE_MAX_AGE_S:
+            return None
+        return coords[6]
 
     def publish_offboard_heartbeat(self):
         offboard_msg = OffboardControlMode()
@@ -934,6 +1167,7 @@ class DroneFlight(Node):
                 blocked_handle += 1
             elif speed > 0.0:
                 blocked_handle = 0
+            # (Stalled with a teammate near is waiting, not blocked: the mission's leg time limit still applies.)
 
             self.set_command(vbest, speed, yaw)
 
