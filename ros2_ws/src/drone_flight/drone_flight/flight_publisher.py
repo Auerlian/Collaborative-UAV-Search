@@ -200,6 +200,88 @@ def position_hold_velocity(hold_xy, xy):
     return float(v[0]), float(v[1])
 
 
+WALL_KEEP_M = 0.6          # keep the drone's centre this far from walls and furniture (X500 reach: 0.39 m)
+WALL_PUSH_MPS = 0.2
+WALL_MIN_POINTS = 3         # fewer map points this close are noise
+WALL_STOP_M = 0.5           # and never move towards a map point closer than this (X500 reach: 0.39 m)
+
+
+def wall_keep_off(own_xyz, obstacles, keep=WALL_KEEP_M, push=WALL_PUSH_MPS):
+    """
+    Return the map-frame unit direction away from map points closer than `keep`, and the push speed, else None.
+
+    Gazebo deploy 2026-11-24: backing away from a teammate pushed a drone to 0.45 m from an outer wall; 3D-VFH
+    then dithered along the wall for 40 s, its height swinging 1.0-1.33 m, until it struck it and tipped over.
+    Only points near the drone's height count (not the floor, low furniture under the gear, or lamps overhead).
+    """
+    if obstacles is None or not len(obstacles):
+        return None
+    own = np.asarray(own_xyz, dtype=float)
+    pts = np.asarray(obstacles, dtype=float).reshape(-1, 3)
+    near = pts[(pts[:, 2] > own[2] - 0.3) & (pts[:, 2] < own[2] + OVERHEAD_IGNORE_M)]
+    if not len(near):
+        return None
+    d = own[:2] - near[:, :2]
+    dist = np.hypot(d[:, 0], d[:, 1])
+    close = dist < keep
+    if int(close.sum()) < WALL_MIN_POINTS:
+        return None
+    weights = (keep - dist[close]) / keep
+    away = (d[close] / np.maximum(dist[close], 1e-3)[:, None] * weights[:, None]).sum(axis=0)
+    norm = float(np.linalg.norm(away))
+    if norm < 1e-6:
+        return None
+    depth = float(keep - dist[close].min())
+    return away / norm, push * min(1.0, depth / 0.2)
+
+
+def keep_off_command(v_map, away, push):
+    """Remove the part of a map-frame velocity that heads towards the obstacle and add the push away."""
+    v = np.asarray(v_map, dtype=float).copy()
+    toward = float(v[:2] @ -away)
+    if toward > 0.0:
+        v[:2] += toward * away
+    v[:2] += push * away
+    return v
+
+
+def wall_points_near(own_xyz, obstacles):
+    """Map points near the drone's height (not the floor, low furniture under the gear or lamps overhead)."""
+    if obstacles is None or not len(obstacles):
+        return np.zeros((0, 3))
+    own = np.asarray(own_xyz, dtype=float)
+    pts = np.asarray(obstacles, dtype=float).reshape(-1, 3)
+    return pts[(pts[:, 2] > own[2] - 0.3) & (pts[:, 2] < own[2] + OVERHEAD_IGNORE_M)]
+
+
+def without_closing_on_walls(v_map, own_xyz, obstacles, radius=WALL_STOP_M):
+    """
+    Remove the part of a map-frame velocity that heads towards any map point closer than `radius` (xy).
+
+    Gazebo run 220006-9bce: drone3, hovering at a viewpoint 0.75 m from a wall with a bed beside it, was
+    pushed by the keep-off at 0.1 m/s straight into the wall and tipped over 0.29 m from it. The keep-off
+    pushes along the sum of the directions away from close points, which can point at another obstacle (or
+    cancel out between two). Moving along or away from the walls stays allowed.
+    """
+    v = np.asarray(v_map, dtype=float).copy()
+    near = wall_points_near(own_xyz, obstacles)
+    if not len(near):
+        return v
+    offset = near[:, :2] - np.asarray(own_xyz, dtype=float)[:2]
+    dist = np.hypot(offset[:, 0], offset[:, 1])
+    close = (dist < radius) & (dist > 1e-6)
+    if int(close.sum()) < WALL_MIN_POINTS:
+        return v
+    toward = offset[close] / dist[close][:, None]
+    for _ in range(3):          # a corner: clearing one wall can close on the other
+        closing = toward @ v[:2]
+        k = int(np.argmax(closing))
+        if closing[k] <= 1e-9:
+            break
+        v[:2] -= closing[k] * toward[k]
+    return v
+
+
 def without_closing(v_map, own_xyz, peers, radius=PEER_STOP_RADIUS_M):
     """
     Remove the part of a map-frame velocity that closes on any teammate within `radius` (xy).
