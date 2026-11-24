@@ -615,3 +615,237 @@ class MissionRunner:
                         self._abandon(drone, 'room too hazardous for this drone')
         self._decide(now)
 
+    def _decide(self, now: float) -> None:
+        """Mission control's rules and the jobs they start. Called before drones advance and again before the
+        scheduler assigns rooms, so a drone that has just come free is claimed by the rules first (a free drone
+        was handed a room in the same tick instead of investigating a failure, Gazebo deploy 2026-11-23)."""
+        mc = self.mc
+        idle = {u: (d.attempt is None and d.job is None) for u, d in self.drones.items()}
+        roles = {u: mc.role(u) for u in self.drones}
+        mc.control(now, lambda u: idle[u], self._seconds_to, self._frontier_left, self._blocked_by_hazard)
+        for drone in self.drones.values():
+            if mc.role(drone.id) != roles[drone.id]:
+                drone.decided_at = -1e9   # a new role: decide its job now, not after the throttle
+        for drone in self.drones.values():
+            pose = self.transport.pose(drone.id)
+            # No decisions for a drone without a fresh pose (SLAM still starting): its distance home is unknown,
+            # and an unknown distance read as "not enough battery" sent drone1 home 1.5 s into the first deploy.
+            if not mc.active(drone.id) or pose is None or pose[3] > POSE_MAX_AGE_S:
+                continue
+            risk = mc.risk(drone.id)
+            # The navigator's cap: the profile's faster speed. Each leg then carries its own (see _leg_speed).
+            speed = max(risk.speed_mps, risk.travel_mps)
+            if drone.speed_sent != speed and hasattr(self.transport, 'set_max_speed'):
+                self.transport.set_max_speed(drone.id, speed)
+                drone.speed_sent = speed
+            # Battery and job decisions plan routes: at most every DECIDE_EVERY_S per drone (CPU on a 4-core laptop).
+            if now - drone.decided_at < DECIDE_EVERY_S:
+                continue
+            drone.decided_at = now
+            home = mc.start[drone.id]
+            to_home = self._seconds_to(drone.id, home)
+            if math.isinf(to_home):
+                continue
+            if mc.drones[drone.id].state == 'returning':
+                if drone.job is None:   # its flight home was interrupted: start it again
+                    self._start_job(drone, 'home', home, None, now)
+                continue
+            if drone.attempt is not None and mc.must_go_home(drone.id, to_home):
+                # The reserve is a hard limit: hand the room back and fly home now.
+                self.note(f'mission control: {drone.id} reached its battery reserve mid-search; room handed back')
+                self._abandon(drone, 'battery reserve reached')
+                mc.returning(drone.id, now)
+                self._start_job(drone, 'home', home, None, now)
+                continue
+            if drone.attempt is not None or drone.job is not None:
+                continue
+            if mc.must_go_home(drone.id, to_home):
+                self.note(f'mission control: {drone.id} flies home at its battery reserve')
+                mc.returning(drone.id, now)
+                self._start_job(drone, 'home', home, None, now)
+                continue
+            role = mc.role(drone.id)
+            if role == 'investigator':
+                open_ = mc.open_incidents_for(drone.id)
+                if open_:
+                    k = min(open_, key=lambda i: self._seconds_to(drone.id, mc.incidents[i]['room']))
+                    mc.incidents[k]['assigned'] = drone.id
+                    self._start_job(drone, 'investigate', mc.incidents[k]['room'], k, now)
+            elif role == 'explorer':
+                rooms = self._frontier_left(drone.id)
+                if rooms:
+                    room = min(rooms, key=lambda r: self._seconds_to(drone.id, r))
+                    self._start_job(drone, 'peek', room, None, now)
+
+    def _start_job(self, drone: Drone, job: str, room: int, incident, now: float) -> None:
+        """Fly a job outside the scheduler: to the doorway of a room (peek, investigate) or home."""
+        pose = self.transport.pose(drone.id)
+        if pose is None:
+            return
+        xyz = pose[0]
+        try:
+            route = rm.plan_route(self.grid, xyz, room)
+        except ValueError as exc:
+            where = self.rooms.label(room) if room in self.grid.regions else f'room {room}'
+            self.note(f'{drone.id}: no route for {job} to {where}: {exc}')
+            return
+        waypoints = list(route.waypoints)
+        if job in ('peek', 'investigate'):
+            # Stop at the doorway into the room: the last door leg is the step inside.
+            while waypoints and waypoints[-1].kind != 'door':
+                waypoints.pop()
+            if waypoints:
+                waypoints.pop()
+        legs = [Leg(w.xyz, None, w.direct, w.kind, None, w.door) for w in waypoints]
+        if job == 'home':
+            spawn = self.grid.spawns[list(self.drones).index(drone.id) % len(self.grid.spawns)]
+            legs.append(Leg((float(spawn.x), float(spawn.y), rm.SEARCH_ALTITUDE_M), None, False, 'transit'))
+        # As for room searches: legs clear in the map fly direct. Gazebo deploy 2026-11-24: a flight home
+        # left every approach to 3D-VFH, which overshot its approach point by 0.7 m into a door's wall end.
+        legs = shape_legs(self.grid, xyz, legs)
+        drone.job, drone.job_room, drone.job_incident, drone.legs, drone.leg = job, room, incident, legs, 0
+        drone.in_flight, drone.rejects, drone.aborts, drone.wait_until, drone.hover_until = False, 0, 0, 0.0, 0.0
+        self.note(f'mission control: {drone.id} ({self.mc.role(drone.id)}) {job} {self.rooms.label(room)}')
+
+    def _advance_job(self, drone: Drone, now: float) -> None:
+        if not self.mc.active(drone.id):
+            return
+        if drone.in_flight:
+            outcome = self._goal_outcome(drone, now)
+            if outcome is None:
+                return
+            drone.in_flight = False
+            leg = drone.legs[drone.leg]
+            if outcome == 'SUCCEEDED':
+                self._measure(drone, leg, now)
+                if leg.kind == 'door':
+                    self.locks.release(drone.id, leg.door)
+                drone.leg += 1
+                drone.rejects = drone.aborts = 0
+            elif outcome == 'REJECTED' and drone.rejects < REJECT_RETRIES:
+                drone.rejects += 1
+                drone.wait_until = now + RETRY_DELAY_S
+            elif drone.job == 'home' and drone.aborts < HOME_RETRIES:
+                # Never give up on the flight home after one failed leg (Gazebo deploy 2026-11-23: a dropped
+                # home job let the scheduler hand the drone new rooms until its battery ran out).
+                drone.aborts += 1
+                drone.wait_until = now + RETRY_DELAY_S
+            elif drone.job == 'investigate' and drone.aborts < INVESTIGATE_RETRIES:
+                drone.aborts += 1
+                drone.wait_until = now + RETRY_DELAY_S
+            elif drone.job == 'investigate':
+                # Gazebo deploy 2026-11-23: the doorway leg aborted (blocked) every 5 s for over an hour, the
+                # investigator was never free, and the remaining rooms had no eligible drone.
+                self.note(f'mission control: {drone.id} cannot reach {self.rooms.label(drone.job_room)}; '
+                          'investigation closed from where it got to')
+                self.mc.resolved(drone.job_incident, now, drone.id, 'investigated from as near as it could get')
+                self._end_job(drone)
+            elif drone.job == 'home':
+                self.locks.release(drone.id)
+                if hasattr(self.transport, 'cancel'):
+                    self.transport.cancel(drone.id)
+                self.mc.landed(drone.id, now, 'landed where it was: the flight home kept failing')
+                self.note(f'mission control: {drone.id} cannot get home; landed where it was')
+                self._end_job(drone)
+                self._land(drone)
+            else:
+                self.note(f'{drone.id}: {drone.job} leg {outcome.lower()}; job dropped')
+                self.locks.release(drone.id)
+                self._end_job(drone)
+            return
+        if now < drone.wait_until:
+            return
+        if drone.leg < len(drone.legs):
+            leg = drone.legs[drone.leg]
+            if leg.door is not None and not self.locks.acquire(leg.door, drone.id):
+                drone.wait_until = now + 1.0
+                return
+            self._send(drone, leg, now)
+            return
+        # At the doorway (or home): hover, then complete the job.
+        if drone.job == 'home':
+            self.mc.landed(drone.id, now)
+            self.note(f'mission control: {drone.id} is home')
+            self._end_job(drone)
+            self._land(drone)
+            return
+        hover = fs.PEEK_S if drone.job == 'peek' else fs.INVESTIGATE_S
+        if not drone.hover_until:
+            drone.hover_until = now + hover
+            return
+        if now < drone.hover_until:
+            return
+        if drone.job == 'peek':
+            self.mc.reveal(drone.job_room, now, drone.id)
+        else:
+            self.mc.resolved(drone.job_incident, now, drone.id)
+        self._end_job(drone)
+
+    def _end_job(self, drone: Drone) -> None:
+        # A peek or investigation stops at a doorway's approach point, which takes the doorway lock without
+        # passing through: release it, or teammates wait at that door for ever.
+        self.locks.release(drone.id)
+        drone.job = drone.job_room = drone.job_incident = None
+        drone.legs, drone.leg, drone.in_flight, drone.hover_until = [], 0, False, 0.0
+
+    def _abandon(self, drone: Drone, why: str) -> None:
+        """Give up the drone's room search (it is handed to a teammate the room suits)."""
+        self.locks.release(drone.id)
+        if hasattr(self.transport, 'cancel'):
+            self.transport.cancel(drone.id)
+        self.coordinator.scheduler.exclude_uav(drone.task, drone.id, why)
+        self.report(drone, ReportKind.FAILED, quiescent=True)
+        self._release(drone)
+
+    def _land(self, drone: Drone) -> None:
+        """Land the drone where it is: a drone that just hovers drifts into teammates (2026-11-24)."""
+        if hasattr(self.transport, 'land') and not drone.landed:
+            self.transport.land(drone.id)
+            drone.landed = True
+
+    def _drone_failed(self, drone: Drone, why: str) -> None:
+        self.note(f'mission control: {drone.id} failed ({why}); it holds position, out of the mission')
+        if drone.attempt:
+            self._abandon(drone, why)
+        else:
+            self.locks.release(drone.id)
+            if hasattr(self.transport, 'cancel'):
+                self.transport.cancel(drone.id)
+            self._end_job(drone)
+        self._land(drone)
+
+    # ----- record -----
+    def summary(self) -> dict:
+        scheduler = self.coordinator.scheduler
+        tasks = []
+        for task_id, room in self.task_room.items():
+            entry = scheduler.tasks[task_id]
+            owner = next((d.id for d in self.drones.values() if d.task == task_id), None)
+            coverage = self.coverage[room]
+            tasks.append({'task': task_id, 'room': room, 'label': self.labels[task_id],
+                          'status': entry.task.status.value, 'attempts': entry.attempts, 'uav': owner,
+                          'views_done': len(coverage.views_done), 'views': len(self.views[task_id]),
+                          'coverage': round(coverage.fraction, 3)})
+        drones = {}
+        for drone in self.drones.values():
+            pose = self.transport.pose(drone.id)
+            drones[drone.id] = {'task': drone.task, 'job': drone.job, 'leg': drone.leg, 'legs': len(drone.legs),
+                                'xyz': [round(v, 2) for v in pose[0]] if pose else None,
+                                'pose_age_s': round(pose[3], 2) if pose else None}
+        return {'run_id': self.run_id, 't': self.now(), 'finished': self.finished, 'tasks': tasks,
+                'drones': drones, 'notes': self.notes[-40:]}
+
+    def write_record(self) -> None:
+        if self.out_dir is None:
+            return
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.out_dir / 'mission.json.tmp'
+        record = {**self.summary(), 'coordinator': self.coordinator.snapshot()}
+        if self.mc is not None:
+            record['mission_control'] = self.mc.record()
+        tmp.write_text(json.dumps(record, indent=2, default=str))
+        tmp.replace(self.out_dir / 'mission.json')
+
+
+def search_capabilities():
+    return LAB_ROUTINES[TaskKind.SEARCH_ROOM].capabilities
