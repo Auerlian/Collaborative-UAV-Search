@@ -15,17 +15,85 @@
     ['X', 'Cancel automatic movement'], ['G', 'Go to the next recommended viewpoint'], ['L', 'Controlled landing'], ['W A S D / Q E / R F', 'Take back manual control']];
 
   const BUTTONS = [
-    {id: 'world', owner: 'Alex', title: 'World & Dataset', text: 'Configure a world, preview it, generate it and capture a small dataset.'},
-    {id: 'vision', owner: 'Ma', title: 'Vision', text: 'Fly the MA52 drone by hand with live YOLO detections in the camera window.'},
-    {id: 'search', owner: 'Fan', title: 'Room Search', text: 'Search an MA52 room with the planner; watch coverage in RViz.'},
-    {id: 'slam', owner: 'Ahmad', title: 'SLAM', text: 'Fly the scripted three-room route and build the LiDAR map in RViz.'},
-    {id: 'px4', owner: 'Abdal', title: 'PX4 Navigation', text: 'Send one PX4 drone to a waypoint with 3D-VFH on the SLAM map.'},
-    {id: 'strategy', owner: 'James', title: 'Strategy Race', text: 'Run or replay strategy experiments and their lane timelines.'},
-    {id: 'combined', owner: 'Team', title: 'Combined Mission', text: 'Open the Mission Control dashboard with world and fleet setup.'},
+    {id: 'world', owner: 'Alex', level: 1, crew: '#4cc9f0', title: 'World & Dataset', text: 'Configure a world, preview it, generate it and capture a small dataset.', short: 'Generate simulation environments and capture datasets.'},
+    {id: 'vision', owner: 'Ma', level: 2, crew: '#ffd166', title: 'Vision', text: 'Fly a drone by hand with live YOLO detections in the camera window (generated world, or MA52 when provisioned).', short: 'Run real-time YOLO detection from a drone\u2019s camera.'},
+    {id: 'search', owner: 'Fan', level: 3, crew: '#a7f432', title: 'Room Search', text: 'Search a room with the planner (generated world, or MA52 when provisioned); watch coverage in RViz.', short: 'Plan and execute autonomous room search strategies.'},
+    {id: 'slam', owner: 'Ahmad', level: 4, crew: '#9b5de5', title: 'SLAM', text: 'Fly the scripted three-room route and build the LiDAR map in RViz.', short: 'Build a map of an unknown environment using LiDAR.'},
+    {id: 'px4', owner: 'Abdal', level: 5, crew: '#ff9b54', title: 'PX4 Navigation', text: 'Send one PX4 drone to a waypoint with 3D-VFH on the SLAM map.', short: 'Navigate a drone autonomously through a mapped environment.'},
+    {id: 'coordination', owner: 'James', level: 6, crew: '#ff5d8f', title: 'Fleet Coordination', text: 'Evolve roles, tasks and risk profiles for the fleet on test maps, then replay the best plan.', short: 'Optimise drone roles, task allocation and fleet risk profiles.'},
+    {id: 'combined', owner: 'Team', level: 7, crew: '#ff5d8f', title: 'Final Mission', text: 'Three PX4 drones explore and search an unknown building together: SLAM, camera search, fleet roles and risk, and YOLO target detection, live in Mission Control.', short: 'Three drones search an unknown building together.'},
   ];
 
+  // Pages without a home card, still reachable by link (Fleet Coordination links to the Strategy Race).
+  const EXTRA_PAGES = [{id: 'strategy', owner: 'James', title: 'Strategy Race', text: 'Run or replay strategy experiments and their lane timelines.'}];
+  const pageInfo = (id) => BUTTONS.find((b) => b.id === id) || EXTRA_PAGES.find((b) => b.id === id);
+
+  // Flat illustrations for the launch screen (inline SVG, no image files).
+  const DRONE = (x, y, k = 1, body = '#fff') => `<g transform="translate(${x} ${y}) scale(${k})">
+    <g fill="#e9eef5" stroke="#9aa7b8" stroke-width="1.2"><ellipse cx="-17" cy="-9" rx="11" ry="3.2"/><ellipse cx="17" cy="-9" rx="11" ry="3.2"/></g>
+    <path d="M-17-8L-9-2M17-8L9-2" stroke="#3b4252" stroke-width="2.4"/>
+    <rect x="-12" y="-5" width="24" height="11" rx="5" fill="${body}" stroke="#3b4252" stroke-width="1.4"/>
+    <rect x="-14" y="-3" width="5" height="6" rx="2" fill="#ef4b3c"/><rect x="9" y="-3" width="5" height="6" rx="2" fill="#ef4b3c"/>
+    <rect x="-4" y="5" width="8" height="5" rx="1.5" fill="#2b2f3a"/><circle cx="0" cy="7.5" r="1.6" fill="#ff8a3d"/></g>`;
+  const ART = {
+    hero: `<svg viewBox="0 0 400 230" role="img" aria-label="Three drones searching a building">
+      <rect width="400" height="230" rx="18" fill="#f4dcc6"/>
+      <g fill="#fbeee2" stroke="#d9b597" stroke-width="5" stroke-linejoin="round">
+        <path d="M18 24h150v86H18zM168 24h120v86H168zM288 24h94v130H288zM18 110h110v100H18zM128 136h160v74H128z"/></g>
+      <path d="M128 110h160v26H128z" fill="#c9b8a8"/>
+      <g fill="#c58b5c"><rect x="72" y="104" width="22" height="9"/><rect x="214" y="104" width="22" height="9"/><rect x="282" y="74" width="9" height="22"/><rect x="122" y="160" width="9" height="22"/></g>
+      <rect x="196" y="166" width="54" height="22" rx="6" fill="#c96c4c"/><circle cx="350" cy="190" r="12" fill="#6fa35a"/><circle cx="36" cy="44" r="9" fill="#6fa35a"/>
+      <path d="M262 178 L196 230 L330 230 Z" fill="#46c6e6" opacity=".28"/>
+      <rect x="318" y="44" width="36" height="58" rx="4" fill="#ffdcd6" stroke="#ef4b3c" stroke-width="3"/>
+      <g fill="#ef4b3c"><circle cx="336" cy="60" r="6"/><path d="M328 70h16l-2 22h-12z"/></g>
+      <g fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="7 7" stroke-linecap="round"><path d="M110 62 C170 30 220 40 250 70"/><path d="M262 160 C230 120 190 140 150 180"/></g>
+      ${DRONE(110, 62, 1.9)}${DRONE(262, 160, 2.2)}${DRONE(300, 66, 1.4)}</svg>`,
+    world: `<svg viewBox="0 0 200 120" role="img" aria-label="Generated floor plan">
+      <rect width="200" height="120" rx="12" fill="#2f6f9f"/>
+      <g stroke="#7cc7ea" stroke-width=".6" opacity=".5">${Array.from({length: 13}, (_, i) => `<path d="M${i * 16} 0V120M0 ${i * 10}H200"/>`).join('')}</g>
+      <g fill="#f3e5d4" stroke="#c9a785" stroke-width="5" stroke-linejoin="round"><path d="M60 38h44v34H60zM104 38h40v34h-40zM60 72h44v30H60zM104 72h40v30h-40z"/></g>
+      <rect x="22" y="14" width="30" height="30" rx="5" fill="#ef4b3c"/><path d="M28 24l9-5 9 5v12l-9 5-9-5zM28 24l9 5 9-5M37 29v12" fill="none" stroke="#fff" stroke-width="2"/>
+      <rect x="144" y="10" width="34" height="28" rx="5" fill="#3a86e0" stroke="#fff" stroke-width="2"/><path d="M149 33l9-11 7 8 4-4 6 7z" fill="#fff"/><circle cx="170" cy="18" r="3" fill="#fff"/></svg>`,
+    vision: `<svg viewBox="0 0 200 120" role="img" aria-label="Drone camera with a YOLO detection">
+      <rect width="200" height="120" rx="12" fill="#efe1d3"/><rect x="0" y="80" width="200" height="40" fill="#e3cfba"/>
+      <rect x="150" y="70" width="40" height="26" rx="5" fill="#e9a23b"/><circle cx="22" cy="78" r="10" fill="#6fa35a"/>
+      <path d="M78 34 L52 112 L150 112 L120 34 Z" fill="#46c6e6" opacity=".3"/>
+      <rect x="82" y="58" width="36" height="52" rx="3" fill="#ffd7d1" stroke="#ef4b3c" stroke-width="2.5"/>
+      <g fill="#f08a7c"><circle cx="100" cy="72" r="6"/><path d="M92 80h16l-2 26h-12z"/></g>
+      <rect x="74" y="44" width="56" height="13" rx="3" fill="#ef4b3c"/><text x="102" y="54" text-anchor="middle" font-size="9" font-weight="700" fill="#fff" font-family="system-ui">Target 0.98</text>
+      ${DRONE(100, 26, 1.5)}</svg>`,
+    search: `<svg viewBox="0 0 200 120" role="img" aria-label="Search grid: searched and unsearched cells">
+      <rect width="200" height="120" rx="12" fill="#2b3a55"/>
+      ${Array.from({length: 77}, (_, k) => { const i = k % 11; const j = Math.floor(k / 11); const g = (i > 1 && i < 8 && j > 1) || (i > 3 && j > 0 && i < 9); return `<rect x="${12 + i * 16}" y="${8 + j * 15}" width="15" height="14" fill="${g ? '#3ec24f' : '#2f6fe0'}"/>`; }).join('')}
+      <path d="M70 100 V80 H110 V60 H140" fill="none" stroke="#fff" stroke-width="3"/><path d="M140 52 l10 8 -10 8z" fill="#fff"/>
+      <rect x="14" y="10" width="62" height="26" rx="4" fill="#fff"/><rect x="19" y="14" width="7" height="7" fill="#3ec24f"/><rect x="19" y="25" width="7" height="7" fill="#2f6fe0"/>
+      <text x="30" y="21" font-size="7" font-family="system-ui" fill="#222">Searched</text><text x="30" y="32" font-size="7" font-family="system-ui" fill="#222">Unsearched</text></svg>`,
+    slam: `<svg viewBox="0 0 200 120" role="img" aria-label="LiDAR point map">
+      <rect width="200" height="120" rx="12" fill="#0d2b22"/>
+      <g fill="#36e07a">${Array.from({length: 150}, (_, k) => { const i = k % 15; const j = Math.floor(k / 15); return `<circle cx="${100 + i * 6}" cy="${18 + j * 9 - i * 1.2}" r="1.3" opacity="${0.4 + (i % 3) * 0.2}"/>`; }).join('')}
+      ${Array.from({length: 26}, (_, k) => `<circle cx="${20 + k * 7}" cy="${108 - (k % 2) * 3}" r="1.2"/>`).join('')}</g>
+      <g stroke="#36e07a" stroke-width=".8" opacity=".6">${[0, 1, 2, 3, 4].map((k) => `<path d="M52 44 L${110 + k * 14} ${22 + k * 18}"/>`).join('')}</g>
+      ${DRONE(52, 40, 1.4)}</svg>`,
+    px4: `<svg viewBox="0 0 200 120" role="img" aria-label="Drone flying a route between waypoints">
+      <rect width="200" height="120" rx="12" fill="#e9dccd"/><path d="M120 0h80v70h-50v50h-30z" fill="#d9c2a9"/>
+      <path d="M30 100 C70 90 90 60 160 34" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="6 6"/>
+      <g fill="#ef6a2c" stroke="#fff" stroke-width="2"><path d="M30 104c-8-10-8-14-8-17a8 8 0 0 1 16 0c0 3 0 7-8 17z"/><path d="M162 38c-8-10-8-14-8-17a8 8 0 0 1 16 0c0 3 0 7-8 17z"/></g>
+      ${DRONE(88, 66, 1.5)}</svg>`,
+    coordination: `<svg viewBox="0 0 200 120" role="img" aria-label="Three drones taking turns at a doorway">
+      <rect width="200" height="120" rx="12" fill="#5b6f8c"/><path d="M140 70 L200 60 V120 H120 Z" fill="#3ec24f" opacity=".75"/>
+      <rect x="82" y="44" width="40" height="62" rx="3" fill="none" stroke="#e7a55b" stroke-width="5"/>
+      <path d="M30 78 C60 20 140 20 168 70" fill="none" stroke="#fff" stroke-width="2" stroke-dasharray="5 5"/>
+      <path d="M92 16a14 14 0 0 1 20 0M96 21a8 8 0 0 1 12 0" fill="none" stroke="#7fd4ff" stroke-width="3" stroke-linecap="round"/>
+      <g font-family="system-ui" font-size="8" font-weight="700"><rect x="10" y="56" width="40" height="14" rx="4" fill="#ffe8a3"/><text x="30" y="66" text-anchor="middle" fill="#7a5600">2 Waits</text>
+      <rect x="82" y="30" width="42" height="14" rx="4" fill="#dbe9ff"/><text x="103" y="40" text-anchor="middle" fill="#1a4fa0">1 Enters</text>
+      <rect x="146" y="44" width="48" height="14" rx="4" fill="#dcf7df"/><text x="170" y="54" text-anchor="middle" fill="#1d7a3e">3 Searches</text></g>
+      ${DRONE(30, 90, 1.2)}${DRONE(102, 76, 1.2)}${DRONE(170, 82, 1.2)}</svg>`,
+  };
+  const art = (id) => { const box = document.createElement('div'); box.className = 'art'; box.innerHTML = ART[id] || ''; return box; };
+
   const Home = {
-    status: null, error: null, logs: {}, preview: null, timer: null, busy: false, messages: {}, setups: [],
+    status: null, error: null, logs: {}, preview: null, timer: null, busy: false, messages: {}, setups: [], grid: null, gridTimer: null, gridNote: '',
+    plans: null,
     form: {world: {seed_mode: 'random', seed: 0, width: 20, depth: 15, min_room: 3, max_room: 9, detail: 'full', target_difficulty: 'easy',
       min_targets: 3, no_furniture: false, colour_rooms: false, use_for_simulator: false},
     dataset: {mode: 'objects', count: 3, scan: 50, plan_only: true, names: 'Sofa'},
@@ -54,6 +122,8 @@
           this.logs[key] = log.ok ? await log.json() : null;
         }
         if (demo === 'combined') { const r = await fetch('/api/combined', {cache: 'no-store'}); this.setups = r.ok ? await r.json() : []; }
+        if (demo === 'combined' || route.view === 'home') await this.loadPlans();
+        if (demo === 'px4') this.pollGrid(); else { clearInterval(this.gridTimer); this.gridTimer = null; }
       } catch (error) { this.error = error.message; }
       if (['home', 'demo'].includes(root.MCApp.state.route.view)) this.rerender();
       this.timer = setTimeout(() => this.refresh(), POLL_MS);
@@ -249,35 +319,120 @@
             textValue.split('\n').slice(-120).join('\n') || '(no output yet)'))));
     },
     page(name, intro, see, body) {
-      const button = BUTTONS.find((b) => b.id === name);
-      const state = this.stateOf(name);
-      return h('div', {}, this.homeLink(),
-        h('div', {class: 'head-row'}, h('h1', {}, `${button.owner} · ${button.title}`), chip(state.label, state.tone)),
-        h('p', {class: 'muted'}, intro),
+      return h('div', {}, this.briefing(name, intro),
         h('div', {class: 'grid-2'}, h('div', {class: 'stack'}, body),
-          h('div', {class: 'stack'}, h('section', {class: 'panel'}, h('h2', {}, 'What you will see'), h('ul', {}, see.map((item) => h('li', {}, item)))), this.checks(name))));
+          h('div', {class: 'stack'}, h('section', {class: 'panel'}, h('h2', {}, 'Mission briefing: what you will see'), h('ul', {}, see.map((item) => h('li', {}, item)))), this.preflight(name))));
+    },
+    // The demo page's banner: level, crew member, state light and the one-line goal.
+    briefing(name, intro, extra) {
+      const button = pageInfo(name) || {owner: '', title: name, level: '', crew: '#4cc9f0'};
+      const state = name === 'strategy' || name === 'coordination' ? (this.served() ? {label: 'Ready (Python)', tone: 'live'} : {label: 'Needs the server', tone: 'neutral'}) : this.stateOf(name);
+      const el = h('div', {}, this.homeLink(), h('section', {class: 'briefing'},
+        h('div', {class: 'avatar'}, name === 'combined' ? '★' : (button.owner || '?')[0]),
+        h('div', {}, h('div', {class: 'level-no'}, button.level === 7 ? 'Final mission' : button.level ? `Level ${button.level} · ${button.owner}` : button.owner),
+          h('h1', {}, button.title), h('p', {}, intro)),
+        h('div', {class: 'stack', style: 'justify-items:end'}, this.light(state), extra || null)));
+      el.querySelector('.briefing').style.setProperty('--crew', button.crew || '#4cc9f0');
+      el.querySelector('.avatar').style.setProperty('--crew', button.crew || '#4cc9f0');
+      return el;
+    },
+    light(state) {
+      const tone = state.label === 'Running' || state.label === 'Starting' ? 'run' : state.tone;
+      return h('span', {class: `light ${tone}`}, h('i', {}), state.label);
+    },
+    // Prerequisites as a pre-flight checklist: folded away when every check is green.
+    preflight(name) {
+      const s = this.status && this.status[name];
+      if (!s || !this.served()) return this.checks(name);
+      const missing = s.checks.filter((c) => !c.ok).length;
+      return h('details', {class: 'panel preflight', open: missing > 0},
+        h('summary', {}, missing ? `Pre-flight checks: ${missing} to fix` : `Pre-flight checks: all ${s.checks.length} green ✓`), this.checks(name));
     },
     keyTable(rows) { return h('table', {}, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', {scope: 'row', class: 'mono'}, k), h('td', {}, v))))); },
 
-    // ---------- Home ----------
+    // ---------- Home: the launch screen ----------
+    // One hero card launches the final mission with three choices (mission, target difficulty, hidden targets);
+    // the six developers' demos sit under it. Advanced options stay on the Final Mission page (#/demo/combined).
     viewHome() {
-      return h('div', {}, h('h1', {}, 'Mission Control'),
-        h('p', {class: 'muted'}, 'Open a team demo. Each one uses that person\'s own launcher and windows. Live demos need Ubuntu with ROS 2 Jazzy and Gazebo; the Strategy Race and recorded replays also work without them.'),
-        !this.served() ? h('div', {class: 'notice info'}, h('div', {}, h('strong', {}, 'Replay only'), h('span', {}, ' The page was opened as a file. Start python3 mission_server.py --open to check and launch demos.'))) : null,
-        this.status && this.status.policy && this.status.policy.active.length ? h('p', {class: 'small', role: 'status'},
-          `Running now: ${this.status.policy.active.map((a) => a.title).join(', ')}. Demos that use separate ROS domains, Gazebo partitions, ports and files can start alongside; a clash is explained when you press Start.`) : null,
-        h('nav', {class: 'home-grid', 'aria-label': 'Demos'}, BUTTONS.map((b) => {
-          let state = b.id === 'strategy' ? (this.served() ? {label: 'Ready (Python)', tone: 'live'} : {label: 'Replays only', tone: 'neutral'}) : this.stateOf(b.id);
-          if (b.id === 'combined' && state.label === 'Needs setup') state = {label: 'Dashboard ready · live fleet needs setup', tone: 'warn'};
-          return h('a', {class: 'home-button', href: `#/demo/${b.id}`, 'data-demo': b.id},
-            h('span', {class: 'owner'}, b.owner), h('strong', {}, b.title), h('span', {class: 'small'}, b.text), chip(state.label, state.tone));
-        })));
+      const c = this.form.combined;
+      const s = this.status && this.status.combined; const launch = s && s.launch;
+      const live = !!(launch && ['starting', 'running'].includes(launch.state));
+      const stopping = !!(launch && launch.state === 'stopping');
+      const seg = (label, icon, key, choices) => h('div', {class: 'opt'}, h('div', {class: 'opt-label'}, h('span', {'aria-hidden': 'true', class: 'opt-ico'}, icon), label),
+        h('div', {class: 'seg', role: 'radiogroup', 'aria-label': label}, choices.map(([value, text]) => h('button', {type: 'button', role: 'radio',
+          'aria-checked': String(c[key] === value), class: c[key] === value ? 'on' : '', disabled: live,
+          onclick: () => { c[key] = value; root.MCApp.render(); }}, text))));
+      const targets = Number(c.min_targets || 3);
+      const stepper = h('div', {class: 'opt'}, h('div', {class: 'opt-label'}, h('span', {'aria-hidden': 'true', class: 'opt-ico'}, '◎'), 'Hidden targets'),
+        h('div', {class: 'stepper'},
+          h('button', {type: 'button', 'aria-label': 'Fewer targets', disabled: live || targets <= 1, onclick: () => { c.min_targets = targets - 1; root.MCApp.render(); }}, '−'),
+          h('output', {'aria-live': 'polite'}, String(targets)),
+          h('button', {type: 'button', 'aria-label': 'More targets', disabled: live || targets >= 6, onclick: () => { c.min_targets = targets + 1; root.MCApp.render(); }}, '+')));
+      const launchBtn = live
+        ? h('a', {class: 'launch', href: '#/live'}, h('span', {class: 'tri', 'aria-hidden': 'true'}), 'Watch Live')
+        : h('button', {class: 'launch', type: 'button', disabled: !this.served() || this.busy || stopping || (s && !s.ready),
+          onclick: () => this.launchFinal()}, h('span', {class: 'tri', 'aria-hidden': 'true'}), this.busy ? 'Launching…' : 'Launch Mission');
+      const note = !this.served() ? 'Start python3 mission_server.py --open to launch missions from this page.'
+        : stopping ? 'The last mission is shutting down…'
+        : s && !s.ready && !live ? 'Something the mission needs is missing: open Advanced settings to see the pre-flight checks.'
+        : this.messages.home || '';
+      const hero = h('section', {class: 'hero'},
+        h('div', {class: 'hero-art'}, art('hero')),
+        h('div', {class: 'hero-copy'},
+          h('div', {class: 'eyebrow'}, 'Complete system demonstration'),
+          h('h2', {}, 'Search the Building'),
+          h('p', {}, 'Run the full collaborative mission with three UAVs. The drones map an unknown building with SLAM, search it with their cameras, identify the hidden targets and coordinate in real time.'),
+          h('div', {class: 'options'},
+            seg('Mission', '⚑', 'search', [['targets', 'Find targets'], ['full', 'Full search']]),
+            seg('Difficulty', '◈', 'target_difficulty', [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']]),
+            stepper),
+          h('div', {class: 'launch-row'}, launchBtn,
+            live ? h('button', {class: 'link-btn', type: 'button', onclick: () => this.stop('combined')}, 'Stop mission') : null,
+            h('a', {class: 'link-btn', href: '#/live'}, 'Replays'),
+            h('a', {class: 'link-btn', href: '#/demo/combined'}, 'Advanced settings')),
+          note ? h('p', {class: 'hero-note', role: 'status'}, note) : null));
+      const card = (b) => h('article', {class: 'dev'},
+        h('div', {class: 'dev-art'}, art(b.id)),
+        h('div', {class: 'dev-copy'}, h('div', {class: 'dev-name'}, b.owner), h('h3', {}, b.title), h('p', {}, b.short),
+          h('a', {class: 'view-demo', href: `#/demo/${b.id}`}, h('span', {class: 'tri', 'aria-hidden': 'true'}), 'View Demo')));
+      return h('div', {class: 'home'},
+        h('header', {class: 'home-head'}, h('h1', {}, 'Collaborative UAV Search'),
+          h('p', {}, 'Six developers. Three drones. One collaborative mission.', h('br'), 'Explore our individual systems or launch the full simulation.')),
+        hero,
+        h('nav', {class: 'devs', 'aria-label': 'Developer demos'}, BUTTONS.filter((b) => b.id !== 'combined').map(card)));
+    },
+    async launchFinal() {
+      const c = this.form.combined;
+      const options = {seed_mode: 'random', drones: 3, detector: true, mode: c.search === 'full' ? 'explore' : c.search === 'rooms' ? 'rooms' : 'explore',
+        full_search: c.search === 'full', target_difficulty: c.target_difficulty || 'easy', min_targets: Number(c.min_targets || 3),
+        extra_target_chance: 0, ...this.slowOption('combined')};
+      if (c.fleet_plan) options.fleet_plan = c.fleet_plan;
+      if (this.busy) return;
+      this.busy = true; this.messages.home = 'Generating the building and starting the fleet…'; root.MCApp.render();
+      try {
+        await this.post('/api/demos/combined/start', {action: 'mission', options});
+        this.messages.home = '';
+        this.busy = false;
+        root.MCApp.go('#/live');
+      } catch (error) { this.messages.home = `Not started: ${error.message}`; this.busy = false; root.MCApp.render(); }
+      this.refresh();
+    },
+    async loadPlans() {      // James's evolved fleet plans: the final mission flies the best 3-drone one by default
+      if (this.plans) return;
+      try {
+        const e = await fetch('/api/evolution', {cache: 'no-store'});
+        this.plans = e.ok ? (await e.json()).filter((p) => p.state === 'finished') : [];
+      } catch (error) { this.plans = []; }
+      if (this.form.combined.fleet_plan === undefined) {
+        const best = this.plans.filter((p) => p.config && p.config.drones === 3).sort((a, b) => a.best_val - b.best_val)[0];
+        this.form.combined.fleet_plan = best ? best.id : '';
+      }
     },
 
     // ---------- Pages ----------
     viewDemo(name) {
       const views = {world: this.viewWorld, vision: this.viewVision, search: this.viewSearch, slam: this.viewSlam, px4: this.viewPx4,
-        strategy: this.viewStrategy, combined: this.viewCombined};
+        strategy: this.viewStrategy, combined: this.viewCombined, coordination: () => root.MCCoordination.view(this)};
       if (!views[name]) return h('div', {}, this.homeLink(), h('h1', {}, 'Unknown demo'));
       return views[name].call(this);
     },
@@ -507,7 +662,7 @@
     },
   };
 
-  Home.titleOf = (id) => { const b = BUTTONS.find((x) => x.id === id); return b ? b.title : 'Unknown demo'; };
+  Home.titleOf = (id) => { const b = pageInfo(id); return b ? b.title : 'Unknown demo'; };
   root.MCHome = Home;
   document.addEventListener('DOMContentLoaded', () => setTimeout(() => Home.refresh(), 50));
 })(window);
