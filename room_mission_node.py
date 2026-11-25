@@ -201,3 +201,218 @@ class RosTransport:
         return result
 
 
+class MissionNode(Node):
+    def __init__(self, args):
+        # Simulation time: Gazebo and PX4 run in lockstep, and under load the simulation ran at 0.26-0.43x real
+        # time. On the wall clock, legs then "timed out" while flying normally, measured pace and the battery were a
+        # third of the truth, and rooms failed (Gazebo deploys 2026-11-24). Timers run on it too.
+        super().__init__('room_mission', parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, True)])
+        self.fleet = [f'drone{i}' for i in range(1, args.drones + 1)]
+        self.transport = RosTransport(self, self.fleet)
+        self.mode = args.mode
+        control = None
+        if self.mode == 'explore':
+            self.runner = self.explore_runner(args)
+            control = self.runner.mc
+            label = f'exploration, {self.runner.targets_total} hidden targets{" (full search)" if args.full_search else ""}'
+        else:
+            grid = rm.load_world(Path(args.world), altitude=args.altitude)
+            rooms = [r.strip() for r in args.rooms.split(',')] if args.rooms != 'all' else 'all'
+            if args.deployment:
+                from fleet_deploy import DeployedControl
+                control = DeployedControl.from_file(Path(args.deployment), self.fleet, grid)
+                self.get_logger().info(f'deployed fleet plan from {args.deployment}: hazard rooms {control.hazards}')
+            self.runner = MissionRunner(grid, rooms, self.fleet, self.transport, run_id=args.run_id,
+                                        out_dir=Path(args.out), mission_control=control, clock=self.sim_seconds)
+            label = f'{len(self.runner.task_room)} rooms'
+        self.started = False
+        self.hazard_pub = self.create_publisher(MarkerArray, '/room_mission/hazards', 1)
+        if control is not None:
+            self.create_timer(2.0, self.publish_hazards)
+        self.coverage_pub = self.create_publisher(MarkerArray, '/room_mission/coverage', 1)
+        self.status_pub = self.create_publisher(String, '/room_mission/status', 10)
+        self.layer = args.layer
+        self.create_timer(0.5, self.tick)
+        if self.mode == 'rooms':
+            self.create_timer(2.0, self.publish_coverage)
+        self.last_notes = 0
+        self.get_logger().info(f'mission {args.run_id}: {label}, fleet {", ".join(self.fleet)}, record {args.out}')
+
+    def explore_runner(self, args):
+        """The exploration mission and its inputs: the SLAM map, the lidar scans and the detector's boxes."""
+        from explore_runner import ExploreRunner
+        from target_map import camera_from_sdf
+        environment, control = None, None
+        if args.deployment:
+            # The simulated environment (hazard rooms, the battery model's regions): never used for planning.
+            from fleet_deploy import DeployedControl
+            environment = rm.load_world(Path(args.world), altitude=args.altitude)
+            control = DeployedControl.from_file(Path(args.deployment), self.fleet, environment)
+            self.get_logger().info(f'deployed fleet plan from {args.deployment}: roles, risk profiles; hazards are '
+                                   'learned on entering them')
+        total = args.targets if args.targets is not None else count_targets(Path(args.world))
+        runner = ExploreRunner(self.fleet, self.transport, run_id=args.run_id, out_dir=Path(args.out),
+                               clock=self.sim_seconds, targets_total=total, full_search=args.full_search,
+                               mission_control=control, environment=environment)
+        runner.set_camera(camera_from_sdf(ROOT / 'px4_demo' / 'drone.sdf'))     # the drone's own camera
+        latched = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
+                             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(PointCloud2, '/octomap_point_cloud_centers', self.on_octomap, latched)
+        from drone_measurements.msg import Keyframe
+        self.create_subscription(Keyframe, '/map_scan', self.on_scan, 10)
+        self.create_subscription(String, '/mission_live/detections', self.on_detections, 10)
+        return runner
+
+    def on_octomap(self, msg):
+        cells = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'))
+        self.runner.on_octomap(np.asarray(cells, float).reshape(-1, 3))
+
+    def on_scan(self, msg):
+        """A lidar scan (base frame), placed with the drone's own pose at its stamp: its rays mark empty space."""
+        if msg.robot_id not in self.fleet:
+            return
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        pose = self.transport.pose_at(msg.robot_id, stamp)     # scans arrive late: not the current pose
+        if pose is None:
+            return
+        px, py, pz, yaw = pose
+        c, s = math.cos(yaw), math.sin(yaw)
+        rotation = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])    # level: PX4 holds tilt under ~5 deg
+        points = np.asarray(point_cloud2.read_points_numpy(msg.downsampled_cloud, field_names=('x', 'y', 'z')),
+                            float).reshape(-1, 3)
+        self.runner.on_scan((px, py), points @ rotation.T + np.array([px, py, pz]))
+
+    def on_detections(self, msg):
+        try:
+            d = json.loads(msg.data)
+        except ValueError:
+            return
+        uav = d.get('drone')
+        if uav not in self.fleet:
+            return
+        stamp = float(d.get('stamp', 0.0))
+        pose = self.transport.pose_at(uav, stamp)
+        self.runner.on_detections(uav, stamp, pose, d.get('boxes', []), int(d.get('w', 0)), int(d.get('h', 0)))
+
+    def sim_seconds(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def tick(self):
+        if not self.started:
+            if self.sim_seconds() <= 0.0:
+                return                     # no /clock yet
+            self.runner.t0 = self.sim_seconds()   # mission time starts with the simulation clock
+            self.started = True
+        self.runner.tick()
+        summary = self.runner.summary()
+        notes = self.runner.notes
+        for note in notes[self.last_notes:]:
+            self.get_logger().info(note['note'])
+        self.last_notes = len(notes)
+        self.status_pub.publish(String(data=json.dumps({k: summary[k] for k in ('t', 'finished', 'tasks')})))
+        if self.runner.finished and not getattr(self, 'announced', False):
+            self.announced = True
+            if self.mode == 'explore':
+                t = summary['targets']
+                self.get_logger().info(f'MISSION FINISHED: {t["found_count"]} of {t["total"]} targets found, '
+                                       f'{summary["explore"]["searched_m2"]} m^2 searched. Stop the launch to end '
+                                       'the simulation.')
+                return
+            done = sum(t['status'] == 'completed' for t in summary['tasks'])
+            self.get_logger().info(f'MISSION FINISHED: {done}/{len(summary["tasks"])} rooms searched. '
+                                   'Drones hover where they finished; stop the launch to end the simulation.')
+
+    def publish_hazards(self):
+        """Hazard rooms of the deployed plan in RViz: shaded by level once revealed, outlined before."""
+        mc = self.runner.mc
+        grid = self.runner.grid if self.mode == 'rooms' else self.runner.env
+        markers = []
+        for room, level in mc.hazards.items():
+            (x0, y0), (x1, y1) = grid.regions[room]['bounds']
+            marker = Marker()
+            marker.header.frame_id = 'map'
+            marker.ns, marker.id, marker.type, marker.action = 'hazard', room, Marker.CUBE, Marker.ADD
+            marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = (x0 + x1) / 2, (y0 + y1) / 2, 0.02
+            marker.pose.orientation.w = 1.0
+            marker.scale.x, marker.scale.y, marker.scale.z = x1 - x0, y1 - y0, 0.03
+            seen = room in mc.revealed
+            marker.color = ColorRGBA(r=1.0, g=0.55 - 0.15 * level, b=0.1, a=(0.15 + 0.12 * level) if seen else 0.08)
+            markers.append(marker)
+        for k, incident in enumerate(mc.incidents):
+            if incident['room'] is None:
+                continue
+            (x0, y0), (x1, y1) = grid.regions[incident['room']]['bounds']
+            marker = Marker()
+            marker.header.frame_id = 'map'
+            marker.ns, marker.id, marker.type, marker.action = 'failure', k, Marker.TEXT_VIEW_FACING, Marker.ADD
+            marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = (x0 + x1) / 2, (y0 + y1) / 2, 2.2
+            marker.pose.orientation.w = 1.0
+            marker.scale.z = 0.4
+            marker.text = f"{incident['uav']} FAILED ({'investigated' if incident['resolved'] else 'not investigated'})"
+            marker.color = ColorRGBA(r=0.9, g=0.1, b=0.1, a=1.0)
+            markers.append(marker)
+        self.hazard_pub.publish(MarkerArray(markers=markers))
+
+    def publish_coverage(self):
+        markers = []
+        for room, coverage in self.runner.coverage.items():
+            m = coverage.map
+            cells = [i for i in range(len(m.xyz)) if m.free[i] and m.indices[i][2] == self.layer]
+            marker = Marker()
+            marker.header.frame_id = 'map'
+            marker.ns, marker.id, marker.type, marker.action = f'room{room}', room, Marker.CUBE_LIST, Marker.ADD
+            marker.pose.orientation.w = 1.0
+            marker.scale.x = marker.scale.y = m.step * 0.6
+            marker.scale.z = 0.02
+            for i in cells:
+                x, y, z = m.xyz[i]
+                marker.points.append(Point(x=float(x), y=float(y), z=0.05))
+                r, g, b = SEEN if coverage.obs.checked[i] else UNSEEN
+                marker.colors.append(ColorRGBA(r=r, g=g, b=b, a=0.7))
+            markers.append(marker)
+        self.coverage_pub.publish(MarkerArray(markers=markers))
+
+
+def count_targets(world: Path) -> int:
+    """How many targets are hidden: the one thing the exploration mission is told about the world."""
+    import xml.etree.ElementTree as ET
+    return sum(1 for m in ET.parse(world).getroot().iter('model') if m.get('name', '').startswith('target_'))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--world', required=True)
+    parser.add_argument('--drones', type=int, default=3)
+    parser.add_argument('--rooms', default='all', help='"all" or comma-separated: bedroom, kitchen 2, 7, ...')
+    parser.add_argument('--altitude', type=float, default=rm.SEARCH_ALTITUDE_M)
+    parser.add_argument('--layer', type=int, default=1, help="coverage layer shown in RViz (Fan's middle layer)")
+    parser.add_argument('--run-id', default=time.strftime('mission-%Y%m%dT%H%M%S'))
+    parser.add_argument('--out', default=None)
+    parser.add_argument('--mode', choices=('explore', 'rooms'), default='rooms',
+                        help='explore: unknown building, from the SLAM map; rooms: room tasks on the generated world')
+    parser.add_argument('--full-search', action='store_true',
+                        help='explore: search every reachable space instead of stopping when all targets are found')
+    parser.add_argument('--targets', type=int, default=None, help='explore: hidden targets (default: count in --world)')
+    parser.add_argument('--deployment', default=None,
+                        help='fleet plan deployment JSON (Fleet Coordination page): roles, risk profiles and rules')
+    args = parser.parse_args(argv)
+    args.out = args.out or str(ROOT / 'mission_runs' / 'missions' / args.run_id)
+    # Explicit domain: never inherit a value changed by an imported module (see room_mission.py).
+    rclpy.init(domain_id=int(os.environ.get('ROS_DOMAIN_ID', '0')))
+    node = MissionNode(args)
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.runner.write_record()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
