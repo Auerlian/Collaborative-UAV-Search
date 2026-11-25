@@ -395,6 +395,65 @@ class ExploreRunner:
         with self.map.lock:      # choose on one version of the map
             return self._choose_on_map(drone, now, xyz)
 
+    def _choose_on_map(self, drone, now, xyz):
+        field = self.map.costs_from(xyz[:2])
+        if field is None:
+            return None
+        role = self._role(drone.id)
+        if self.mc is not None and role == 'investigator':
+            for k in self.mc.open_incidents_for(drone.id):
+                if k in self.incident_xy:
+                    self.mc.incidents[k]['assigned'] = drone.id
+                    spot = self._standoff(field, self.incident_xy[k])
+                    if spot is not None:
+                        return Goal(self._id('investigate'), 'investigate', spot,
+                                    title=f'Investigate {self.mc.incidents[k]["uav"]}', incident=k)
+        exclude = self._excluded(drone, now)
+        speed = self._speed(drone.id, 'search')
+        options = []
+        verify = self._verify_goal(drone, field, exclude, speed)
+        if verify is not None:
+            options.append(verify)
+        if role != 'investigator' or (self.mc is not None and self.mc.plan.rules.idle_investigators_search):
+            for f in self.map.frontiers():
+                c = self.map.cell(f['xy'])
+                if not self.map.inside(c) or not math.isfinite(field[0][c]) or exclude(f['xy']):
+                    continue
+                gain = min(f['cells'], 40) * ex.RES * 3.0          # m^2 the lidar is likely to open up
+                # Hunting targets, unseen space matters most: the drones cannot find what they have not mapped.
+                weight = 2.0 if role == 'explorer' else (1.0 if self.full_search else 1.5)
+                score = gain / (field[0][c] / speed + 5.0) * weight
+                options.append((score, Goal(self._id('explore'), 'explore', f['xy'],
+                                            title=f'Explore {self._compass(f["xy"])} frontier', gain=gain)))
+        if role != 'explorer' and (self.mc is None or self.mc.working(drone.id)):
+            claimed = [(d.goal.xy, d.goal.yaw) for d in self.drones.values()
+                       if d is not drone and d.goal is not None and d.goal.kind == 'search']
+            view = self.map.best_view(field, claimed=claimed, exclude=exclude, speed=speed, dwell=self._dwell(drone.id),
+                                      min_gain=ex.MIN_GAIN_M2 if self.full_search else TARGET_MIN_VIEW_M2)
+            if view is not None:
+                xy, yaw, gain, cost = view
+                score = gain / (cost / speed + self._dwell(drone.id) + 5.0) * (2.0 if role == 'finder' else 1.0)
+                options.append((score, Goal(self._id('search'), 'search', xy, yaw,
+                                            title=f'Search {self._compass(xy)} floor', gain=gain)))
+        if not options:
+            if role == 'investigator' and not (self.mc is not None and self.mc.plan.rules.idle_investigators_search):
+                return None
+            return self._approach_goal(drone, field, exclude)
+        return max(options, key=lambda o: o[0])[1]
+
+    def _home_nearest(self, drone, xyz):
+        """Still no route home: fly to the reachable place nearest home and land there (or land here)."""
+        with self.map.lock:
+            field = self.map.costs_from(xyz[:2])
+            others = [d.goal.xy for d in self.drones.values() if d is not drone and d.goal is not None]
+            others += [d.last_xyz[:2] for d in self.drones.values() if d is not drone and d.landed and d.last_xyz]
+            near = self.map.nearest_reachable(field, drone.home, avoid=others) if field is not None else None
+        here = math.dist(xyz[:2], drone.home)
+        if near is None or near[1] > here - 1.0:
+            return Goal(self._id('home'), 'home', (float(xyz[0]), float(xyz[1])),
+                        title=f'Land here: no route home ({self.map.why})')
+        return Goal(self._id('home'), 'home', near[0], title=f'Return as near base as it can ({near[1]:.1f} m away)')
+
     def _advance(self, drone, now, pose):
         if self.mc is not None and not self.mc.active(drone.id) and self.mc.drones[drone.id].state != 'landed':
             return
