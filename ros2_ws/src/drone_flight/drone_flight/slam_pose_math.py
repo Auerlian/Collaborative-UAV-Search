@@ -1,5 +1,7 @@
 """ROS-independent transform helpers used by the SLAM pose adapter."""
 
+from collections import deque
+
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -75,3 +77,30 @@ def wrap_angle(a: float) -> float:
     return float((a + np.pi) % (2.0 * np.pi) - np.pi)
 
 
+class HeadingOffset:
+    """
+    SLAM's map heading minus PX4's, learned while SLAM agrees with PX4's position (a robust median).
+
+    Gazebo run 111826 (all three drones): PX4's heading was a steady -5.4, -5.7 and -5.1 deg off the map
+    (spread 0.4 deg) while a healthy SLAM was within 0.3 deg. Every lidar scan and camera sighting placed with
+    PX4's heading was turned by that much: 0.5 m at 5 m, walls doubled and seen-empty space through walls.
+    """
+
+    WINDOW = 80
+    MIN_SAMPLES = 8
+    MAX_SAMPLE_RAD = np.radians(20.0)   # SLAM further off than this has diverged: no sample
+
+    def __init__(self):
+        self.samples = deque(maxlen=self.WINDOW)
+
+    def add(self, slam_yaw: float, px4_yaw: float) -> bool:
+        sample = wrap_angle(float(slam_yaw) - float(px4_yaw))
+        if abs(sample) > self.MAX_SAMPLE_RAD:
+            return False
+        self.samples.append(sample)
+        return True
+
+    def value(self, default: float = 0.0) -> float:
+        if len(self.samples) < self.MIN_SAMPLES:
+            return float(default)
+        return float(np.median(self.samples))

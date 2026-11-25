@@ -122,12 +122,46 @@ class FloorEnvelope:
 
 
 
+def yaw_turned(q_xyzw, ned_heading_change):
+    """Return the orientation turned about map z by a PX4 heading change (NED, clockwise)."""
+    turn = Rotation.from_euler('z', -float(ned_heading_change))
+    return (turn * Rotation.from_quat(q_xyzw)).as_quat()
 
 
 def _transform_matrix(message: TransformStamped):
     t = message.transform.translation
     q = message.transform.rotation
     return transform_matrix([t.x, t.y, t.z], [q.x, q.y, q.z, q.w])
+
+
+def heading_offset(node) -> float:
+    """The node's learned PX4 heading offset (radians; 0 until learned)."""
+    learned = getattr(node, 'heading_offset', None)
+    return learned.value() if learned is not None else 0.0
+
+
+def learn_heading_offset(self, map_to_base, tilt) -> None:
+    """
+    Learn SLAM's heading minus PX4's while SLAM is healthy: level, where PX4 says the drone is (0.3 m), and
+    the drone not turning (SLAM's pose is ~1 s late).
+    """
+    history = self.__dict__.get('heading_history')
+    position = self.latest_px4_position
+    if (self.latest_px4_heading is None or position is None or not history or tilt > MAX_TILT_DEG
+            or np.hypot(map_to_base[0, 3] - position[0], map_to_base[1, 3] - position[1]) > 0.3):
+        return
+    now = time.monotonic()
+    recent = [h for t, h in history if now - t <= 1.5]
+    if len(recent) < 2 or max(abs(wrap_angle(h - recent[-1])) for h in recent) > np.radians(3.0):
+        return
+    slam_yaw = Rotation.from_matrix(map_to_base[:3, :3]).as_euler('ZYX')[0]
+    offsets = self.__dict__.setdefault('heading_offset', HeadingOffset())
+    before = len(offsets.samples)
+    offsets.add(slam_yaw, px4_map_yaw(self.latest_px4_heading))
+    if before < HeadingOffset.MIN_SAMPLES <= len(offsets.samples):
+        if hasattr(self, 'get_logger'):
+            self.get_logger().info(f'PX4 heading is {np.degrees(offsets.value()):+.1f} deg off the map (learned from '
+                               'SLAM): corrected from now on')
 
 
 class SlamPoseAdapter(Node):
@@ -278,6 +312,9 @@ class SlamPoseAdapter(Node):
             result.pose.covariance[14] = px4_position_variance[2]
         result.twist = msg.twist
         self.publisher.publish(result)
+        # For the PX4-rate poses in between (see on_px4_local_position).
+        self.last_slam = (np.asarray(q, dtype=float), self.latest_px4_heading, time.monotonic(),
+                          list(result.pose.covariance))
 
     def on_px4_local_position(self, msg):
         self.px4_position_received_monotonic = time.monotonic()
@@ -302,6 +339,35 @@ class SlamPoseAdapter(Node):
             sigma * sigma if np.isfinite(sigma) and sigma > 0 else 0.25
             for sigma in (eph, eph, epv)
         )
+        self.publish_between_slam_poses()
+
+    def publish_between_slam_poses(self):
+        """
+        Publish a pose at PX4's rate: its position, and SLAM's last orientation turned by its heading.
+
+        Poses at SLAM's rate came every ~0.4 s on the ThinkBook (light lidar): 0.4 m stale at 1 m/s,
+        so the drones were held to 0.3 m/s. With PX4 height fusion the position is PX4's anyway.
+        """
+        last = getattr(self, 'last_slam', None)
+        now = time.monotonic()
+        if (last is None or self.latest_px4_position is None or self.latest_px4_heading is None
+                or getattr(self, 'px4_rate_period', PX4_RATE_POSE_PERIOD_S) <= 0
+                or now - getattr(self, 'last_px4_rate_publish', 0.0) < self.px4_rate_period):
+            return
+        _, _, _, covariance = last
+        q = level_quaternion_from_px4_heading(self.latest_px4_heading, heading_offset(self))
+        result = Odometry()
+        result.header.stamp = self.get_clock().now().to_msg()
+        result.header.frame_id = self.map_frame
+        result.child_frame_id = self.base_frame
+        result.pose.pose.position.x, result.pose.pose.position.y, result.pose.pose.position.z = map(
+            float, self.latest_px4_position)
+        (result.pose.pose.orientation.x, result.pose.pose.orientation.y,
+         result.pose.pose.orientation.z, result.pose.pose.orientation.w) = map(float, q)
+        result.pose.covariance = covariance
+        self.publisher.publish(result)
+        self.last_px4_rate_publish = now
+
     def on_floor_height(self, msg):
         """Learn PX4's height bias from base_link's height above the floor in a lidar scan."""
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
