@@ -64,7 +64,7 @@ DRONE_NAME = re.compile(r"drone\d{1,2}")
 MILLIS = re.compile(r"\d{1,12}")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".json": "application/json", ".jsonl": "application/x-ndjson",
-         ".xyz32": "application/octet-stream", ".png": "image/png", ".jpg": "image/jpeg"}
+         ".xyz32": "application/octet-stream", ".png": "image/png", ".jpg": "image/jpeg", ".css": "text/css; charset=utf-8"}
 # The only files the page may load from the checkout.
 STATIC = {
     "/": "mission_dashboard.html",
@@ -73,7 +73,10 @@ STATIC = {
     "/dashboard_map.js": "dashboard_map.js",
     "/dashboard_view.js": "dashboard_view.js",
     "/dashboard_home.js": "dashboard_home.js",
+    "/dashboard_coordination.js": "dashboard_coordination.js",
     "/dashboard_lab.js": "dashboard_lab.js",
+    "/dashboard_live.js": "dashboard_live.js",
+    "/dashboard_arcade.css": "dashboard_arcade.css",
     "/viewer_fixtures/recovery-demo.jsonl": "viewer_fixtures/recovery-demo.jsonl",
     "/viewer_fixtures/clearance-race-demo.json": "viewer_fixtures/clearance-race-demo.json",
 }
