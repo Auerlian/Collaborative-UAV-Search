@@ -391,7 +391,10 @@ def main():
                     px4_env['PX4_SIM_MODEL'] = args.drone_type
                     command = [str(px4_dir / 'build' / 'px4_sitl_default' / 'bin' / 'px4'),
                                '-i', str(instance)]
-                processes.append(subprocess.Popen(command, cwd=px4_dir, env=px4_env))
+                # stdin: a pipe that stays open and is never written. With Mission Control's closed stdin, PX4's
+                # pxh shell read EOF in a loop and printed its prompt millions of times: 10-130 GB of
+                # px4_fleet.log per run (ThinkBook, 2026-11-24).
+                processes.append(subprocess.Popen(command, cwd=px4_dir, env=px4_env, stdin=subprocess.PIPE))
 
             print(f'Started {args.drones} drone(s) with PX4 ({args.drone_type}). Ctrl+C closes the simulation.', flush=True)
             px4_param_bin = px4_dir / 'build' / 'px4_sitl_default' / 'bin' / 'px4-param'
