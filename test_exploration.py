@@ -155,3 +155,91 @@ class ExploreMapTest(unittest.TestCase):
         m2.set_occupied(self.world.octomap() + ghost)
         self.assertIsNone(m2.route(m2.costs_from((2.0, 2.0)), (9.0, 2.0)))
 
+    def test_a_doorway_the_octomap_maps_narrow_is_still_flown_slowly(self):
+        # 0.2 m OctoMap cells overstate the jambs: this 1.0 m door is mapped 0.6 m wide (Gazebo run 050941).
+        for xy in ((5.0, 2.0), (7.0, 2.0), (9.0, 2.0)):
+            sense(self.m, self.world, xy)
+        self.m.set_occupied(self.world.octomap() + [(6.1, 1.7, 1.1)])
+        route = self.m.route(self.m.costs_from((2.0, 2.0)), (9.0, 2.0))
+        self.assertIsNotNone(route, self.m.why)
+        self.assertTrue(any(route.narrow))
+
+    def test_a_door_the_octomap_maps_too_narrow_is_flown_on_its_true_centre_line(self):
+        for xy in ((5.0, 2.0), (7.0, 2.0), (9.0, 2.0)):
+            sense(self.m, self.world, xy)
+        jambs = [(6.1, 1.7, 1.1), (6.1, 2.3, 1.1)]           # mapped 0.4 m wide; the lidar's own hits show 1.0 m
+        self.m.set_occupied(self.world.octomap() + jambs)
+        route = self.m.route(self.m.costs_from((2.0, 2.0)), (9.0, 2.0))
+        self.assertIsNotNone(route, self.m.why)
+        crossing = [q for q in route.points if 5.0 < q[0] < 7.0]
+        self.assertTrue(crossing and all(abs(q[1] - 2.0) < 0.06 for q in crossing), route.points)
+
+    def test_a_gap_too_narrow_for_the_drone_is_never_flown(self):
+        world = SimWorld(extra=[(5.95, 1.5, 6.05, 1.65), (5.95, 2.35, 6.05, 2.5)])    # the door narrowed to 0.7 m
+        m = ex.ExploreMap()
+        for xy in ((2.0, 2.0), (5.0, 2.0)):
+            sense(m, world, xy)
+        self.assertIsNone(m.route(m.costs_from((2.0, 2.0)), (8.0, 2.0)))
+
+    def test_routes_keep_clear_of_walls_except_on_the_door_line(self):
+        for xy in ((2.0, 3.0), (5.0, 2.0), (7.0, 2.0), (9.0, 1.0), (11.0, 3.0)):
+            sense(self.m, self.world, xy)
+        route = self.m.route(self.m.costs_from((1.0, 3.3)), (11.0, 0.7))
+        self.assertIsNotNone(route, self.m.why)
+        prev = (1.0, 3.3)
+        for q, narrow in zip(route.points, route.narrow):
+            for t in np.linspace(0, 1, 40):
+                x, y = prev[0] + (q[0] - prev[0]) * t, prev[1] + (q[1] - prev[1]) * t
+                gap = min(math.hypot(max(b[0] - x, 0, x - b[2]), max(b[1] - y, 0, y - b[3])) for b in self.world.boxes)
+                if not narrow and not (5.0 < x < 7.0 and abs(y - 2.0) < 0.1):
+                    self.assertGreaterEqual(gap, 0.5, f'leg {prev}->{q} passes {gap:.2f} m from a wall')
+            prev = q
+
+    def test_a_doorway_is_flown_square_through_its_true_centre(self):
+        # The OctoMap overstates the lower jamb (mapped gap 1.8-2.4 m, centre 2.1); the door is really 1.5-2.5 m.
+        for xy in ((4.0, 3.0), (5.0, 2.0), (7.0, 2.0), (8.5, 1.0), (9.0, 2.0)):
+            sense(self.m, self.world, xy)
+        self.m.set_occupied(self.world.octomap() + [(6.1, 1.7, 1.1)])
+        centre, normal, width = self.m.door_at((6.0, 2.1))
+        self.assertLess(abs(centre[1] - 2.0), 0.06, centre)
+        self.assertLess(abs(abs(normal[0]) - 1.0), 0.05, normal)
+        self.assertLess(abs(width - 1.0), 0.15, width)
+        route = self.m.route(self.m.costs_from((4.0, 3.2)), (8.6, 0.9))      # crossing at an angle
+        self.assertIsNotNone(route, self.m.why)
+        before = [q for q in route.points if 4.9 < q[0] < 5.6]
+        after = [q for q in route.points if 6.4 < q[0] < 7.1]
+        self.assertTrue(before and after, route.points)
+        a, e = before[-1], after[0]
+        self.assertEqual(route.points.index(e), route.points.index(a) + 1, 'straight from the approach point through the door')
+        door_x = centre[0]
+        self.assertLess(abs(a[0] - (door_x - 0.8)), 0.06, f'approach point not 0.8 m before the door: {route.points}')
+        self.assertLess(abs(e[0] - (door_x + 0.8)), 0.06, f'exit point not 0.8 m past the door: {route.points}')
+        for q in (a, e):
+            self.assertLess(abs(q[1] - 2.0), 0.06, f'door leg off centre: {route.points}')
+        self.assertTrue(route.narrow[route.points.index(e)])
+
+    def test_frontier_goals_keep_clear_of_a_wall_not_yet_mapped(self):
+        # The wall between the rooms (x = 6) is not in the OctoMap yet: it is unknown space, not free space.
+        m = ex.ExploreMap()
+        m.add_scan((2.0, 2.0), self.world.scan((2.0, 2.0)))
+        m.set_occupied([c for c in self.world.octomap() if c[0] < 5.5])
+        m.add_body((2.0, 2.0))
+        fronts = m.frontiers()
+        self.assertTrue(fronts)
+        d = m.derived()
+        for f in fronts:
+            self.assertGreaterEqual(d['unknown_clear'][m.cell(f['xy'])], 0.35, f)
+            if 4.0 < f["xy"][0] < 6.0:
+                self.assertLess(f['xy'][0], 5.95 - 0.3, f'goal {f} is too close to the unmapped wall at x = 5.95')
+
+    def test_a_drone_off_the_door_centre_line_realigns_before_crossing(self):
+        for xy in ((4.0, 3.0), (5.0, 2.0), (7.0, 2.0), (8.5, 1.0), (9.0, 2.0)):
+            sense(self.m, self.world, xy)
+        centre, _, _ = self.m.door_at((6.0, 2.0))
+        start = (centre[0] - 0.8, centre[1] + 0.2)       # at the approach point, 0.2 m off the centre line
+        route = self.m.route(self.m.costs_from(start), (8.6, 2.0))
+        self.assertIsNotNone(route, self.m.why)
+        first = route.points[0]
+        self.assertLess(abs(first[1] - centre[1]), 0.06, f'should line up on the door first: {route.points}')
+        self.assertLess(abs(first[0] - (centre[0] - 0.8)), 0.06, route.points)
+
