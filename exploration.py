@@ -472,6 +472,33 @@ class ExploreMap:
         self._graph_cache = (self.version, graph, ok, flat)
         return graph, ok, flat
 
+    def dump(self, path, **extra) -> None:
+        """Save the planner's layers (for working out why a route was not found) as a compressed .npz."""
+        with self.lock:
+            d = self.derived()
+            np.savez_compressed(path, k0=self.k0, res=RES, seen=self.seen, occ=d['occ'], ghost=self.ghost,
+                                flown=self.flown, searched=self.searched, clearance=d['clearance'].astype(np.float32),
+                                flyable=self.flyable(d), frontier=d['frontier'], why=self.why,
+                                hit_x=self.hit_x, hit_y=self.hit_y, hit_n=self.hit_n,
+                                **{k: np.asarray(v) for k, v in extra.items()})
+
+    def _same(self, field) -> bool:
+        return field[0].shape == self.occ.shape and bool((field[3] == self.k0).all())
+
+    @staticmethod
+    def _nearest_ok(ok, cell, max_cells: int = 12):
+        best = None
+        for r in range(1, max_cells + 1):
+            for i in range(cell[0] - r, cell[0] + r + 1):
+                for j in range(cell[1] - r, cell[1] + r + 1):
+                    if 0 <= i < ok.shape[0] and 0 <= j < ok.shape[1] and ok[i, j]:
+                        dd = (i - cell[0]) ** 2 + (j - cell[1]) ** 2
+                        if best is None or dd < best[0]:
+                            best = (dd, (i, j))
+            if best:
+                return best[1]
+        return None
+
     def route(self, field, goal_xy) -> Route | None:
         """The route to goal_xy from a costs_from() field: corner points, legs at most MAX_LEG_M, doorways marked."""
         with self.lock:
@@ -542,3 +569,85 @@ class ExploreMap:
         return Route(points, flags, float(cost[goal]), single)
 
     # ----- risk zones -----
+    def _line_ok(clearance, a, b, need):
+        n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1])) * 2) + 1
+        for k in range(n + 1):
+            t = k / n
+            c = (int(round(a[0] + (b[0] - a[0]) * t)), int(round(a[1] + (b[1] - a[1]) * t)))
+            if clearance[c] < need - 1e-9:
+                return False
+        return True
+
+    def best_view(self, field, claimed=(), exclude=None, speed: float = 0.5, dwell: float = 4.0,
+                  min_gain: float = MIN_GAIN_M2):
+        """
+        The viewpoint (xy, yaw, gain m2, cost m) that shows the most unsearched floor per second of flying and
+        looking, among reachable cells on a VIEW_SPACING_M lattice. claimed: [(xy, yaw)] teammates' viewpoints,
+        whose floor is not counted again; exclude(xy) -> True for places this drone may not go.
+        """
+        cost = field[0]
+        with self.lock:
+            if not self._same(field):
+                return None
+            d = self.derived()
+            target = d['free'] & ~self.searched
+            for xy, yaw in claimed:
+                c = self.cell(xy)
+                k = int(round((yaw + math.pi) / (2 * math.pi) * CAM_YAWS)) % CAM_YAWS
+                fi, fj, li, lj = self.view_prints[k]
+                vis = self._visible(c, fi, fj, li, lj)
+                ci, cj = c[0] + fi[vis], c[1] + fj[vis]
+                target[ci, cj] = False
+            if not target.any():
+                return None
+            step = int(round(VIEW_SPACING_M / RES))
+            cand = np.zeros_like(target)
+            cand[::step, ::step] = True
+            cand &= np.isfinite(cost) & (d['clearance'] >= VIEW_CLEARANCE_M)
+            # Only where there is unsearched floor in range.
+            near = ndimage.binary_dilation(target, iterations=int(CAM_FAR_M / RES / 2)) if target.any() else target
+            cand &= near
+            best = None
+            cells = np.argwhere(cand)
+            cells = cells[np.argsort(cost[cand])][:VIEW_CANDIDATES]       # the nearest ones
+            for c in map(tuple, cells):
+                xy = self.centre(c)
+                if exclude is not None and exclude(xy):
+                    continue
+                for k, (fi, fj, li, lj) in enumerate(self.view_prints):
+                    vis = self._visible(c, fi, fj, li, lj)
+                    ci, cj = c[0] + fi[vis], c[1] + fj[vis]
+                    gain = float(target[ci, cj].sum()) * (2 * RES) ** 2
+                    if gain < min_gain:
+                        continue
+                    score = gain / (cost[c] / max(speed, 0.1) + dwell + 5.0)
+                    if best is None or score > best[0]:
+                        best = (score, xy, -math.pi + 2 * math.pi * k / CAM_YAWS, gain, float(cost[c]))
+            return None if best is None else best[1:]
+
+    # ----- for Mission Control -----
+    def snapshot(self, step: int = 2) -> dict:
+        """The map at step*RES resolution: codes 0 unknown, 1 seen empty, 2 searched, 3 frontier, 4 occupied
+        (a coarse cell takes its highest code, so obstacles are never hidden)."""
+        with self.lock:
+            d = self.derived()
+            code = np.zeros(self.occ.shape, np.uint8)
+            code[d['free']] = 1
+            code[d['free'] & self.searched] = 2
+            code[d['frontier']] = 3
+            code[d['occ']] = 4
+            h, w = code.shape[0] // step * step, code.shape[1] // step * step
+            coarse = code[:h, :w].reshape(h // step, step, w // step, step).max(axis=(1, 3))
+            r = self.risk()
+            level = r['level'][:h, :w].reshape(h // step, step, w // step, step).max(axis=(1, 3))
+            # The kind of the most serious zone in each coarse cell (kind codes rank by level, then as listed).
+            rank = np.zeros(r['kind'].shape, np.int16)
+            for k, lvl in RISK_LEVEL.items():
+                rank[r['kind'] == k] = lvl * 10 + (10 - k)
+            top = rank[:h, :w].reshape(h // step, step, w // step, step).max(axis=(1, 3))
+            kind = np.where(top > 0, 10 - top % 10, 0)
+            return {'origin': [float(self.k0[0] * RES), float(self.k0[1] * RES)], 'res': RES * step,
+                    'shape': list(coarse.shape), 'codes': ''.join(map(str, coarse.ravel().tolist())),
+                    'risk': ''.join(map(str, level.ravel().tolist())), 'kind': ''.join(map(str, kind.ravel().tolist())),
+                    'kinds': {str(k): v for k, v in RISK_KINDS.items()},
+                    'incidents': [[round(x, 2), round(y, 2)] for x, y in self.incidents]}
