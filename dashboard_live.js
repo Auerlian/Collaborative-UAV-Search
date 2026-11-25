@@ -273,3 +273,264 @@
     // Layout (one screen, nothing scrolls on a desktop): a header, the mission strip (status, clock, the four
     // numbers, controls), then the drones, targets and log on the left, the four map views in the middle and the
     // drone cameras on the right.
+    build() {
+      const p = this.parts = {};
+      p.toasts = h('div', {class: 'toast-zone', 'aria-live': 'polite'});
+      p.conn = h('span', {class: 'conn'}, h('i', {}), h('span', {}, 'Connecting'));
+      const top = h('header', {class: 'mc-top'},
+        h('a', {class: 'mc-brand', href: '#/home', title: 'Back to the launch screen'}, svgBox(ICON_DRONE, 'mc-logo'), 'Mission Control'),
+        h('span', {class: 'mc-sub'}, 'Real-time mission monitoring and control'),
+        h('span', {class: 'grow'}), h('a', {class: 'mc-home', href: '#/home'}, '← Launch screen'), p.conn);
+      // Mission strip
+      p.badge = h('span', {class: 'live-badge'}, h('i', {}), 'LIVE');
+      p.runLine = h('span', {class: 'run-line'}, '');
+      const stat = (icon, label) => { const value = h('b', {}, '—'); const name = h('span', {}, label);
+        return {el: h('div', {class: 'stat'}, h('span', {class: 'stat-ico', 'aria-hidden': 'true'}, icon), h('div', {}, name, value)), value, name}; };
+      p.stats = {time: stat('◷', 'Mission Time'), area: stat('◫', 'Area Explored'), targets: stat('◎', 'Targets Found'), risks: stat('⚠', 'Risks Detected')};
+      p.pause = h('button', {class: 'mc-btn', type: 'button', onclick: () => this.togglePause()}, '❚❚ Pause');
+      p.stop = h('button', {class: 'mc-btn danger', type: 'button', onclick: () => this.stopMission()}, '■ Stop');
+      p.recSelect = h('select', {class: 'mc-select', 'aria-label': 'Replay a recorded mission', onchange: () => { const v = p.recSelect.value; root.MCApp.go(v ? `#/live/${encodeURIComponent(v)}` : '#/live'); }});
+      const strip = h('section', {class: 'mc-strip'},
+        h('div', {class: 'strip-id'}, svgBox(ICON_BUILDING, 'strip-art'), p.badge,
+          h('div', {class: 'strip-title'}, h('h1', {}, 'Final Mission'), p.runLine)),
+        h('div', {class: 'strip-stats'}, Object.values(p.stats).map((x) => x.el)),
+        h('div', {class: 'strip-actions'}, p.pause, p.stop, p.recSelect,
+          h('a', {class: 'mc-btn primary', href: '#/demo/combined'}, '⚙ Mission Settings')));
+      // Left column
+      p.droneList = h('div', {class: 'drone-list'});
+      p.droneCards = {};
+      p.tFound = h('b', {}, '—'); p.tLeft = h('b', {}, '—'); p.tBar = h('i', {});
+      p.log = h('ol', {class: 'log'});
+      const left = h('aside', {class: 'mc-col'}, p.droneList,
+        h('section', {class: 'mc-card targets-card'}, h('h2', {}, h('span', {class: 'ico'}, '◎'), 'Targets'),
+          h('div', {class: 'trow'}, h('span', {}, 'Found'), p.tFound), h('div', {class: 'trow'}, h('span', {}, 'Remaining'), p.tLeft),
+          h('div', {class: 'tbar'}, p.tBar)),
+        h('section', {class: 'mc-card log-card'}, h('h2', {}, h('span', {class: 'ico'}, '☰'), 'Mission Log', h('span', {class: 'grow'}),
+          h('button', {class: 'expand', type: 'button', title: 'Show the whole mission log', 'aria-label': 'Show the whole mission log',
+            onclick: () => this.openLog(true)}, '⤢')), p.log));
+      // The whole log, over the views (the page itself never scrolls; this list does)
+      p.fullLog = h('ol', {class: 'full-log'});
+      p.logTitle = h('h2', {}, 'Mission Log');
+      p.logCount = h('span', {class: 'log-count'}, '');
+      p.logFilters = h('div', {class: 'seg log-filters', role: 'radiogroup', 'aria-label': 'Show'});
+      p.logPanel = h('div', {class: 'log-overlay', hidden: true, role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Mission log',
+        onclick: (e) => { if (e.target === p.logPanel) this.openLog(false); }},
+        h('div', {class: 'log-sheet'},
+          h('div', {class: 'log-head'}, p.logTitle, p.logCount, h('span', {class: 'grow'}), p.logFilters,
+            h('button', {class: 'mc-btn small', type: 'button', 'aria-label': 'Close the mission log', onclick: () => this.openLog(false)}, '✕')),
+          p.fullLog));
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.logOpen) this.openLog(false); });
+      // Views
+      p.views = h('section', {class: 'views', 'aria-label': 'Mission views'});
+      p.panels = {};
+      for (const v of VIEWS) {
+        const body = h('div', {class: 'view-body'});
+        const legend = h('div', {class: 'view-legend'}); const stat2 = h('div', {class: 'view-stat'});
+        const empty = h('div', {class: 'view-empty', hidden: true});
+        const title = h('b', {}, v.title); const sub = h('span', {class: 'who'}, v.who);
+        const panel = h('article', {class: `view-panel ${v.id}`, 'data-view': v.id},
+          h('div', {class: 'view-head'}, h('span', {class: 'vico', 'aria-hidden': 'true'}, v.icon), h('div', {class: 'vtitle'}, title, sub), h('span', {class: 'grow'}),
+            v.id === 'cams' ? null : h('button', {type: 'button', title: 'Enlarge this view', 'aria-label': `Enlarge ${v.title}`, onclick: () => this.toggleFocus(v.id)}, '⤢')),
+          body, h('div', {class: 'view-foot'}, legend, stat2), empty);
+        if (v.id === 'cams') { p.camGrid = h('div', {class: 'cam-grid'}); body.append(p.camGrid); p.camTiles = {}; }
+        else { const canvas = h('canvas', {role: 'img', 'aria-label': v.title}); body.append(canvas); panel.canvas = canvas; }
+        Object.assign(panel, {legend, stat: stat2, empty, titleEl: title, sub});   // not .title: that is the tooltip
+        p.panels[v.id] = panel; p.views.append(panel);
+      }
+      this.orbitControls(p.panels.octomap.canvas);
+      // Replay bar
+      p.play = h('button', {class: 'mc-btn', type: 'button', onclick: () => { if (this.t >= this.t1) this.seek(this.t0, true); this.playing = !this.playing; this.lastTick = 0; this.dirty = true; }}, 'Play');
+      p.seek = h('input', {type: 'range', min: '0', max: '1', step: '0.1', 'aria-label': 'Replay time',
+        oninput: () => { const t = Number(p.seek.value); this.seek(t, t < this.t); }});
+      p.speedBtns = SPEEDS.map((sp) => h('button', {class: 'mc-btn small', type: 'button', 'aria-pressed': String(sp === this.speed),
+        onclick: () => { this.speed = sp; p.speedBtns.forEach((b, i) => b.setAttribute('aria-pressed', String(SPEEDS[i] === sp))); }}, `${sp}×`));
+      p.time = h('output', {}, '');
+      p.transport = h('div', {class: 'transport-bar', hidden: true}, h('b', {class: 'replay-tag'}, 'Replay speed'),
+        h('div', {class: 'speeds', role: 'group', 'aria-label': 'Replay speed'}, p.speedBtns), p.play, p.seek, p.time);
+      p.notice = h('div', {class: 'notice info', hidden: true});
+      p.body = h('div', {class: 'mc-body'}, left, p.views);
+      this.el = h('div', {class: 'mc'}, p.toasts, top, strip, p.transport, p.notice, p.body, p.logPanel);
+      window.addEventListener('resize', () => { this.dirty = true; });
+    },
+    camTile(drone) {
+      const p = this.parts;
+      if (p.camTiles[drone]) return p.camTiles[drone];
+      const img = h('img', {alt: `${droneName(drone)} camera`}); const canvas = h('canvas', {});
+      const tag = h('span', {class: 'cam-tag'}, droneName(drone)); const yolo = h('span', {class: 'yolo'}, '');
+      const el = h('button', {class: 'cam', type: 'button', title: `Select ${droneName(drone)}`, onclick: () => this.selectDrone(drone)},
+        h('div', {class: 'cam-img'}, img, canvas), tag, yolo);
+      img.addEventListener('load', () => { this.dirty = true; });
+      el.style.setProperty('--c', colorOf(this.world, drone));
+      p.camGrid.append(el);
+      return (p.camTiles[drone] = {el, img, canvas, tag, yolo});
+    },
+    droneCard(name) {
+      const p = this.parts;
+      if (p.droneCards[name]) return p.droneCards[name];
+      const state = h('span', {class: 'state-chip'}, '—');
+      const speed = h('span', {}, '—'); const room = h('span', {}, '—'); const task = h('span', {}, '—');
+      const el = h('button', {class: 'drone-card', type: 'button', onclick: () => this.selectDrone(this.selected === name ? null : name)},
+        h('div', {class: 'dc-head'}, svgBox(ICON_DRONE, 'dc-ico'), h('b', {}, droneName(name)), h('span', {class: 'grow'}), state),
+        h('div', {class: 'dc-row', title: 'Speed'}, h('span', {class: 'ico'}, '⇢'), speed),
+        h('div', {class: 'dc-row', title: 'Where it is'}, h('span', {class: 'ico'}, '▣'), room),
+        h('div', {class: 'dc-row', title: 'Role and current task'}, h('span', {class: 'ico'}, '◇'), task));
+      el.style.setProperty('--c', colorOf(this.world, name));
+      p.droneList.append(el);
+      return (p.droneCards[name] = {el, state, speed, room, task});
+    },
+    selectDrone(name) { this.selected = name; this.dirty = true; },
+    toggleFocus(id) {
+      this.focus = this.focus === id ? null : id;
+      const views = this.parts.views;
+      views.classList.toggle('focus', !!this.focus);
+      for (const [key, panel] of Object.entries(this.parts.panels)) {
+        panel.classList.toggle('big', key === this.focus);
+        panel.classList.toggle('side', !!this.focus && key !== this.focus);
+      }
+      this.dirty = true;
+    },
+    async togglePause() {
+      const paused = !(this.source && this.source.paused);
+      try {
+        const r = await root.MCHome.post('/api/live/pause', {paused});
+        this.source = {...(this.source || {}), paused: r.paused};
+        this.toast(r.paused ? 'Simulation paused' : 'Simulation resumed', 'room');
+      } catch (error) { this.toast(`Pause failed: ${error.message}`, 'bad'); }
+      this.dirty = true;
+    },
+    async stopMission() {
+      if (!window.confirm('Stop the final mission? This ends the simulation (Gazebo, PX4, SLAM and the drones). The recording is kept.')) return;
+      try { await root.MCHome.post('/api/demos/combined/stop', {}); this.toast('Stopping the mission', 'bad'); } catch (error) { this.toast(`Stop failed: ${error.message}`, 'bad'); }
+    },
+    renderRecordingPicker() {
+      const sel = this.parts && this.parts.recSelect; if (!sel) return;
+      const opts = [new Option(this.run ? '◉ Back to live' : '▶ Replay Mission', '')];
+      for (const r of this.recordings) {
+        const rooms = r.rooms ? `${r.searched}/${r.rooms} rooms` : '';
+        const targets = r.targets_total ? ` · ${r.targets_found || 0}/${r.targets_total} targets` : '';
+        const o = new Option(`${r.name ? `${r.name} · ${r.when}` : r.run.replace(/^mission-/, '')} ${rooms}${targets}`, r.run);
+        o.selected = r.run === this.run; opts.push(o);
+      }
+      sel.replaceChildren(...opts);
+    },
+
+    // ---------- Render ----------
+    render() {
+      const p = this.parts; const s = this.state;
+      const live = !this.run; const src = this.source || {};
+      let status = ['STANDBY', 'idle'];
+      if (!live) status = [this.playing ? 'REPLAY' : 'REPLAY · PAUSED', 'replay'];
+      else if (src.live && src.paused) status = ['PAUSED', 'paused'];
+      else if (src.live && s && s.finished) {
+        const tg = s.targets || {};
+        status = s.mode === 'explore' && (tg.found_count || 0) >= (tg.total || 0) ? ['COMPLETE', 'done'] : ['ENDED', 'done'];
+      } else if (src.live && s && s.phase === 'home') status = ['RETURNING', 'paused'];
+      else if (src.live) status = ['LIVE', 'live'];
+      p.badge.className = `live-badge ${status[1]}`; p.badge.lastChild.textContent = status[0];
+      p.conn.className = `conn ${this.error && this.error !== 'none' ? 'bad' : 'ok'}`;
+      p.conn.lastChild.textContent = this.error && this.error !== 'none' ? 'Server unreachable' : 'Server Connected';
+      const runId = (s && s.run_id) || (src && src.run) || this.run;
+      const named = this.nameOf(runId);
+      const n = this.droneNames().length;
+      p.runLine.textContent = [named.name ? `${named.name} · ${named.when}` : runId, `Multi-UAV building search${n ? ` (${n} drones)` : ''}`].filter(Boolean).join(' · ');
+      p.runLine.title = runId || '';
+      if (this.logOpen) this.renderFullLog();
+      p.pause.hidden = p.stop.hidden = !(live && src.live);
+      p.pause.textContent = src.paused ? '▶ Resume' : '❚❚ Pause';
+      let note = null;
+      if (this.error === 'none') note = ['No final mission is running.', 'Launch one from the launch screen, or replay a recorded mission.'];
+      else if (this.error) note = ['Mission feed unavailable', this.error];
+      else if (live && src.live && !s) note = ['Waiting for the live feed…', 'The simulator, SLAM and the fleet take about a minute to come up.'];
+      p.notice.hidden = !note;
+      if (note) p.notice.replaceChildren(h('div', {}, h('strong', {}, note[0]), h('span', {}, ` ${note[1]}`)));
+      this.renderStats(); this.renderDrones(); this.renderTargets(); this.renderLog();
+      this.drawMap(); this.drawOctomap(); this.drawGrid(); this.drawRisk(); this.drawCams();
+      if (this.run && this.frames.length) {
+        p.seek.min = String(this.t0); p.seek.max = String(this.t1); p.seek.value = String(this.t);
+        p.play.textContent = this.playing ? '❚❚ Pause' : (this.t >= this.t1 ? '⟲ Replay' : '▶ Play');
+        p.time.textContent = `${fmtClock(s && s.mission_t)} · ${(this.t - this.t0).toFixed(0)} / ${(this.t1 - this.t0).toFixed(0)} s`;
+      }
+    },
+    droneNames() { return (this.world && this.world.drones) || Object.keys((this.state || {}).drones || {}); },
+    renderStats() {
+      const s = this.state || {}; const st = this.parts.stats; const tg = s.targets || {};
+      st.time.value.textContent = s.mission_t !== null && s.mission_t !== undefined ? fmtClock(s.mission_t) : '--:--';
+      if (s.mode === 'explore') {       // the drones do not know the building's size: area, not a fraction
+        st.area.name.textContent = 'Area Explored';
+        st.area.value.textContent = s.explore && s.explore.explored_m2 !== undefined ? `${Math.round(s.explore.explored_m2)} m²` : '—';
+      } else {
+        const tasks = s.tasks || [];
+        st.area.name.textContent = 'Rooms Searched';
+        st.area.value.textContent = tasks.length ? `${tasks.filter((t) => t.status === 'completed').length} / ${tasks.length}` : '—';
+      }
+      st.targets.value.textContent = tg.total !== undefined ? `${tg.found_count || 0} / ${tg.total}` : '—';
+      if (s.mode === 'explore') {      // zones mission control has built from the map so far
+        st.risks.name.textContent = 'Risk Zones';
+        st.risks.value.textContent = s.risk ? String(s.risk.zones) : '—';
+        return;
+      }
+      st.risks.name.textContent = 'Risks Detected';
+      const hazards = Object.entries(s.hazards || {}).filter(([, lvl]) => lvl > 0).map(([room]) => Number(room));
+      const revealed = new Set((s.revealed || []).map(Number));
+      st.risks.value.textContent = hazards.length ? `${hazards.filter((r) => revealed.has(r)).length} / ${hazards.length}` : '0';
+    },
+    activity(x, s) {
+      if (x.state === 'lost') return ['LOST', 'lost'];
+      if (x.state === 'landed' || (s.finished && !x.job)) return ['LANDED', 'landed'];
+      const jobs = {explore: ['EXPLORING', 'explore'], approach: ['EXPLORING', 'explore'], search: ['SEARCHING', 'search'],
+        verify: ['VERIFYING', 'verify'], investigate: ['INVESTIGATING', 'verify'], home: ['RETURNING', 'home'], takeoff: ['TAKING OFF', 'home']};
+      if (x.job && jobs[x.job]) return jobs[x.job];
+      if (x.state === 'returning') return ['RETURNING', 'home'];
+      return ['WAITING', 'wait'];
+    },
+    renderDrones() {
+      const s = this.state || {};
+      for (const name of this.droneNames()) {
+        const c = this.droneCard(name); const x = (s.drones || {})[name] || {};
+        const [label, kind] = this.activity(x, s);
+        c.state.textContent = label; c.state.className = `state-chip ${kind}`;
+        c.speed.textContent = `${(x.speed || 0).toFixed(1)} m/s${x.leg_speed ? ` (max ${x.leg_speed})` : ''}${x.zone && x.zone !== 'open' ? ` · ${x.zone}` : ''}`;
+        c.speed.title = x.leg_zones && x.leg_zones.length ? `This leg crosses: ${x.leg_zones.join(', ')}${x.altitude ? `; flown at ${x.altitude} m` : ''}` : '';
+        c.room.textContent = x.room_label ? titleCase(x.room_label) : '—';
+        c.task.textContent = [titleCase(x.role), x.task_label || x.goal].filter(Boolean).join(' · ') || '—';
+        c.task.title = c.task.textContent;
+        c.el.classList.toggle('selected', this.selected === name);
+      }
+    },
+    renderTargets() {
+      const tg = (this.state || {}).targets || {}; const p = this.parts;
+      const total = tg.total; const found = tg.found_count || 0;
+      p.tFound.textContent = total !== undefined ? `${found} / ${total}` : '—';
+      p.tLeft.textContent = total !== undefined ? String(Math.max(0, total - found)) : '—';
+      p.tBar.style.width = total ? `${Math.min(100, (100 * found) / total)}%` : '0%';
+    },
+    // Hide the rows that do not fit (the page never scrolls) and say how many are hidden.
+    fold(list, more) {
+      const rows = [...list.children];
+      if (!rows.length || list.scrollHeight <= list.clientHeight + 1) return;
+      let hidden = 0;
+      for (let i = rows.length - 1; i > 0 && list.scrollHeight > list.clientHeight + 1; i--) { rows[i].remove(); hidden++; }
+      if (hidden && more) {
+        const extra = more(hidden + 1); list.lastChild.replaceWith(extra);
+      }
+    },
+    events() {
+      const s = this.state || {};
+      const items = [...(s.notes || []).map((n) => ({t: n.t, text: n.note})),
+        ...(s.decisions || []).filter((d) => d.change !== 'revealed').map((d) => ({t: d.t, text: `${d.uav}: ${d.change}${d.why ? ` (${d.why})` : ''}`}))];
+      items.sort((a, b) => (b.t ?? 1e9) - (a.t ?? 1e9));
+      return items;
+    },
+    renderLog() {
+      const names = this.droneNames();
+      const rows = this.events().slice(0, 24).map((i) => {
+        const who = names.find((n) => i.text.startsWith(n));
+        const kind = /confirmed target|all .* targets found/.test(i.text) ? 'good' : /crash|lost|failed/.test(i.text) ? 'bad' : '';
+        const li = h('li', {class: kind}, h('i', {}), h('time', {}, i.t === null || i.t === undefined ? '' : fmtClock(i.t)),
+          h('span', {}, readable(i.text)));
+        if (who) li.style.setProperty('--c', colorOf(this.world, who));
+        return li;
+      });
+      this.parts.log.replaceChildren(...rows);
+      this.fold(this.parts.log, null);
+    },
