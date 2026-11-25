@@ -569,6 +569,111 @@ class ExploreMap:
         return Route(points, flags, float(cost[goal]), single)
 
     # ----- risk zones -----
+    def add_incident(self, xy) -> None:
+        """A drone crashed here: a high-risk zone for the rest of the fleet."""
+        with self.lock:
+            self.incidents.append((float(xy[0]), float(xy[1])))
+            self.version += 1
+            self._derived = None
+
+    def near_incident(self, xy, radius: float = CRASH_M) -> bool:
+        return any(math.dist(xy, c) < radius for c in self.incidents)
+
+    def risk(self) -> dict:
+        """
+        Risk zones from the map as it is now (cached per map version): 'level' (0-3) and 'kind' (RISK_KINDS key of the
+        most serious reason) per cell, and 'raise' (cells where the drones fly at RAISED_ALTITUDE_M).
+        """
+        with self.lock:
+            if self._risk is not None and self._risk[0] == self.version:
+                return self._risk[1]
+            d = self.derived()
+            free, occ = d['free'], self._confirmed(d['occ'])
+            # Free width across x and across y between obstacle cells (generated walls run along x or y).
+            width = np.minimum(_run_width(occ, 0), _run_width(occ, 1)) * RES
+            doorway = free & (width <= DOORWAY_WIDTH_M)
+            doorway |= free & ndimage.binary_dilation(doorway, iterations=4)      # and the space either side
+            tight = free & (width <= TIGHT_WIDTH_M)
+            furniture = self.furniture & occ
+            clutter = free & (ndimage.uniform_filter(furniture.astype(float), size=21) > CLUTTER_SHARE)
+            edge = free & (d['unknown_clear'] < EDGE_M)
+            near_furn = free & ((ndimage.distance_transform_edt(~furniture) * RES <= NEAR_FURNITURE_M) if furniture.any()
+                                else np.zeros_like(free))
+            near_hang = free & ((ndimage.distance_transform_edt(~self.hanging) * RES <= NEAR_HANGING_M) if self.hanging.any()
+                                else np.zeros_like(free))
+            crash = np.zeros_like(free)
+            for x, y in self.incidents:
+                c = self.cell((x, y))
+                r = int(math.ceil(CRASH_M / RES))
+                i0, i1, j0, j1 = max(0, c[0] - r), min(free.shape[0], c[0] + r + 1), max(0, c[1] - r), min(free.shape[1], c[1] + r + 1)
+                if i0 < i1 and j0 < j1:
+                    ii, jj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1), indexing='ij')
+                    crash[i0:i1, j0:j1] |= np.hypot(ii - c[0], jj - c[1]) * RES <= CRASH_M
+            kind = np.zeros(free.shape, np.uint8)
+            for k, mask in ((6, near_furn), (7, near_hang), (5, edge), (4, clutter), (3, tight), (1, doorway), (2, crash)):
+                kind[mask] = k                       # later ones are more serious and win
+            level = np.zeros(free.shape, np.uint8)
+            for k, lvl in RISK_LEVEL.items():
+                level[kind == k] = lvl
+            # A low reason under a higher one still counts for height: furniture below and hanging objects.
+            out = {'level': level, 'kind': kind, 'raise': near_furn & ~near_hang, 'hold': near_hang}
+            self._risk = (self.version, out)
+            return out
+
+    def _confirmed(self, occ) -> np.ndarray:
+        """
+        Obstacle cells for the risk zones: the OctoMap's, less small isolated specks no lidar hit of ours confirms
+        (phantoms: each one made a false 'doorway'; Gazebo run 111826 had 42 high-risk zones, most of them that).
+        Planning still treats every OctoMap cell as an obstacle.
+        """
+        labels, n = ndimage.label(occ, structure=np.ones((3, 3), bool))
+        if not n:
+            return occ
+        size = ndimage.sum(occ, labels, index=np.arange(1, n + 1))
+        hits = ndimage.binary_dilation(self.hit_n >= 2, iterations=2)
+        confirmed = ndimage.maximum(hits, labels, index=np.arange(1, n + 1))
+        keep = np.zeros(n + 1, bool)
+        keep[1:] = (size > 9) | confirmed.astype(bool)
+        return keep[labels]
+
+    def risk_at(self, xy) -> tuple:
+        """(level, kind name) where xy is; (0, 'open') in open space or off the map."""
+        r = self.risk()
+        c = self.cell(xy)
+        if not self.inside(c) or not r['level'][c]:
+            return 0, 'open'
+        return int(r['level'][c]), RISK_KINDS[int(r['kind'][c])]
+
+    def risk_along(self, a_xy, b_xy) -> dict:
+        """The zones a straight leg crosses: its highest level and the kinds, the speed cap and the altitude to fly."""
+        with self.lock:
+            r = self.risk()
+            n = int(math.ceil(math.dist(a_xy, b_xy) / (RES / 2))) + 1
+            pts = np.asarray(a_xy, float)[:2] + (np.asarray(b_xy, float)[:2] - np.asarray(a_xy, float)[:2]) * np.linspace(0, 1, n)[:, None]
+            cells = keys_of(pts) - self.k0
+            inside = (cells[:, 0] >= 0) & (cells[:, 0] < r['level'].shape[0]) & (cells[:, 1] >= 0) & (cells[:, 1] < r['level'].shape[1])
+            cells = cells[inside]
+            if not len(cells):
+                return {'level': 0, 'kinds': [], 'speed': None, 'altitude': None}
+            ci, cj = cells[:, 0], cells[:, 1]
+            level = int(r['level'][ci, cj].max())
+            kinds = sorted({RISK_KINDS[int(k)] for k in r['kind'][ci, cj] if k},
+                           key=lambda name: -RISK_LEVEL[next(k for k, v in RISK_KINDS.items() if v == name)])
+            altitude = RAISED_ALTITUDE_M if r['raise'][ci, cj].any() and not r['hold'][ci, cj].any() else None
+            return {'level': level, 'kinds': kinds, 'speed': RISK_SPEED_MPS.get(level), 'altitude': altitude}
+
+    def risk_stats(self) -> dict:
+        """Zones (connected areas) per level and their areas, for Mission Control."""
+        with self.lock:
+            level = self.risk()['level']
+            out = {}
+            for lvl, name in ((3, 'high'), (2, 'medium'), (1, 'low')):
+                _, n = ndimage.label(level == lvl, structure=np.ones((3, 3), bool))
+                out[name] = {'zones': int(n), 'm2': round(float((level == lvl).sum()) * RES * RES, 1)}
+            out['zones'] = out['high']['zones'] + out['medium']['zones']
+            out['crash_sites'] = len(self.incidents)
+            return out
+
     def _line_ok(clearance, a, b, need):
         n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1])) * 2) + 1
         for k in range(n + 1):
