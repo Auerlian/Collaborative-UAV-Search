@@ -154,3 +154,90 @@ class ServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveRouteTests(unittest.TestCase):
+    """Mission Control's final mission: recorded live runs and badges (mission_live_feed.py writes the files)."""
+    RUN = "mission-20261125T010444Z-abcdef"
+
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        root = Path(self.temp.name)
+        live = root / "missions" / self.RUN / "live"
+        (live / "cams" / "drone1").mkdir(parents=True)
+        (live / "octomap").mkdir()
+        (live / "world.json").write_text(json.dumps({"drones": ["drone1"], "regions": []}))
+        frames = [{"sim_t": 10.0, "targets": {"total": 3, "found_count": 1, "matched_count": 1}},
+                  {"sim_t": 10.5, "targets": {"total": 3, "found_count": 2, "matched_count": 2}}]
+        (live / "frames.jsonl").write_text("".join(json.dumps(f) + "\n" for f in frames))
+        (live / "cams" / "drone1" / "10000.jpg").write_bytes(b"\xff\xd8jpeg")
+        (live / "octomap" / "10000.json").write_text(json.dumps({"cells": [1, 2, 3], "step": 0.05}))
+        (root / "missions" / self.RUN / "mission.json").write_text(json.dumps(
+            {"run_id": self.RUN, "t": 500.0, "finished": True, "tasks": [{"status": "completed"}, {"status": "completed"}],
+             "mission_control": {"incidents": []}}))
+        self.server = make_server(0, root)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.temp.cleanup()
+
+    def get(self, path):
+        with urlopen(self.url + path, timeout=5) as response:
+            return response.read()
+
+    def code(self, path):
+        try:
+            self.get(path)
+        except HTTPError as error:
+            return error.code
+        return 200
+
+    def test_runs_have_readable_names_and_the_whole_log_is_served(self):
+        mission = Path(self.temp.name) / "missions" / self.RUN / "mission.json"
+        record = json.loads(mission.read_text())
+        record["notes"] = [{"t": float(k), "note": f"drone1: step {k}"} for k in range(100)]
+        record["mission_control"]["decisions"] = [{"t": 3.0, "uav": "drone1", "change": "revealed", "to": 2}]
+        mission.write_text(json.dumps(record))
+        later = "mission-20261125T020000Z-123456"
+        (Path(self.temp.name) / "missions" / later / "live").mkdir(parents=True)
+        (Path(self.temp.name) / "missions" / later / "live" / "frames.jsonl").write_text("{}\n")
+        runs = {r["run"]: r for r in json.loads(self.get("/api/live/runs"))}
+        self.assertEqual((runs[self.RUN]["name"], runs[later]["name"]), ("Mission 1", "Mission 2"))
+        self.assertTrue(runs[self.RUN]["when"])
+        log = json.loads(self.get(f"/api/live/log?run={self.RUN}"))
+        self.assertEqual(len(log["notes"]), 100)                  # all of them, not the live state's last 12
+        self.assertEqual(log["decisions"][0]["change"], "revealed")
+        self.assertEqual(log["source"]["name"], "Mission 1")
+
+    def test_a_recorded_run_is_listed_and_served(self):
+        runs = json.loads(self.get("/api/live/runs"))
+        self.assertEqual([r["run"] for r in runs], [self.RUN])
+        self.assertEqual((runs[0]["searched"], runs[0]["rooms"], runs[0]["targets_found"]), (2, 2, 2))
+        q = f"?run={self.RUN}"
+        self.assertEqual(len(self.get(f"/api/live/frames{q}").splitlines()), 2)
+        self.assertEqual(json.loads(self.get(f"/api/live/index{q}")), {"cams": {"drone1": [10000]}, "octomap": [10000], "explore": []})
+        self.assertEqual(self.get(f"/api/live/cam/drone1{q}&ms=10000"), b"\xff\xd8jpeg")
+        self.assertEqual(json.loads(self.get(f"/api/live/octomap{q}&ms=10000"))["cells"], [1, 2, 3])
+        self.assertEqual(json.loads(self.get(f"/api/live/world{q}"))["drones"], ["drone1"])
+
+    def test_live_names_are_checked_and_nothing_live_is_a_404(self):
+        self.assertEqual(self.code("/api/live"), 404)                       # no Combined Mission launched
+        self.assertEqual(self.code("/api/live/frames?run=../../etc"), 400)
+        self.assertEqual(self.code(f"/api/live/cam/../x?run={self.RUN}"), 400)
+        self.assertEqual(self.code(f"/api/live/cam/drone1?run={self.RUN}&ms=1e3"), 400)
+        self.assertEqual(self.code(f"/api/live/cam/drone1?run={self.RUN}&ms=99"), 404)
+
+    def test_badges_come_from_the_records(self):
+        awards = json.loads(self.get("/api/achievements"))
+        combined = {b["id"]: b["earned"] for b in awards["badges"]["combined"]}
+        self.assertTrue(combined["combined-full"] and combined["combined-clean"] and combined["combined-speed"])
+        self.assertTrue(combined["combined-found"])
+        self.assertFalse(combined["combined-all"])                     # 2 of 3 targets
+        self.assertFalse(combined["combined-first"])                   # no launch folders
+        self.assertEqual(awards["best_mission"]["run"], self.RUN)
+
