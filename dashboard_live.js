@@ -719,3 +719,200 @@
       canvas.addEventListener('pointerup', () => { this.orbit.drag = null; });
       canvas.addEventListener('dblclick', () => { this.orbit.auto = true; });
     },
+    drawOctomap() {
+      this.octoDrawn = performance.now();
+      const c = this.canvasFor('octomap', '#0c1222'); const o = this.octo; const w = this.world;
+      if (!o || !o.n) { this.showEmpty(c.panel, 'Waiting for the OctoMap…'); return; }
+      this.showEmpty(c.panel, '');
+      if (!o.box) {        // frame what has been mapped so far, not the whole building
+        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+        for (let i = 0; i < o.n; i++) { x0 = Math.min(x0, o.xs[i]); x1 = Math.max(x1, o.xs[i]); y0 = Math.min(y0, o.ys[i]); y1 = Math.max(y1, o.ys[i]); }
+        o.box = [x0 - 1, y0 - 1, x1 + 1, y1 + 1];
+      }
+      const b = o.box; const cx = (b[0] + b[2]) / 2; const cy = (b[1] + b[3]) / 2;
+      const cyw = Math.cos(this.orbit.yaw); const syw = Math.sin(this.orbit.yaw); const sp = Math.sin(this.orbit.pitch); const cp = Math.cos(this.orbit.pitch);
+      const span = Math.max(4, Math.hypot(b[2] - b[0], b[3] - b[1])); const s = Math.min(c.w, c.h * 1.25) / (span * 0.95);
+      const px = (x, y) => (x - cx) * cyw - (y - cy) * syw; const py = (x, y) => (x - cx) * syw + (y - cy) * cyw;
+      const X = (x, y) => c.w / 2 + px(x, y) * s; const Y = (x, y, z) => c.h * 0.55 - (py(x, y) * sp + (z - 1) * cp) * s;
+      const ctx = c.ctx; const size = Math.max(1.2, Math.min(4, o.step * s * 1.1));
+      const top = (w && w.ceiling_z) || 2.5; let bucket = -1;
+      for (const i of o.order) {
+        const k = Math.floor(Math.min(0.999, Math.max(0, o.zs[i] / top)) * 12);
+        if (k !== bucket) { bucket = k; ctx.fillStyle = turbo(k / 11); }
+        ctx.fillRect(X(o.xs[i], o.ys[i]) - size / 2, Y(o.xs[i], o.ys[i], o.zs[i]) - size / 2, size, size);
+      }
+      for (const [name, d] of Object.entries((this.state || {}).drones || {})) {
+        const p = d.nav || d.truth; if (!p) continue;
+        const x = X(p[0], p[1]); const y = Y(p[0], p[1], p[2]); const color = colorOf(w, name);
+        ctx.strokeStyle = color; ctx.globalAlpha = 0.5; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(X(p[0], p[1]), Y(p[0], p[1], 0)); ctx.stroke(); ctx.globalAlpha = 1;
+        ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, 6 * c.ratio, 0, Math.PI * 2); ctx.fill();
+        ctx.font = `700 ${11 * c.ratio}px ui-monospace, monospace`; ctx.textAlign = 'left'; ctx.fillText(name.replace('drone', 'D'), x + 8 * c.ratio, y);
+      }
+      this.legend(c.panel, [[turbo(0.05), 'Floor'], [turbo(0.45), '1 m'], [turbo(0.95), 'Ceiling'], [null, 'drag to turn']], ['Cells', o.n.toLocaleString()]);
+    },
+
+    // ---------- 3. Fan's search grid ----------
+    drawGrid() {
+      const explore = (this.state || {}).mode === 'explore';
+      const head = this.parts.panels.grid.querySelector('.view-head');
+      head.querySelector('b').textContent = 'Search Grid';
+      head.querySelector('.who').textContent = explore ? 'What the drones have mapped and searched' : 'Room coverage and search progress';
+      if (explore) { this.drawExplored(); return; }
+      const c = this.canvasFor('grid'); const w = this.world;
+      if (!w) { this.showEmpty(c.panel, 'Waiting for the world…'); return; }
+      this.showEmpty(c.panel, '');
+      const T = this.topDown(c); const ctx = c.ctx; const g = w.grid; const [nx, ny] = g.shape;
+      const tasks = (this.state || {}).tasks || []; const byRoom = new Map(tasks.map((t) => [t.room, t]));
+      const cell = g.step * T.s;
+      for (let i = 0; i < nx; i++) {
+        for (let j = 0; j < ny; j++) {
+          const k = i * ny + j; const room = g.room[k]; if (room < 0) continue;
+          const x = g.origin[0] + i * g.step; const y = g.origin[1] + j * g.step;
+          if (g.occupied[k]) ctx.fillStyle = '#1b2847';
+          else {
+            const t = byRoom.get(room);
+            if (!t) ctx.fillStyle = '#24355f';
+            else if (t.status === 'completed') ctx.fillStyle = mix('#2f63d8', '#36b34a', Math.max(0.6, t.coverage || 0));
+            else if (['failed', 'cancelled'].includes(t.status)) ctx.fillStyle = '#7a2a3a';
+            else ctx.fillStyle = mix('#2f63d8', '#36b34a', t.coverage || 0);
+          }
+          ctx.fillRect(T.x(x) + 0.5, T.y(y + g.step) + 0.5, Math.max(1, cell - 1), Math.max(1, cell - 1));
+        }
+      }
+      this.walls(c, T, '#e6ebf7');
+      this.labels(c, T, (r) => { const t = byRoom.get(r.id); if (!t) return [r.label]; return [r.label, `${Math.round((t.coverage || 0) * 100)}% · ${t.views_done}/${t.views} views${t.status === 'completed' ? ' ✓' : ''}`]; });
+      for (const [name, d] of Object.entries((this.state || {}).drones || {})) {     // where each drone is headed
+        const t = tasks.find((task) => task.task === d.task); const r = t && w.regions.find((reg) => reg.id === t.room); const p = d.truth || d.nav;
+        if (!r || !p) continue;
+        ctx.setLineDash([4 * c.ratio, 4 * c.ratio]); ctx.strokeStyle = colorOf(w, name); ctx.lineWidth = 1.5 * c.ratio; ctx.beginPath();
+        ctx.moveTo(T.x(p[0]), T.y(p[1])); ctx.lineTo(T.x((r.bounds[0][0] + r.bounds[1][0]) / 2), T.y((r.bounds[0][1] + r.bounds[1][1]) / 2)); ctx.stroke(); ctx.setLineDash([]);
+        ctx.strokeRect(T.x(r.bounds[0][0]) + 2, T.y(r.bounds[1][1]) + 2, (r.bounds[1][0] - r.bounds[0][0]) * T.s - 4, (r.bounds[1][1] - r.bounds[0][1]) * T.s - 4);
+      }
+      this.drones(c, T, {});
+      this.legend(c.panel, [['#36b34a', 'Searched'], ['#2f63d8', 'Unsearched'], ['#7a2a3a', 'Failed']],
+        ['Coverage', `${Math.round((this.areaCoverage() || 0) * 100)}%`]);
+    },
+
+    // What the drones themselves know (exploration mode): their SLAM map, frontiers and the floor they searched.
+    drawExplored() {
+      const c = this.canvasFor('grid'); const e = this.explored; const s = this.state || {};
+      if (!e || !e.shape) { this.showEmpty(c.panel, 'Waiting for the drones\' map…'); return; }
+      this.showEmpty(c.panel, '');
+      const T = this.topDown(c) || this.topDownOf(c, [e.origin[0], e.origin[1], e.origin[0] + e.shape[0] * e.res, e.origin[1] + e.shape[1] * e.res]);
+      const ctx = c.ctx; const [nx, ny] = e.shape; const cell = Math.max(1, e.res * T.s);
+      const colours = {1: '#2f63d8', 2: '#36b34a', 3: '#ffc83d', 4: '#e6ebf7'};
+      for (let i = 0; i < nx; i++) {
+        for (let j = 0; j < ny; j++) {
+          const code = e.codes.charCodeAt(i * ny + j) - 48;
+          if (!code) continue;
+          ctx.fillStyle = colours[code];
+          ctx.fillRect(T.x(e.origin[0] + i * e.res), T.y(e.origin[1] + (j + 1) * e.res), cell + 0.5, cell + 0.5);
+        }
+      }
+      for (const t of s.tasks || []) {           // where each drone is going
+        if (t.status !== 'running' || !t.xy || !t.uav) continue;
+        const d = (s.drones || {})[t.uav]; const p = d && (d.truth || d.nav); const color = colorOf(this.world, t.uav);
+        ctx.strokeStyle = color; ctx.lineWidth = 1.5 * c.ratio; ctx.setLineDash([4 * c.ratio, 4 * c.ratio]);
+        if (p) { ctx.beginPath(); ctx.moveTo(T.x(p[0]), T.y(p[1])); ctx.lineTo(T.x(t.xy[0]), T.y(t.xy[1])); ctx.stroke(); }
+        ctx.setLineDash([]); ctx.beginPath(); ctx.arc(T.x(t.xy[0]), T.y(t.xy[1]), 5 * c.ratio, 0, Math.PI * 2); ctx.stroke();
+      }
+      for (const t of (s.targets || {}).found || []) this.star(ctx, T.x(t.xy[0]), T.y(t.xy[1]), 7 * c.ratio, t.found_by ? colorOf(this.world, t.found_by) : '#ffd166');
+      this.drones(c, T, {});
+      const ex = s.explore || {};
+      this.legend(c.panel, [['#36b34a', 'Searched'], ['#2f63d8', 'Unsearched'], ['#ffc83d', 'Frontier (unexplored edge)'], ['#e6ebf7', 'Obstacle']],
+        ['Frontiers', String(s.frontiers ?? '—')]);
+    },
+    topDownOf(c, b) {
+      const pad = 10 * c.ratio; const s = Math.min((c.w - 2 * pad) / (b[2] - b[0]), (c.h - 2 * pad) / (b[3] - b[1]));
+      const ox = (c.w - s * (b[2] - b[0])) / 2; const oy = (c.h - s * (b[3] - b[1])) / 2;
+      return {s, x: (x) => ox + (x - b[0]) * s, y: (y) => c.h - oy - (y - b[1]) * s};
+    },
+
+    // ---------- 4. James's risk zones ----------
+    // Exploration mission: the risk zones mission control builds from the drones' own map (exploration.ExploreMap.risk)
+    drawRiskMap() {
+      const c = this.canvasFor('risk'); const e = this.explored; const s = this.state || {};
+      const panel = c.panel;
+      panel.sub.textContent = 'Built from the drones\u2019 map: where to fly slower, lower or higher';
+      if (!e || !e.shape || !e.risk) { this.showEmpty(panel, 'Waiting for the drones\u2019 map…'); return; }
+      this.showEmpty(panel, '');
+      const T = this.topDown(c) || this.topDownOf(c, [e.origin[0], e.origin[1], e.origin[0] + e.shape[0] * e.res, e.origin[1] + e.shape[1] * e.res]);
+      const ctx = c.ctx; const [nx, ny] = e.shape; const cell = Math.max(1, e.res * T.s);
+      const base = {1: '#2b4277', 2: '#2b4277', 3: '#2b4277', 4: '#e6ebf7'};
+      for (let i = 0; i < nx; i++) {
+        for (let j = 0; j < ny; j++) {
+          const k = i * ny + j; const code = e.codes.charCodeAt(k) - 48; if (!code) continue;
+          const lvl = e.risk.charCodeAt(k) - 48;
+          ctx.fillStyle = code === 4 ? base[4] : lvl ? RISK_FILL[lvl] : base[code];
+          ctx.fillRect(T.x(e.origin[0] + i * e.res), T.y(e.origin[1] + (j + 1) * e.res), cell + 0.5, cell + 0.5);
+        }
+      }
+      for (const [x, y] of e.incidents || []) {
+        const px = T.x(x); const py = T.y(y); const k = 7 * c.ratio;
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3 * c.ratio; ctx.beginPath(); ctx.moveTo(px - k, py - k); ctx.lineTo(px + k, py + k); ctx.moveTo(px + k, py - k); ctx.lineTo(px - k, py + k); ctx.stroke();
+      }
+      this.drones(c, T, {});
+      const r = s.risk || {};
+      this.legend(panel, [[RISK_FILL[3], 'High: doorways, crash sites'], [RISK_FILL[2], 'Medium: tight, cluttered, map edge'],
+        [RISK_FILL[1], 'Low: furniture below, hanging objects']], ['Zones', String(r.zones ?? '—')]);
+    },
+    drawRisk() {
+      if ((this.state || {}).mode === 'explore') { this.drawRiskMap(); return; }
+      this.parts.panels.risk.sub.textContent = 'Areas, hazards and restrictions';
+      const c = this.canvasFor('risk'); const w = this.world;
+      if (!w) { this.showEmpty(c.panel, 'Waiting for the world…'); return; }
+      this.showEmpty(c.panel, '');
+      const T = this.topDown(c); const ctx = c.ctx; const s = this.state || {};
+      const hazards = s.hazards || {}; const revealed = new Set((s.revealed || []).map(Number));
+      this.roomOutlines(c, T, (r) => { const lvl = hazards[String(r.id)]; return lvl && revealed.has(r.id) ? HAZARD[Math.min(3, lvl)] : revealed.has(r.id) ? '#2b4277' : '#1f2d52'; });
+      for (const r of w.regions) {
+        const lvl = hazards[String(r.id)]; if (!lvl) continue;
+        const [[x0, y0], [x1, y1]] = r.bounds;
+        ctx.strokeStyle = HAZARD_LINE[Math.min(3, lvl)]; ctx.lineWidth = 2 * c.ratio;
+        if (!revealed.has(r.id)) ctx.setLineDash([6 * c.ratio, 5 * c.ratio]);
+        ctx.strokeRect(T.x(x0) + 3, T.y(y1) + 3, (x1 - x0) * T.s - 6, (y1 - y0) * T.s - 6); ctx.setLineDash([]);
+      }
+      this.walls(c, T, '#e6ebf7');
+      this.labels(c, T, (r) => { const lvl = hazards[String(r.id)]; return [r.label, lvl ? `hazard ${lvl}${revealed.has(r.id) ? '' : ' · not yet seen'}` : revealed.has(r.id) ? 'clear' : 'unexplored']; });
+      for (const inc of s.incidents || []) {
+        const r = w.regions.find((reg) => reg.id === inc.room); if (!r) continue;
+        const x = T.x((r.bounds[0][0] + r.bounds[1][0]) / 2); const y = T.y(r.bounds[0][1]) - 14 * c.ratio; const k = 7 * c.ratio;
+        ctx.strokeStyle = '#ff466e'; ctx.lineWidth = 3 * c.ratio; ctx.beginPath(); ctx.moveTo(x - k, y - k); ctx.lineTo(x + k, y + k); ctx.moveTo(x + k, y - k); ctx.lineTo(x - k, y + k); ctx.stroke();
+      }
+      this.drones(c, T, {});
+      this.legend(c.panel, [[HAZARD_LINE[3], 'High risk'], [HAZARD_LINE[2], 'Medium risk'], [HAZARD_LINE[1], 'Low risk'], ['#2b4277', 'Explored, clear'], ['#1f2d52', 'Unexplored']], ['Incidents', String((s.incidents || []).length)]);
+    },
+
+    // ---------- 5. Drone cameras ----------
+    drawCams() {
+      const panel = this.parts.panels.cams; const s = this.state || {};
+      const names = this.droneNames();
+      this.showEmpty(panel, names.length ? '' : 'Waiting for the cameras…');
+      let boxes = 0;
+      for (const name of names) {
+        const tile = this.camTile(name); const d = (s.drones || {})[name] || {};
+        tile.el.classList.toggle('selected', this.selected === name);
+        tile.tag.textContent = `${droneName(name)}${d.room_label ? ` · ${titleCase(d.room_label)}` : ''}`;
+        const det = (s.detections || {})[name];
+        boxes += det && det.boxes ? det.boxes.length : 0;
+        tile.yolo.textContent = det ? `YOLO ${(det.boxes || []).length}` : (this.source && this.source.detector === false ? 'YOLO off' : 'YOLO —');
+        tile.yolo.title = det ? `${(det.boxes || []).length} detections in the last frame, ${det.infer_ms || '?'} ms per frame` : '';
+        const holder = tile.canvas.parentElement.getBoundingClientRect(); const ratio = window.devicePixelRatio || 1;
+        const cv = tile.canvas; const cw = Math.max(1, Math.round(holder.width * ratio)); const ch = Math.max(1, Math.round(holder.height * ratio));
+        if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+        const ctx = cv.getContext('2d'); ctx.clearRect(0, 0, cw, ch);
+        if (!det || !det.boxes || !det.boxes.length || !det.w) continue;
+        const iw = tile.img.naturalWidth || det.w; const ih = tile.img.naturalHeight || det.h;
+        const k = Math.max(cw / iw, ch / ih); const ox = (cw - iw * k) / 2; const oy = (ch - ih * k) / 2; const sx = (iw / det.w) * k; const sy = (ih / det.h) * k;
+        for (const b of det.boxes) {
+          ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2.5 * ratio; ctx.strokeRect(ox + b.x1 * sx, oy + b.y1 * sy, (b.x2 - b.x1) * sx, (b.y2 - b.y1) * sy);
+          ctx.fillStyle = '#ffd166'; ctx.font = `700 ${11 * ratio}px ui-monospace, monospace`; ctx.textBaseline = 'bottom';
+          ctx.fillText(`target ${(b.confidence || 0).toFixed(2)}`, ox + b.x1 * sx, oy + b.y1 * sy - 2);
+        }
+      }
+      this.legend(panel, [['#ffd166', 'YOLO target box'], [null, 'click a camera to highlight its drone']], ['Boxes', String(boxes)]);
+    },
+  };
+
+  root.MCLive = Live;
+})(window);
