@@ -16,10 +16,80 @@ Nothing here talks to ROS, Gazebo or a real UAV. Mission and optimisation
 decisions stay in the team's Python modules. The page replays their recorded
 events and shows their reasons.
 
-## Home
-The page opens on **Home**, which has seven buttons. Each button opens a page with the demo's prerequisites, its
+## The launch screen and the final mission
+Home (`#/home`) is the launch screen, with no sidebar. Its hero card, **Search the Building**, launches the final
+mission (the Combined Mission) with three choices:
+- **Mission:** find the targets (stop when all are found), or full search.
+- **Difficulty:** the generator's target difficulty, easy, medium or hard.
+- **Hidden targets:** 1-6. The world gets exactly that many: `min_targets`, with `extra_target_chance` 0.
+
+It always uses a random world, 3 drones, the YOLO detector and James's best evolved 3-drone fleet plan. It then
+opens Mission Control. While a mission runs, the button becomes **Watch Live**, next to **Stop mission**.
+**Advanced settings** opens the Final Mission page (`#/demo/combined`): seed, fleet plan, detector, the
+known-floor-plan mode and the pre-flight checks.
+
+Under the hero are the six developers' cards: Alex · World & Dataset, Ma · Vision, Fan · Room Search,
+Ahmad · SLAM, Abdal · PX4 Navigation and James · Fleet Coordination. Each card's **View Demo** opens that demo's
+page. The demo pages have no sidebar either; the simulation analysis pages keep theirs.
+
+**Final Mission → Launch mission** runs the Combined Mission with James's best evolved fleet plan (selectable),
+then two extra steps:
+
+| Step | Command | What it does |
+| --- | --- | --- |
+| `live_feed` | `python3 mission_live_feed.py --world world.sdf --drones N --out mission_runs/missions/<run>/live --mission .../mission.json` | Reads Gazebo truth, the navigation poses, the drone cameras, the OctoMap (`/occupied_cells_vis_array`), the detector's boxes and room_mission_node's `mission.json`; writes the live state every 0.25 s and records it |
+| `target_detector` | `mission_planner_handoff/.venv-yolo/bin/python mission_target_detector.py --drones N` | Ma's `chameleon_best.pt` on the newest frame of each drone in turn (3 frames/s in all), boxes on `/mission_live/detections` |
+
+The detector can be switched off on the launch form (it slows the simulation on a CPU). The live feed places
+each box on the floor from the drone's own navigation pose and the camera mount, merges sightings within 1 m,
+and confirms a target seen twice. The true target positions are only used to say whether a confirmed target
+matches one.
+
+**Mission Control** (`#/live`) fits one screen with no scrolling at 1366×768 and up.
+- **Header:** with the server status.
+- **Mission strip:** LIVE, PAUSED, REPLAY or COMPLETE; the run; then mission time, area explored (rooms searched
+  in the known-floor-plan mode), targets found and risks detected. Its controls are Pause, Stop, Replay Mission
+  (the recordings) and Mission Settings.
+- **Left column:** a card per drone (what it is doing: exploring, searching, verifying, waiting, returning, lost or
+  landed; its speed; its room; its role and task), the targets found and remaining, and the mission log.
+- **Risk zones (exploration mission):** built from the drones' own map as it grows. No hazard is invented.
+  - High: doorways and gaps up to 1.3 m wide, and 1.5 m around a crash site.
+  - Medium: spaces up to 2.2 m wide, cluttered floor and the edge of the mapped area.
+  - Low: furniture below flight height and objects hanging above it.
+  Mission control caps each leg's speed at the highest zone it crosses: 0.25, 0.35 or 0.45 m/s. A drone whose risk
+  profile tolerates less than the zone's level goes 15% slower still, and drones with a cautious profile keep away
+  from crash sites. Next to furniture, with nothing hanging nearby, legs are flown at 1.3 m instead of 1.15 m. The
+  map is shared, so every drone uses the zones the others found. The known-floor-plan mission keeps James's hazard
+  rooms.
+- **Middle, four views:** the Gazebo map (spectator view: walls, furniture, true targets, drones with their trails
+  and camera cones), the LiDAR OctoMap (drag to turn), the search grid and the risk zones (James's hazard levels,
+  revealed as drones enter, and incidents). The search grid shows what the drones have mapped, the floor their
+  cameras have searched and the frontiers; in the known-floor-plan mode it shows Fan's per-room coverage.
+- **Right column:** the three drone cameras with their YOLO boxes.
+
+Missions are named "Mission N · Wed 25 Nov, 10:06" (N counts the missions flown); the folder keeps its unique id. The Mission Log's ⤢ opens the whole log (`GET /api/live/log`, from the run's mission.json), with filters for each drone, targets and problems; a replay shows the log up to its current time. Clicking a drone card or camera highlights that drone everywhere. ⤢ enlarges one view, and target, room and
+crash events pop up.
+
+**Replay** (`#/live/<mission run>`, or the bar's recording list) plays the recording at 1×, 2×, 4×, 8× or 16×
+with a scrubber. A recording is `mission_runs/missions/<run>/live/`:
+
+```text
+world.json          rooms (bounds, labels, doors), wall and furniture boxes, Fan's grid at the search height,
+                    camera intrinsics and mount, the true targets
+frames.jsonl        one state every 0.5 s of simulation time (the same object as state.json):
+                    sim_t, mission_t, drones{truth, nav, speed, room, role, task, job, leg, state},
+                    tasks[], hazards, revealed, incidents, decisions, notes, targets, detections, cameras
+octomap/<ms>.json   OctoMap snapshots every 5 s: {step, cells: [i, j, k, ...] in steps}
+cams/<drone>/<ms>.jpg  camera frames, 1 per second per drone, 480 px wide
+```
+About 1.5 MB a minute for three drones. Routes: `GET /api/live` (the running launch), `/api/live/world`,
+`/api/live/octomap`, `/api/live/cam/<drone>`, `/api/live/log` (every note and decision), and with `?run=<mission run>` (plus `&ms=` for snapshots and
+frames) `/api/live/frames` and `/api/live/index`; `GET /api/live/runs` lists recordings.
+
+## Demo pages
+Each developer card (and Advanced settings) opens a page with the demo's prerequisites, its
 options, Start and Stop buttons, its state (ready, needs setup, starting, running, stopping, finished, stopped or
-failed), the commands it ran, their logs and any result the demo writes. "← Home" and the sidebar's Home link return.
+failed), the commands it ran, their logs and any result the demo writes. "← Home" returns to the launch screen.
 
 Mission Control only starts the team's own launchers. Each launch gets its own process group and log folder in
 `mission_runs/launches/<launch id>/`. Stop sends Ctrl+C (SIGINT), as a terminal would. If the launcher has not
@@ -61,9 +131,9 @@ A missing tool, asset or configuration is listed with its fix before anything st
 | **Ma · Vision** | `mission_planner_handoff/run_ma52.sh` when MA52 is provisioned; otherwise `main.py run --scene generated --detect --weights model_weights/chameleon_best.pt` (option `scene`: `auto`, `ma52`, `generated`) | Ubuntu, ROS 2 Jazzy, Gazebo, a desktop, `.venv-yolo`; for MA52 the provisioned `Ma_EnvGen_52People_20261115` scene, validated UAV and `model_weights/best_optimized.pt`; for the generated world `runtime_project/world.sdf` and `model_weights/chameleon_best.pt` | Gazebo with MA52 or the generated world and the camera window with boxes, labels and confidence. The page shows the scene and the model scope (`0: game_figure` for MA52, `0: target` for the chameleon model). On a slow CPU, boxes can be up to 2 s behind and are labelled so. | The MA52 detector is for the simulated figure only. Real-human localisation is not validated. |
 | **Fan · Room Search** | `mission_planner_handoff/start_search.sh` | As Vision, plus `rviz2` | The camera window and RViz coverage. Keys: T take off, H start/pause/resume, X cancel, G next viewpoint, L land. The result (planner state, coverage, launcher stages) is read from the newest `mission_planner/outputs/search_*/`. | The pose is Gazebo ground truth and the map is Gazebo SDF geometry (`gazebo_ground_truth`, `sdf_debug`), both diagnostic. Not SLAM. |
 | **Ahmad · SLAM** | `ros2 launch drone_slam_sim sim.launch.py publish_gt_tf:=false rviz:=false`, `ros2 launch slam_backend slam_stack.launch.py`, `rviz2 -d mission_control_slam.rviz` | Ubuntu, ROS 2 Jazzy, Gazebo, `kiss_icp`, `octomap_server`, and `drone_measurements drone_frontend slam_backend drone_slam_sim` built | The scripted route through the three rooms. RViz fixed on `map` with `/map/cloud`, the OctoMap occupied cells and `/map/drone1/path`. SLAM owns `map → drone1/odom → drone1/base_link`. | No pass/fail result is written. Watch RViz and the logs. |
-| **Abdal · PX4 Navigation** | `python3 px4_demo/start.py --px4-dir <dir>`, the SLAM stack, RViz, `ros2 run drone_flight drone_flight` | Ubuntu, ROS 2 Jazzy, Gazebo, MicroXRCEAgent installed (managed by `start.py`), a PX4-Autopilot checkout matching `px4_msgs`, and the workspace packages built (including `px4_msgs custom_action_interfaces drone_flight`) | Gazebo with one PX4 drone and RViz with the SLAM map. "Send waypoint" runs `ros2 action send_goal /target_setpoint_coordinates … --feedback` and shows the feedback and the reached or blocked result. | One drone in the test room. `python3 start.py` stays the separate root simulator. |
+| **Abdal · PX4 Navigation** | `python3 px4_demo/start.py --px4-dir <dir>`, the SLAM stack, RViz, `ros2 run drone_flight drone_flight` | Ubuntu, ROS 2 Jazzy, Gazebo, MicroXRCEAgent installed (managed by `start.py`), a PX4-Autopilot checkout matching `px4_msgs`, and the workspace packages built (including `px4_msgs custom_action_interfaces drone_flight`) | Gazebo with one PX4 drone and RViz with the SLAM map. "Send waypoint" runs `ros2 action send_goal /target_setpoint_coordinates … --feedback` and shows the feedback and the reached or blocked result. | One drone in the test room. `python3 start.py` stays the separate root simulator. On a machine without a GPU render node (e.g. the lab VM) the card defaults to the light lidar (`start.py --lidar light`, 256×16 at 5 Hz) so SLAM keeps up; the "Slow machine" checkbox overrides it. |
 | **James · Strategy Race** | `strategy_jobs.StrategyJobs` (feature 7) | Python only | The experiment form with the optimiser seed and the development and validation scenario seeds kept separate. Then the race lanes (role and task timeline), results, promotion and saved replays. | Mock missions. |
-| **Combined Mission** | Mission Control (`#/all`) generates `world.sdf`, starts `px4_demo/start.py --drones 1|3 --world world.sdf`, then starts `px4_demo/launch_generated_slam.py` | Ubuntu, ROS 2 Jazzy, Gazebo, PX4-Autopilot, MicroXRCEAgent and built workspace packages. `px4_dir` can select the PX4 checkout. | PX4 sensor fleet and multi-drone KISS/GTSAM/OctoMap graph on the Combined ROS domain. Setup seed/settings remain saved in `mission_runs/combined/<id>.json`. | Sensor and SLAM launch only. Room-task creation, ROS coordinator, detector/search execution, mission run record and dashboard replay by run ID are still missing. PX4 arming and moving SLAM accuracy remain unvalidated. |
+| **Combined Mission** | Mission Control (`#/all`) generates `world.sdf`, starts `px4_demo/start.py --drones 1|3 --world world.sdf`, then `px4_demo/launch_generated_slam.py` and one `drone_flight` navigator per drone. **Mission** also starts RViz (`mission_room_search.rviz`) and `room_mission_node.py --rooms all|<list>` | Ubuntu, ROS 2 Jazzy, Gazebo, PX4-Autopilot, MicroXRCEAgent and built workspace packages (rebuild `custom_action_interfaces drone_flight slam_backend` after pulling). `px4_dir` can select the PX4 checkout. | Setup: PX4 sensor fleet and multi-drone KISS/GTSAM/OctoMap graph on the Combined ROS domain. Mission: the team's FleetCoordinator assigns SEARCH_ROOM tasks (FINDER role); each drone flies door routes and viewpoints and reports VIEWS_DONE coverage; RViz shows per-room coverage (blue to green) and each drone's path; the record is `mission_runs/missions/<run>/mission.json`. | Target detection/verification is not in the loop yet (the mission closes with Abort, as Collaboration only allows Complete after a verified target); no landing at the end; only doorway locks for deconfliction. Without a GPU: light lidar and headless Gazebo by default. |
 
 ## Moving around
 **All simulations** shows every simulation in the loaded data. Open one to get
@@ -148,7 +218,7 @@ fixture. `--points 1000000` also writes a large-cloud copy for performance check
 
 ## Checks
 ```bash
-python3 -m unittest test_mission_server test_mission_launchers
+python3 -m unittest test_mission_server test_mission_launchers test_mission_live
 python3 -m unittest test_dashboard_browser   # needs: pip install playwright; playwright install chromium
 ```
 The browser tests open the page in headless Chromium and work through the main
