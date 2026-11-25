@@ -14,13 +14,15 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import shutil
 import subprocess
 from threading import Timer
-from urllib.parse import urlsplit
+import time
+from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from mission_achievements import achievements, mission_results
@@ -40,6 +42,26 @@ DEMO_KEYS = {**{name: name for name in DEMOS}, "px4-goal": "px4:goal"}
 SETUP_ID = re.compile(r"[0-9a-f]{16}")
 RECORDING_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 PAYLOAD_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,80}\.(json|jsonl|xyz32|png|jpg)")
+MISSION_RUN = re.compile(r"mission-\d{8}T\d{6}Z-[0-9a-f]{6}")
+LOG_LIMIT = 5000      # notes and decisions served by /api/live/log
+
+
+def mission_names(missions: Path) -> dict:
+    """Readable names for mission runs: "Mission 12" (the 12th mission flown) and when it started (local time).
+    The folder keeps its unique id (mission-20261125T100651Z-059c6c); this is only what people see."""
+    names = {}
+    try:
+        # Every mission folder counts, so a name never changes once seen (a launch refused before it started
+        # leaves a folder too: that number is skipped).
+        runs = sorted(f.name for f in missions.iterdir() if MISSION_RUN.fullmatch(f.name))
+    except OSError:
+        return names
+    for number, run in enumerate(runs, 1):
+        stamp = datetime.strptime(run[8:23], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc).astimezone()
+        names[run] = {"name": f"Mission {number}", "when": stamp.strftime("%a %d %b, %H:%M")}
+    return names
+DRONE_NAME = re.compile(r"drone\d{1,2}")
+MILLIS = re.compile(r"\d{1,12}")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".json": "application/json", ".jsonl": "application/x-ndjson",
          ".xyz32": "application/octet-stream", ".png": "image/png", ".jpg": "image/jpeg"}
@@ -207,6 +229,65 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.reply(200, path.read_bytes(), TYPES[path.suffix])
 
+    def send_live(self, rest: str, query: dict) -> None:
+        """Mission Control's live view and its recordings (mission_live_feed.py). Names are checked."""
+        run = (query.get("run") or [None])[0]
+        ms = (query.get("ms") or [None])[0]
+        if ms is not None and not MILLIS.fullmatch(ms):
+            raise ValueError("Invalid time")
+        folder, source = self.server.live_folder(run)
+        if rest in ("", "/"):
+            try:
+                state = json.loads((folder / "state.json").read_text())
+            except (OSError, ValueError):
+                state = None
+            self.reply(200, {"source": source, "state": state})
+        elif rest == "/world":
+            self.send_file(folder / "world.json")
+        elif rest == "/octomap":
+            self.send_file(folder / "octomap" / f"{ms}.json" if ms else folder / "octomap.json")
+        elif rest == "/explore":
+            self.send_file(folder / "explore" / f"{ms}.json" if ms else folder / "explore.json")
+        elif rest == "/frames":
+            self.send_file(folder / "frames.jsonl")
+        elif rest == "/log":
+            # The whole mission log (the live state carries only the latest notes): every note the mission wrote,
+            # mission control's decisions and the confirmed targets, from the run's mission.json.
+            try:
+                mission = json.loads((folder.parent / "mission.json").read_text())
+            except (OSError, ValueError):
+                mission = {}
+            mc = mission.get("mission_control") or {}
+            self.reply(200, {"source": source, "notes": (mission.get("notes") or [])[-LOG_LIMIT:],
+                             "decisions": (mc.get("decisions") or [])[-LOG_LIMIT:],
+                             "targets": (mission.get("targets") or {}).get("found") or []})
+        elif rest == "/index":
+            cams = {}
+            if (folder / "cams").is_dir():
+                for sub in sorted((folder / "cams").iterdir()):
+                    if DRONE_NAME.fullmatch(sub.name):
+                        cams[sub.name] = sorted(int(p.stem) for p in sub.glob("*.jpg") if MILLIS.fullmatch(p.stem))
+            octomap = sorted(int(p.stem) for p in (folder / "octomap").glob("*.json") if MILLIS.fullmatch(p.stem)) \
+                if (folder / "octomap").is_dir() else []
+            explore = sorted(int(p.stem) for p in (folder / "explore").glob("*.json") if MILLIS.fullmatch(p.stem)) \
+                if (folder / "explore").is_dir() else []
+            self.reply(200, {"cams": cams, "octomap": octomap, "explore": explore})
+        elif rest.startswith("/cam/"):
+            drone = rest[len("/cam/"):]
+            if not DRONE_NAME.fullmatch(drone):
+                raise ValueError("Invalid drone")
+            self.send_file(folder / "cams" / drone / f"{ms}.jpg" if ms else folder / f"cam_{drone}.jpg")
+        else:
+            raise FileNotFoundError(rest)
+
+    def send_file(self, path: Path) -> None:
+        if not path.is_file():
+            raise FileNotFoundError(str(path))
+        if path.stat().st_size > MAX_PAYLOAD_BYTES:
+            self.reply(413, {"error": "File is larger than the viewer limit"})
+            return
+        self.reply(200, path.read_bytes(), TYPES.get(path.suffix, "application/octet-stream"))
+
     def do_HEAD(self):
         # Desktop openers such as gio check the page with HEAD before opening the browser.
         self.do_GET()
@@ -238,6 +319,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(202, {"status": "stopping"})
             elif path == "/api/stop":
                 self.reply(202, self.server.stop(request))
+            elif path == "/api/live/pause":
+                if not isinstance(request, dict) or set(request) != {"paused"} or not isinstance(request["paused"], bool):
+                    raise ValueError("Expected {paused: true|false}")
+                self.reply(200, self.server.pause_sim(request["paused"]))
             elif path == "/api/world/preview":
                 self.reply(200, world_preview(request.get("options", {}) if isinstance(request, dict) else None))
             elif path.startswith("/api/demos/") and path.count("/") == 4:
@@ -278,6 +363,7 @@ class MissionServer(ThreadingHTTPServer):
         self.recordings = directory / "recordings"
         self.stop_requested = set()
         self.launches = LaunchManager(directory)
+        self.paused = {}   # launch id -> Gazebo paused from Mission Control
 
     def active(self) -> dict | None:
         with self.jobs.lock:
@@ -286,6 +372,88 @@ class MissionServer(ThreadingHTTPServer):
                 return None
             return {"id": current["id"], "status": current["status"],
                     "stop_requested": current["id"] in self.stop_requested}
+
+    def live_folder(self, run: str | None) -> tuple:
+        """The live/ folder of a recorded mission run, or of the current Combined Mission launch."""
+        if run:
+            if not MISSION_RUN.fullmatch(run):
+                raise ValueError("Invalid mission run")
+            folder = self.launches.runs / "missions" / run / "live"
+            if not folder.is_dir():
+                raise FileNotFoundError(run)
+            return folder, {"run": run, "live": False, **mission_names(folder.parent.parent).get(run, {})}
+        launch = self.launches.find("combined")
+        record = launch.plan.get("record", {}) if launch is not None else {}
+        if not record.get("live_dir"):
+            raise FileNotFoundError("no live Combined Mission")
+        state = launch.state
+        live = state in ("starting", "running")
+        names = mission_names(self.launches.runs / "missions")
+        return Path(record["live_dir"]), {"run": record.get("mission_run"), **names.get(record.get("mission_run"), {}),
+                                          "launch": launch.id, "state": state, "live": live,
+                                          "detector": record.get("detector"),
+                                          "paused": live and self.paused.get(launch.id, False)}
+
+    def pause_sim(self, paused: bool) -> dict:
+        """Pause or resume the final mission's Gazebo world. PX4 runs in lockstep and the mission on simulation time,
+        so the whole mission holds still. The partition is the one px4_demo/start.py printed in its log."""
+        launch = self.launches.find("combined")
+        if launch is None or launch.state not in ("starting", "running"):
+            raise RuntimeError("No final mission is running")
+        try:
+            head = (launch.folder / "px4_fleet.log").read_text(errors="replace")[:200000]
+        except OSError:
+            head = ""
+        match = re.search(r"Gazebo partition: (robotics_starter_\d+)", head)
+        if not match:
+            raise RuntimeError("The simulator has not started yet")
+        env = {**os.environ, "GZ_PARTITION": match.group(1)}
+        try:
+            result = subprocess.run(["gz", "service", "-s", "/world/generated_world/control", "--reqtype", "gz.msgs.WorldControl",
+                                     "--reptype", "gz.msgs.Boolean", "--timeout", "3000", "--req",
+                                     f"pause: {'true' if paused else 'false'}"], env=env, capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"Gazebo did not answer: {error}") from None
+        if "data: true" not in result.stdout:
+            raise RuntimeError(f"Gazebo did not answer: {(result.stderr or result.stdout).strip()[:200]}")
+        self.paused[launch.id] = paused
+        return {"paused": paused}
+
+    def live_runs(self) -> list:
+        """Recorded live missions, newest first, with their last recorded state's headline numbers."""
+        out = []
+        missions = self.launches.runs / "missions"
+        if not missions.is_dir():
+            return out
+        results = {m["run"]: m for m in mission_results(missions)}
+        names = mission_names(missions)
+        for folder in sorted(missions.iterdir(), reverse=True):
+            frames = folder / "live" / "frames.jsonl"
+            if not MISSION_RUN.fullmatch(folder.name) or not frames.is_file():
+                continue
+            summary = results.get(folder.name, {})
+            out.append({"run": folder.name, **names.get(folder.name, {}), "bytes": frames.stat().st_size, "modified": frames.stat().st_mtime,
+                        **{k: summary.get(k) for k in ("rooms", "searched", "crashes", "mission_t", "targets_total",
+                                                        "targets_found", "targets_matched", "finished")}})
+            if len(out) >= MAX_LISTED:
+                break
+        return out
+
+    def px4_grid(self) -> dict:
+        """The PX4 card's grid map, drone and route (written by drone_flight grid_navigator)."""
+        launch = self.launches.find("px4")
+        if launch is None or launch.state not in ("starting", "running"):
+            return {"active": False}
+        path = px4_grid_path(self.launches.runs)
+        try:
+            if path.stat().st_mtime < launch.started:
+                raise FileNotFoundError(path)  # left over from an earlier launch
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {"active": True, "status": "waiting for grid_navigator"}
+        data["active"] = True
+        data["age_s"] = round(time.time() - float(data.get("updated", 0)), 1)
+        return data
 
     def meta(self) -> dict:
         return {
