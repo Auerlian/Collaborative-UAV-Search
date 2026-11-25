@@ -23,7 +23,8 @@ from threading import Timer
 from urllib.parse import urlsplit
 import webbrowser
 
-from mission_launchers import DEMOS, LaunchError, LaunchManager, world_preview
+from mission_achievements import achievements, mission_results
+from mission_launchers import DEMOS, LaunchError, LaunchManager, px4_grid_path, world_preview
 from strategy_jobs import StrategyJobs
 from fleet_jobs import FleetJobs, parse_config as parse_fleet_config
 from strategy_race import GENES, SCENARIOS, parse_settings
@@ -171,6 +172,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, self.server.launches.log(key, None))
             elif path == "/api/combined":
                 self.reply(200, self.server.list_setups())
+            elif path == "/api/achievements":
+                self.reply(200, achievements(self.server.launches.runs))
+            elif path == "/api/live/runs":
+                self.reply(200, self.server.live_runs())
+            elif path.startswith("/api/live"):
+                self.send_live(path[len("/api/live"):], parse_qs(urlsplit(self.path).query))
             elif path.startswith("/recordings/"):
                 self.send_payload(path[len("/recordings/"):])
             elif path in STATIC:
