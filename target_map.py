@@ -1,0 +1,168 @@
+"""Targets confirmed from the chameleon detector's boxes: shared by the mission (its stopping condition) and the
+live feed (Mission Control). Each box is placed on the floor from the drone's own navigation pose and the camera
+mount; line of sight is checked against the drones' own SLAM OctoMap, never the true map. The true target
+positions, when given, are only used to say whether a confirmed target matches one (for the demo display).
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+TARGET_MERGE_M = 1.0           # sightings closer than this (or 15% of their range, if more) are the same target
+TARGET_CONFIRM = 3             # sightings needed to confirm a target ...
+TARGET_VIEWS = 2               # ... from this many viewpoints (camera positions VIEW_APART_M apart) ...
+VIEW_APART_M = 1.0             # Gazebo run 032640: three sightings 0.3 m apart confirmed a piece of furniture
+TARGET_MIN_CONF = 0.6          # ... with this mean detector confidence
+TARGET_MAX_RANGE_M = 7.0       # a box further away places the target too loosely (0.7 m off at 9.5 m): skipped
+TARGET_HEIGHT_M = 0.43         # the chameleon figure (generate_world.TARGET): a box of the wrong size is not it
+SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
+TWIN_M = 2.0                   # sightings this close to a confirmed target are that target
+TARGET_MATCH_M = 1.5           # a confirmed target this close to a true one matches it
+BASE_LINK_HEIGHT_M = 0.24      # X500 base_link (the camera's parent) above the frame the navigation pose reports
+OCTOMAP_STEP_M = 0.05          # OctoMap cells are given in steps of this
+
+
+def camera_from_sdf(path) -> dict:
+    """The drone's own camera (intrinsics and mount) from its model's rgbcam sensor, e.g. px4_demo/drone.sdf."""
+    import xml.etree.ElementTree as ET
+    sensor = ET.parse(path).getroot().find(".//sensor[@name='rgbcam']")
+    camera = sensor.find('camera')
+    width, height = (int(camera.findtext(f'image/{axis}')) for axis in ('width', 'height'))
+    focal = width / (2 * math.tan(float(camera.findtext('horizontal_fov')) / 2))
+    return {'K': [focal, 0.0, width / 2, 0.0, focal, height / 2, 0.0, 0.0, 1.0],
+            'mount_xyz_rpy': [float(v) for v in sensor.findtext('pose', '0 0 0 0 0 0').split()],
+            'resolution': {'width': width, 'height': height}}
+
+
+class TargetMap:
+    """Merge the detector's sightings into targets on the floor."""
+
+    def __init__(self, camera: dict | None, truth: list | None = None):
+        self.fx = None              # no camera yet: sightings are ignored
+        if camera is not None:
+            k = np.asarray(camera['K'], float).reshape(3, 3)
+            self.fx, self.cx, self.cy = k[0, 0], k[0, 2], k[1, 2]
+            mount = camera['mount_xyz_rpy']
+            self.offset = np.asarray(mount[:3], float)
+            self.pitch = float(mount[4])
+        self.truth = truth or []
+        self.targets: list[dict] = []
+        self.blocked = set()      # (i, j) of OctoMap cells at wall height, in OCTOMAP_STEP_M steps
+
+    def set_occupancy(self, cells) -> None:
+        """The drones' own OctoMap (cells as integer steps), used for line of sight. Never the true map."""
+        lo, hi = int(0.3 / OCTOMAP_STEP_M), int(2.0 / OCTOMAP_STEP_M)
+        self.blocked = {(int(i), int(j)) for i, j, k in cells if lo <= k <= hi}
+
+    def line_of_sight(self, origin, point) -> bool:
+        """False when the mapped cells block the view from the camera to (just short of) the floor point."""
+        if not self.blocked:
+            return True
+        start, end = np.asarray(origin[:2], float), np.asarray(point, float)
+        length = float(np.linalg.norm(end - start))
+        steps = int(max(0.0, length - 0.45) / OCTOMAP_STEP_M)      # the target itself is mapped: stop short of it
+        for n in range(1, steps):
+            x, y = start + (end - start) * (n * OCTOMAP_STEP_M / length)
+            if (int(round(x / OCTOMAP_STEP_M)), int(round(y / OCTOMAP_STEP_M))) in self.blocked:
+                return False
+        return True
+
+    def floor_point(self, pose, u: float, v: float, width: int, height: int):
+        """Where the ray through pixel (u, v) meets the floor, from a level drone pose (x, y, z, yaw)."""
+        x, y, z, yaw = pose
+        sx = self.cx * 2.0 / width if width else 1.0      # the detector may see a scaled frame
+        u, v = u * sx, v * sx
+        ray = np.array([1.0, -(u - self.cx) / self.fx, -(v - self.cy) / self.fx])   # camera: x ahead, y left, z up
+        c, s = math.cos(self.pitch), math.sin(self.pitch)
+        ray = np.array([c * ray[0] + s * ray[2], ray[1], -s * ray[0] + c * ray[2]])  # pitched down by the mount
+        cy_, sy_ = math.cos(yaw), math.sin(yaw)
+        rot = np.array([[cy_, -sy_, 0.0], [sy_, cy_, 0.0], [0.0, 0.0, 1.0]])
+        origin = np.array([x, y, z + BASE_LINK_HEIGHT_M]) + rot @ self.offset
+        ray = rot @ ray
+        if ray[2] >= -1e-3:
+            return None                                     # at or above the horizon: no floor point
+        t = -origin[2] / ray[2]
+        if t > 12.0:
+            return None
+        self.last_origin = origin
+        return origin[:2] + t * ray[:2]
+
+    def plausible_size(self, box, origin, point, width) -> bool:
+        """The box's height fits a TARGET_HEIGHT_M figure standing at that floor point (within a factor of 2)."""
+        scale = self.cx * 2.0 / width if width else 1.0
+        pixels = (box['y2'] - box['y1']) * scale
+        distance = math.dist(origin, (point[0], point[1], TARGET_HEIGHT_M / 2))
+        expected = self.fx * TARGET_HEIGHT_M / max(distance, 0.3)
+        return expected / 2.0 <= pixels <= expected * 2.0
+
+    def add(self, drone: str, sim_t: float, pose, box: dict, width: int, height: int, accept=None):
+        """Add one box. accept(xy) -> False rejects a floor point (e.g. outside the space the drones have mapped)."""
+        if self.fx is None or pose[2] < SIGHTING_MIN_HEIGHT_M:
+            return None
+        point = self.floor_point(pose, (box['x1'] + box['x2']) / 2.0, box['y2'], width, height)
+        if point is None:
+            return None
+        origin = self.last_origin
+        reach = math.dist(origin[:2], point)
+        if not self.plausible_size(box, origin, point, width):
+            return None
+        if reach > TARGET_MAX_RANGE_M or not self.line_of_sight(origin, point):
+            return None
+        if accept is not None and not accept(point):
+            return None
+        best, best_d = None, max(TARGET_MERGE_M, 0.15 * reach)
+        for target in self.targets:
+            d = math.dist(point, target['xy'])
+            if d < best_d:
+                best, best_d = target, d
+        if best is None or not best['confirmed']:
+            # A confirmed target seen again from further off lands loosely: Gazebo run 040439 confirmed the same
+            # figure twice, 1.4 m apart. Sightings this close to a confirmed target are that target.
+            twin = min((t for t in self.targets if t['confirmed']), key=lambda t: math.dist(point, t['xy']), default=None)
+            if twin is not None and math.dist(point, twin['xy']) < max(TWIN_M, 0.15 * reach):
+                best = twin
+        if best is None:
+            best = {'id': len(self.targets) + 1, 'xy': [float(point[0]), float(point[1])], 'sightings': 0,
+                    'first_t': sim_t, 'drones': [], 'confidence': 0.0, 'confirmed': False, 'confirmed_t': None,
+                    'views': [], 'conf_sum': 0.0}
+            self.targets.append(best)
+        n = best['sightings']
+        best['xy'] = [(best['xy'][0] * n + float(point[0])) / (n + 1), (best['xy'][1] * n + float(point[1])) / (n + 1)]
+        best['sightings'] = n + 1
+        best['last_t'] = sim_t
+        conf = float(box.get('confidence', 0.0))
+        best['confidence'] = max(best['confidence'], conf)
+        best['conf_sum'] += conf
+        if all(math.dist(v, origin[:2]) >= VIEW_APART_M for v in best['views']):
+            best['views'].append([float(origin[0]), float(origin[1])])
+        if drone not in best['drones']:
+            best['drones'].append(drone)
+        if (not best['confirmed'] and best['sightings'] >= TARGET_CONFIRM and len(best['views']) >= TARGET_VIEWS
+                and best['conf_sum'] / best['sightings'] >= TARGET_MIN_CONF):
+            twin = next((t for t in self.targets if t is not best and t['confirmed']
+                         and math.dist(t['xy'], best['xy']) < TWIN_M), None)
+            if twin is not None:              # the same target seen again from further off: fold it in
+                twin['sightings'] += best['sightings']
+                twin['drones'] = sorted(set(twin['drones']) | set(best['drones']))
+                self.targets.remove(best)
+                return twin
+            best['confirmed'], best['confirmed_t'] = True, sim_t
+            best['found_by'] = drone
+        match = min(self.truth, key=lambda t: math.dist(t['xy'], best['xy']), default=None)
+        best['matches'] = (match['name'] if match and math.dist(match['xy'], best['xy']) <= TARGET_MATCH_M else None)
+        return best
+
+    def candidates(self) -> list:
+        """Sighted but not confirmed targets worth a look from somewhere else: [{'id', 'xy', 'views', 'sightings'}]."""
+        return [t for t in self.targets if not t['confirmed'] and t['sightings'] >= 1
+                and t['conf_sum'] / t['sightings'] >= TARGET_MIN_CONF]
+
+    def summary(self) -> dict:
+        confirmed = [t for t in self.targets if t['confirmed']]
+        return {'total': len(self.truth),
+                'found': [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in t.items() if k not in ('views', 'conf_sum')}
+                          for t in confirmed],
+                'found_count': len(confirmed),
+                'matched_count': len({t['matches'] for t in confirmed if t.get('matches')}),
+                'candidates': len(self.targets) - len(confirmed)}
