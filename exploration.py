@@ -472,6 +472,125 @@ class ExploreMap:
         self._graph_cache = (self.version, graph, ok, flat)
         return graph, ok, flat
 
+    def safe(self, d=None) -> np.ndarray:
+        """Cells a drone may be in anywhere (hover, wait, a goal): CLEAR_SAFE_M from obstacles and unmapped space
+        (where a drone has flown, unmapped space nearby is no wall)."""
+        d = self.derived() if d is None else d
+        return d['free'] & (d['clearance'] >= CLEAR_SAFE_M) & ((d['unknown_clear'] >= UNKNOWN_CLEAR_M) | self.flown)
+
+    def flyable(self, d=None) -> np.ndarray:
+        """Cells a route may use: the safe cells, and the centre line of each doorway the drones can fit through."""
+        d = self.derived() if d is None else d
+        return self.safe(d) | self.door_lines(d)
+
+    def door_lines(self, d=None) -> np.ndarray:
+        """
+        The centre lines of the doorways on the map (cached per map version): for each narrow passage, the door at
+        its middle (door_at, from the lidar's wall hits) if it is DOOR_FLY_WIDTH_M wide, as a line of cells along the
+        door's normal DOOR_LINE_M either side of its centre. Narrower gaps are not flown at all.
+        """
+        d = self.derived() if d is None else d
+        if getattr(self, '_door_cache', (None,))[0] == self.version:
+            return self._door_cache[1]
+        free, clearance = d['free'], d['clearance']
+        width = np.minimum(_run_width(d['occ'], 0), _run_width(d['occ'], 1)) * RES
+        narrow = free & (width <= DOORWAY_WIDTH_M) & (clearance >= FLOWN_CLEAR_M)
+        lines = np.zeros_like(free)
+        safe = self.safe(d)
+        doors = []
+        labels, n = ndimage.label(narrow, structure=np.ones((3, 3), bool))
+        if n:
+            middle = ndimage.maximum_position(clearance, labels, index=np.arange(1, n + 1))
+            for cell in middle:
+                door = self.door_at(self.centre(cell))
+                if door is None or not DOOR_FLY_WIDTH_M[0] <= door[2] <= DOOR_FLY_WIDTH_M[1]:
+                    continue
+                centre, normal, _ = door
+                doors.append((centre, normal))
+                side = np.array([-normal[1], normal[0]])
+                for sign in (1.0, -1.0):
+                    # Out from the door centre, while the cells are seen empty; beyond DOOR_LINE_M only until the
+                    # line reaches safe space or something in the way (clearance under CLEAR_MIN_M).
+                    for k in range(int(DOOR_LINE_MAX_M / (RES / 4)) + 1):
+                        dist = k * RES / 4
+                        pts = centre + normal * sign * dist + np.outer((-0.03, 0.0, 0.03), side)
+                        cells = keys_of(pts) - self.k0
+                        if ((cells < 0).any() or (cells[:, 0] >= free.shape[0]).any() or (cells[:, 1] >= free.shape[1]).any()):
+                            break
+                        ci, cj = cells[:, 0], cells[:, 1]
+                        if not free[ci, cj].all() or (clearance[ci, cj] < FLOWN_CLEAR_M).any():
+                            break
+                        if dist > DOOR_LINE_M and (clearance[ci, cj] < CLEAR_MIN_M).any():
+                            break
+                        lines[ci, cj] = True
+                        if dist > DOOR_LINE_M and safe[ci, cj].all():
+                            break                       # joined safe space
+        self._door_cache = (self.version, lines, doors)
+        return lines
+
+    def nearest_reachable(self, field, xy, within: float = math.inf, avoid=(), avoid_m: float = 1.0):
+        """The reachable safe cell (finite cost in field, never on a door line) nearest to xy, at most `within` m from
+        it and at least avoid_m from each point in avoid (teammates' goals): (xy, dist m) or None."""
+        with self.lock:
+            if not self._same(field):
+                return None
+            cost = field[0]
+            c = self.cell(xy)
+            if math.isfinite(within):
+                r = int(math.ceil(within / RES))
+                i0, i1 = max(0, c[0] - r), min(cost.shape[0], c[0] + r + 1)
+                j0, j1 = max(0, c[1] - r), min(cost.shape[1], c[1] + r + 1)
+            else:
+                i0, i1, j0, j1 = 0, cost.shape[0], 0, cost.shape[1]
+            if i0 >= i1 or j0 >= j1:
+                return None
+            window = np.where(self.safe()[i0:i1, j0:j1], cost[i0:i1, j0:j1], np.inf)
+            ii, jj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1), indexing='ij')
+            dist = np.where(np.isfinite(window), np.hypot(ii - c[0], jj - c[1]) * RES, np.inf)
+            for a in avoid:
+                ac = self.cell(a)
+                dist[np.hypot(ii - ac[0], jj - ac[1]) * RES < avoid_m] = np.inf
+            k = np.unravel_index(int(np.argmin(dist)), dist.shape)
+            if not math.isfinite(dist[k]) or dist[k] > within:
+                return None
+            return self.centre((int(ii[k]), int(jj[k]))), float(dist[k])
+
+    def viewpoint_for(self, field, target_xy, within: float, avoid=(), avoid_m: float = 1.0):
+        """
+        The reachable safe cell nearest to target_xy, at most `within` m from it, that can see it: no mapped obstacle
+        on the straight line between them (unmapped space does not block: that is what the drone is to look at).
+        avoid: places not to use again (within avoid_m). Returns (xy, dist m) or None.
+        """
+        with self.lock:
+            if not self._same(field):
+                return None
+            d = self.derived()
+            cost, occ = field[0], d['occ']
+            c = self.cell(target_xy)
+            r = int(math.ceil(within / RES))
+            i0, i1 = max(0, c[0] - r), min(cost.shape[0], c[0] + r + 1)
+            j0, j1 = max(0, c[1] - r), min(cost.shape[1], c[1] + r + 1)
+            if i0 >= i1 or j0 >= j1:
+                return None
+            ii, jj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1), indexing='ij')
+            ok = self.safe(d)[i0:i1, j0:j1] & np.isfinite(cost[i0:i1, j0:j1])
+            dist = np.hypot(ii - c[0], jj - c[1]) * RES
+            ok &= (dist <= within) & (dist >= 0.5)
+            for a in avoid:
+                ac = self.cell(a)
+                ok &= np.hypot(ii - ac[0], jj - ac[1]) * RES >= avoid_m
+            cand = np.argwhere(ok)
+            if not len(cand):
+                return None
+            order = np.argsort(dist[ok])
+            for k in order[:400]:
+                cell = (int(cand[k][0] + i0), int(cand[k][1] + j0))
+                n = int(math.ceil(math.dist(cell, c) * 2)) + 1
+                line = np.rint(np.linspace(cell, c, n)).astype(int)
+                if not occ[line[:, 0], line[:, 1]].any():
+                    return self.centre(cell), float(dist[ok][k])
+            return None
+
     def dump(self, path, **extra) -> None:
         """Save the planner's layers (for working out why a route was not found) as a compressed .npz."""
         with self.lock:
@@ -674,6 +793,117 @@ class ExploreMap:
             out['crash_sites'] = len(self.incidents)
             return out
 
+    def door_at(self, xy, radius: float = 1.0):
+        """
+        The doorway at xy: (centre, unit normal, width), or None. Its two jambs are the nearest wall points on either
+        side of xy, from the lidar's own hits (mean hit position per 0.1 m cell, on cells the OctoMap also has as
+        an obstacle, so a teammate is never a jamb), or the OctoMap cells where there are too few hits.
+        """
+        with self.lock:
+            d = self.derived()
+            c = self.cell(xy)
+            r = int(math.ceil(radius / RES))
+            i0, i1 = max(0, c[0] - r), min(self.occ.shape[0], c[0] + r + 1)
+            j0, j1 = max(0, c[1] - r), min(self.occ.shape[1], c[1] + r + 1)
+            if i0 >= i1 or j0 >= j1:
+                return None
+            win = (slice(i0, i1), slice(j0, j1))
+            occ = ndimage.binary_dilation(d['occ'][win], structure=np.ones((3, 3), bool))
+            n = self.hit_n[win]
+            # Real walls collect hundreds of hits per cell; a few stray ones inside an opening (edge returns, early
+            # scans) are not a jamb (Gazebo run 132024: 8-16 stray hits 0.14 m inside two 1.0 m doors made them 0.75 m,
+            # too narrow to fly, and the rooms behind them were never reached).
+            strong = np.percentile(n[(n > 0) & occ], 90) if ((n > 0) & occ).any() else 0
+            good = (n >= max(2, 0.15 * strong)) & occ
+            if good.sum() >= 4:
+                pts = np.stack([self.hit_x[win][good] / n[good], self.hit_y[win][good] / n[good]], 1).astype(float)
+            else:
+                ii, jj = np.nonzero(d['occ'][win])
+                pts = (np.stack([ii + i0, jj + j0], 1) + self.k0 + 0.5) * RES
+        if len(pts) < 2:
+            return None
+        p = np.asarray(xy, float)
+        v = pts - p
+        dist = np.hypot(v[:, 0], v[:, 1])
+        a = int(np.argmin(dist))
+        if dist[a] < 0.15:
+            return None
+        u = v[a] / dist[a]
+        opposite = (v @ u) / np.maximum(dist, 1e-6) < -0.5
+        if not opposite.any():
+            return None
+        b = int(np.flatnonzero(opposite)[np.argmin(dist[opposite])])
+        width = float(np.hypot(*(pts[b] - pts[a])))
+        if not DOOR_WIDTH_M[0] <= width <= DOOR_WIDTH_M[1]:
+            return None
+        axis = (pts[b] - pts[a]) / width
+        return (pts[a] + pts[b]) / 2, np.array([-axis[1], axis[0]]), width
+
+    def _door_legs(self, path, clearance, goal_xy) -> list:
+        """
+        For each doorway the path crosses: (path index to leave it at, path index to rejoin it at, approach point or
+        None if the drone is already there, exit point). The door is flown square through its centre, from
+        DOOR_STANDOFF_M in front to as far behind, like the room mission's door legs.
+        """
+        ok = self.flyable()
+        out, last = [], 0
+        narrow = np.array([clearance[c] < CLEAR_GOOD_M for c in path])
+        k = 0
+        start = np.asarray(self.centre(path[0]))
+        goal = np.asarray(goal_xy, float)
+        while k < len(path):
+            if not narrow[k]:
+                k += 1
+                continue
+            r0 = k
+            while k + 1 < len(path) and narrow[k + 1]:
+                k += 1
+            r1 = k
+            k += 1
+            pinch = r0 + int(np.argmin([clearance[c] for c in path[r0:r1 + 1]]))
+            door = self.door_at(self.centre(path[pinch]))
+            if door is None:
+                continue
+            centre, normal, _ = door
+            along = np.subtract(self.centre(path[min(r1 + 1, len(path) - 1)]), self.centre(path[max(r0 - 1, 0)]))
+            if normal @ along < 0:
+                normal = -normal
+            if (start - centre) @ normal > -0.1 or (goal - centre) @ normal < 0.1:
+                continue                  # already at the door, or not going through it
+            for stand in DOOR_STANDOFF_M:
+                a_xy, e_xy = centre - normal * stand, centre + normal * stand
+                ca, ce = self.cell(a_xy), self.cell(e_xy)
+                if (self.inside(ca) and self.inside(ce) and ok[ca] and ok[ce]
+                        and self._line_ok(clearance, ca, ce, FLOWN_CLEAR_M)):
+                    break
+            else:
+                continue
+            ia = last + int(np.argmin([math.dist(c, ca) for c in path[last:pinch + 1]]))
+            ie = pinch + int(np.argmin([math.dist(c, ce) for c in path[pinch:]]))
+            if (math.dist(path[ia], ca) * RES > 1.2 or math.dist(path[ie], ce) * RES > 1.2
+                    or not self._line_ok(clearance, path[ia], ca, FLOWN_CLEAR_M)
+                    or not self._line_ok(clearance, ce, path[ie], FLOWN_CLEAR_M)):
+                continue
+            # Skip the approach point only if the drone is already on the door's centre line there: the centre can
+            # move between plans as the map fills in (run 103611: by 0.25 m, and drone2 crossed at an angle).
+            off = start - a_xy
+            here = float(np.hypot(*off)) < 0.25 and abs(off[0] * normal[1] - off[1] * normal[0]) < 0.06
+            out.append((ia, ie, None if here else (float(a_xy[0]), float(a_xy[1])), (float(e_xy[0]), float(e_xy[1]))))
+            last = ie
+            k = max(k, ie)
+        return out
+
+    def _cut_off_why(self, goal) -> str:
+        d = self.derived()
+        r = int(round(GOAL_SNAP_M / RES))
+        win = (slice(max(0, goal[0] - r), goal[0] + r + 1), slice(max(0, goal[1] - r), goal[1] + r + 1))
+        if not d['free'][win].any():
+            return 'the goal is not in space seen to be empty'
+        if not self.flyable(d)[win].any():
+            return f'the goal is too close to mapped obstacles (clearance {float(d["clearance"][win].max()):.2f} m)'
+        return 'the goal is cut off from the drone on the map seen so far (no passage clear enough)'
+
+    @staticmethod
     def _line_ok(clearance, a, b, need):
         n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1])) * 2) + 1
         for k in range(n + 1):
