@@ -227,7 +227,29 @@
   #view li, #view p, #view dd { overflow-wrap: anywhere; }
   .list li > span:first-child { flex: 1 1 12em; }
   @media (prefers-reduced-motion: reduce) { #sidebar { transition: none; } }
+
+    /* Fleet Coordination page (dashboard_coordination.js) */
+    .fleet-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+    .fleet-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; background: var(--panel); }
+    .fleet-card h3 { margin: 0; font-size: 15px; }
+    .gene { display: grid; grid-template-columns: 70px 1fr 64px; align-items: center; gap: 6px; margin: 3px 0; }
+    .gene-track { height: 7px; background: var(--neutral-bg); border-radius: 4px; overflow: hidden; }
+    .gene-fill { display: block; height: 100%; background: var(--ink); border-radius: 4px; }
+    .progress { height: 6px; background: var(--neutral-bg); border-radius: 4px; overflow: hidden; }
+    .progress span { display: block; height: 100%; background: var(--focus); transition: width .4s; }
+    .replay-grid { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(220px, 1fr); gap: 16px; margin-top: 10px; }
+    @media (max-width: 900px) { .replay-grid { grid-template-columns: 1fr; } }
+    .event-log { list-style: none; padding: 0; margin: 0; }
+    .event-log li { padding: 3px 0; border-bottom: 1px solid var(--line); }
+    .event-log li.good { color: var(--green); }
+    .event-log li.bad { color: var(--coral-text); }
+    .event-log li.mc { color: #5a3fb5; }
+    .assign { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13px; }
+    ul.rules { list-style: none; padding: 0; margin: 0; }
+    ul.rules li { padding: 5px 0; border-bottom: 1px solid var(--line); }
+    tr.highlight th, tr.highlight td { background: #eef4ff; font-weight: 600; }
 </style>
+<link rel="stylesheet" href="dashboard_arcade.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -280,7 +302,9 @@
 <script src="dashboard_data.js"></script>
 <script src="dashboard_map.js"></script>
 <script src="dashboard_view.js"></script>
+<script src="dashboard_coordination.js"></script>
 <script src="dashboard_home.js"></script>
+<script src="dashboard_live.js"></script>
 <script src="dashboard_lab.js"></script>
 </body>
 </html>
