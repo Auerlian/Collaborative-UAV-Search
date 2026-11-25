@@ -534,3 +534,188 @@
       this.parts.log.replaceChildren(...rows);
       this.fold(this.parts.log, null);
     },
+    nameOf(run) {
+      const src = this.source || {};
+      if (src.name && (!run || src.run === run)) return {name: src.name, when: src.when};
+      const r = (this.recordings || []).find((x) => x.run === run);
+      return r && r.name ? {name: r.name, when: r.when} : {};
+    },
+    // ---------- The whole mission log ----------
+    openLog(open) {
+      this.logOpen = open;
+      this.parts.logPanel.hidden = !open;
+      clearTimeout(this.logTimer);
+      if (open) { this.logFilter = this.logFilter || 'all'; this.fetchLog(); this.renderFullLog(); }
+    },
+    async fetchLog() {
+      clearTimeout(this.logTimer);
+      if (!this.logOpen) return;
+      try {
+        const r = await fetch(`/api/live/log${this.run ? `?run=${encodeURIComponent(this.run)}` : ''}`, {cache: 'no-store'});
+        if (r.ok) { this.fullLogData = await r.json(); this.renderFullLog(); }
+      } catch (error) { /* tried again below */ }
+      if (!this.run && this.logOpen) this.logTimer = setTimeout(() => this.fetchLog(), 2000);
+    },
+    logItems() {
+      const data = this.fullLogData || {};
+      const items = [...(data.notes || []).map((n) => ({t: n.t, text: n.note})),
+        ...(data.decisions || []).map((d) => ({t: d.t, text: `${d.uav}: ${d.change === 'revealed' ? `entered a room (${d.why || 'hazard level unknown'})` : `${d.change}${d.why ? ` (${d.why})` : ''}`}`}))];
+      const until = this.run && this.state ? this.state.mission_t : null;      // a replay shows what had happened so far
+      return items.filter((i) => until === null || until === undefined || i.t === null || i.t <= until + 0.01)
+        .sort((a, b) => (b.t ?? -1) - (a.t ?? -1));
+    },
+    renderFullLog() {
+      const p = this.parts; const names = this.droneNames();
+      const all = this.logItems();
+      const kind = (i) => (/confirmed target|all .* targets found/.test(i.text) ? 'good' : /crash|lost|failed|dropped|skipped|no route/.test(i.text) ? 'bad' : '');
+      const filters = [['all', 'All'], ...names.map((n) => [n, droneName(n)]), ['good', 'Targets'], ['bad', 'Problems']];
+      p.logFilters.replaceChildren(...filters.map(([key, label]) => h('button', {type: 'button', role: 'radio', 'aria-checked': String(this.logFilter === key),
+        class: this.logFilter === key ? 'on' : '', onclick: () => { this.logFilter = key; this.renderFullLog(); }}, label)));
+      const f = this.logFilter;
+      const shown = all.filter((i) => f === 'all' || (f === 'good' || f === 'bad' ? kind(i) === f : i.text.startsWith(f) || i.text.includes(` ${f}`)));
+      const named = this.nameOf(this.run || (this.source || {}).run);
+      p.logTitle.textContent = `Mission Log${named.name ? ` · ${named.name}` : ''}`;
+      p.logCount.textContent = this.fullLogData ? `${shown.length} of ${all.length} entries` : 'Loading…';
+      const keep = p.fullLog.scrollTop;
+      p.fullLog.replaceChildren(...shown.map((i) => {
+        const who = names.find((n) => i.text.startsWith(n));
+        const li = h('li', {class: kind(i)}, h('i', {}), h('time', {}, i.t === null || i.t === undefined ? '' : fmtClock(i.t)), h('span', {}, readable(i.text)));
+        if (who) li.style.setProperty('--c', colorOf(this.world, who));
+        return li;
+      }));
+      p.fullLog.scrollTop = keep;
+    },
+    // Coverage of the whole building (known-floor-plan mode): each room's coverage weighted by its free cells.
+    areaCoverage() {
+      const w = this.world; const tasks = (this.state || {}).tasks || [];
+      if (!w || !tasks.length) return null;
+      if (!this.freeCells) {
+        this.freeCells = {};
+        w.grid.room.forEach((r, k) => { if (r >= 0 && !w.grid.occupied[k]) this.freeCells[r] = (this.freeCells[r] || 0) + 1; });
+      }
+      let seen = 0; let all = 0;
+      for (const t of tasks) { const n = this.freeCells[t.room] || 0; all += n; seen += n * (t.coverage || 0); }
+      return all ? seen / all : null;
+    },
+
+    // ---------- Canvas helpers ----------
+    canvasFor(id, bg = '#1b2847') {
+      const panel = this.parts.panels[id]; const canvas = panel.canvas;
+      const rect = canvas.getBoundingClientRect(); const ratio = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.round(rect.width * ratio)); const hgt = Math.max(1, Math.round(rect.height * ratio));
+      if (canvas.width !== w || canvas.height !== hgt) { canvas.width = w; canvas.height = hgt; }
+      const ctx = canvas.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, hgt);
+      return {canvas, ctx, w, h: hgt, ratio, panel};
+    },
+    showEmpty(panel, text) { panel.empty.hidden = !text; if (text) panel.empty.textContent = text; },
+    bounds() {
+      const w = this.world; if (!w || !w.regions.length) return null;
+      let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+      for (const r of w.regions) { x0 = Math.min(x0, r.bounds[0][0]); y0 = Math.min(y0, r.bounds[0][1]); x1 = Math.max(x1, r.bounds[1][0]); y1 = Math.max(y1, r.bounds[1][1]); }
+      return [x0 - 0.4, y0 - 0.4, x1 + 0.4, y1 + 0.4];
+    },
+    topDown(c) {
+      const b = this.bounds(); if (!b) return null;
+      const pad = 10 * c.ratio; const sx = (c.w - 2 * pad) / (b[2] - b[0]); const sy = (c.h - 2 * pad) / (b[3] - b[1]);
+      const s = Math.min(sx, sy); const ox = (c.w - s * (b[2] - b[0])) / 2; const oy = (c.h - s * (b[3] - b[1])) / 2;
+      return {s, x: (x) => ox + (x - b[0]) * s, y: (y) => c.h - oy - (y - b[1]) * s};
+    },
+    roomOutlines(c, T, fill) {
+      const ctx = c.ctx;
+      for (const r of this.world.regions) {
+        const [[x0, y0], [x1, y1]] = r.bounds;
+        if (fill) { ctx.fillStyle = typeof fill === 'function' ? fill(r) : fill; ctx.fillRect(T.x(x0), T.y(y1), (x1 - x0) * T.s, (y1 - y0) * T.s); }
+      }
+    },
+    walls(c, T, color) {
+      const ctx = c.ctx; ctx.fillStyle = color;
+      for (const b of this.world.boxes) if (b[5] >= 2.0 && (b[3] - b[0] < 0.3 || b[4] - b[1] < 0.3)) ctx.fillRect(T.x(b[0]), T.y(b[4]), Math.max(1, (b[3] - b[0]) * T.s), Math.max(1, (b[4] - b[1]) * T.s));
+    },
+    labels(c, T, text) {
+      const ctx = c.ctx; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const r of this.world.regions) {
+        const [[x0, y0], [x1, y1]] = r.bounds; const lines = text(r); if (!lines) continue;
+        const size = Math.max(9, Math.min(13, (x1 - x0) * T.s / 9)) * c.ratio / (c.ratio > 1 ? 1.15 : 1);
+        lines.forEach((line, i) => {
+          ctx.font = `${i ? '' : '600 '}${size}px system-ui, sans-serif`;
+          ctx.fillStyle = i ? 'rgba(220,228,250,.8)' : '#ffffff';
+          ctx.fillText(line, T.x((x0 + x1) / 2), T.y((y0 + y1) / 2) + (i - (lines.length - 1) / 2) * size * 1.25);
+        });
+      }
+    },
+    drones(c, T, opts = {}) {
+      const ctx = c.ctx; const s = this.state; if (!s) return;
+      for (const [name, d] of Object.entries(s.drones || {})) {
+        const p = d.truth || d.nav; if (!p) continue;
+        const color = colorOf(this.world, name); const x = T.x(p[0]); const y = T.y(p[1]); const r = Math.max(5 * c.ratio, 0.28 * T.s);
+        if (opts.trail && this.trails[name]) {
+          ctx.strokeStyle = color; ctx.globalAlpha = 0.45; ctx.lineWidth = 1.5 * c.ratio; ctx.beginPath();
+          this.trails[name].forEach(([tx, ty], i) => (i ? ctx.lineTo(T.x(tx), T.y(ty)) : ctx.moveTo(T.x(tx), T.y(ty)))); ctx.stroke(); ctx.globalAlpha = 1;
+        }
+        const yaw = p[3] || 0;
+        if (opts.fov) {
+          const len = 2.6 * T.s; ctx.fillStyle = color; ctx.globalAlpha = 0.13; ctx.beginPath(); ctx.moveTo(x, y);
+          ctx.arc(x, y, len, -yaw - 0.6, -yaw + 0.6); ctx.closePath(); ctx.fill(); ctx.globalAlpha = 1;
+        }
+        if (name === this.selected) {
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5 * c.ratio; ctx.beginPath(); ctx.arc(x, y, r * 2.1, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.save(); ctx.translate(x, y); ctx.rotate(-yaw);
+        ctx.fillStyle = color; ctx.strokeStyle = '#0a0d24'; ctx.lineWidth = 2 * c.ratio;
+        ctx.beginPath(); ctx.moveTo(r * 1.3, 0); ctx.lineTo(-r, r * 0.85); ctx.lineTo(-r * 0.5, 0); ctx.lineTo(-r, -r * 0.85); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.restore();
+        if (d.state === 'lost') { ctx.strokeStyle = '#ff466e'; ctx.lineWidth = 2.5 * c.ratio; ctx.beginPath(); ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); ctx.stroke(); }
+        ctx.font = `700 ${11 * c.ratio}px ui-monospace, monospace`; ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+        ctx.fillText(name.replace('drone', 'D'), x + r + 3 * c.ratio, y - 2 * c.ratio);
+      }
+    },
+    legend(panel, items, stat) {
+      panel.legend.replaceChildren(...items.map(([color, text]) => h('span', {}, color ? h('i', {style: `background:${color}`}) : null, text)));
+      panel.stat.replaceChildren(...(stat ? [h('span', {}, stat[0]), h('b', {}, stat[1])] : []));
+    },
+
+    // ---------- 1. Gazebo map ----------
+    drawMap() {
+      const c = this.canvasFor('map'); const w = this.world;
+      if (!w) { this.showEmpty(c.panel, this.error ? '' : 'Waiting for the world…'); return; }
+      this.showEmpty(c.panel, '');
+      const T = this.topDown(c); const ctx = c.ctx;
+      this.roomOutlines(c, T, (r) => (r.type.includes('corridor') ? '#2b3d6b' : '#24355f'));
+      for (const b of w.boxes) {
+        const wall = b[5] >= 2.0 && (b[3] - b[0] < 0.3 || b[4] - b[1] < 0.3);
+        if (wall) continue;
+        const lamp = b[2] >= 1.0;
+        ctx.fillStyle = lamp ? 'rgba(255,209,102,.22)' : b[5] < 0.55 ? '#31477c' : b[5] < 1.1 ? '#3b5591' : '#5065a8';
+        ctx.fillRect(T.x(b[0]), T.y(b[4]), (b[3] - b[0]) * T.s, (b[4] - b[1]) * T.s);
+        if (lamp) { ctx.strokeStyle = 'rgba(255,209,102,.6)'; ctx.lineWidth = 1; ctx.strokeRect(T.x(b[0]), T.y(b[4]), (b[3] - b[0]) * T.s, (b[4] - b[1]) * T.s); }
+      }
+      this.walls(c, T, '#e6ebf7');
+      this.labels(c, T, (r) => [r.label]);
+      const found = ((this.state || {}).targets || {}).found || [];
+      const matched = new Set(found.map((t) => t.matches).filter(Boolean));
+      for (const t of w.targets || []) {
+        const x = T.x(t.xy[0]); const y = T.y(t.xy[1]); const r = Math.max(4 * c.ratio, 0.18 * T.s);
+        ctx.fillStyle = matched.has(t.name) ? '#3ee58c' : '#ff5a4e'; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = matched.has(t.name) ? '#3ee58c' : 'rgba(255,90,78,.6)'; ctx.lineWidth = 1.5 * c.ratio; ctx.beginPath(); ctx.arc(x, y, r * 2, 0, Math.PI * 2); ctx.stroke();
+      }
+      for (const t of found) this.star(ctx, T.x(t.xy[0]), T.y(t.xy[1]), 7 * c.ratio, t.found_by ? colorOf(w, t.found_by) : '#ffd166');
+      this.drones(c, T, {trail: true, fov: true});
+      this.legend(c.panel, [['#3d8bff', 'Drone'], ['#3ee58c', 'Target (found)'], ['#ff5a4e', 'Target (not found)'], ['#ffd166', '★ Drone estimate']]);
+    },
+    star(ctx, x, y, r, color) {
+      ctx.fillStyle = color; ctx.strokeStyle = '#0a0d24'; ctx.lineWidth = 1.5; ctx.beginPath();
+      for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5; const rr = i % 2 ? r * 0.45 : r; ctx[i ? 'lineTo' : 'moveTo'](x + rr * Math.cos(a), y + rr * Math.sin(a)); }
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    },
+
+    // ---------- 2. LiDAR OctoMap ----------
+    orbitControls(canvas) {
+      canvas.addEventListener('pointerdown', (e) => { this.orbit.drag = [e.clientX, e.clientY, this.orbit.yaw, this.orbit.pitch]; this.orbit.auto = false; canvas.setPointerCapture(e.pointerId); });
+      canvas.addEventListener('pointermove', (e) => {
+        const d = this.orbit.drag; if (!d) return;
+        this.orbit.yaw = d[2] + (e.clientX - d[0]) * 0.01; this.orbit.pitch = Math.max(0.15, Math.min(1.5, d[3] + (e.clientY - d[1]) * 0.01)); this.dirtyOcto = true;
+      });
+      canvas.addEventListener('pointerup', () => { this.orbit.drag = null; });
+      canvas.addEventListener('dblclick', () => { this.orbit.auto = true; });
+    },
