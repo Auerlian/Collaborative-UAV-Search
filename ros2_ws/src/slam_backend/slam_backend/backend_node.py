@@ -219,6 +219,53 @@ FLOOR_OFFSET_MAX_AGE_S = 10.0     # how long a floor correction carries over to 
 DISAGREE_QUARANTINE_S = 1.5       # under MAP_DELAY_S: a drifting robot's held scans are dropped, never inserted
 
 
+class HeadingOffset:
+    """SLAM's map heading minus PX4's for one robot, learned while the two agree (a robust median)."""
+
+    WINDOW, MIN_SAMPLES, MAX_SAMPLE_DEG = 120, 8, 20.0
+
+    def __init__(self):
+        self.samples = deque(maxlen=self.WINDOW)
+
+    def add(self, sample: float) -> None:
+        sample = float((sample + np.pi) % (2 * np.pi) - np.pi)
+        if abs(np.degrees(sample)) <= self.MAX_SAMPLE_DEG:
+            self.samples.append(sample)
+
+    def value(self):
+        return float(np.median(self.samples)) if len(self.samples) >= self.MIN_SAMPLES else None
+
+
+def yaw_of(pose) -> float:
+    return float(R.from_matrix(np.asarray(pose)[:3, :3]).as_euler('ZYX')[0])
+
+
+def px4_map_position(origin, north, east, down) -> tuple:
+    """PX4 local NED position as a map (ENU) position, PX4's origin being the robot's spawn."""
+    return (float(origin[0] + east), float(origin[1] + north), float(origin[2] - down))
+
+
+def off_px4(pose, px4, yaw_offset=None) -> str | None:
+    """
+    Return how a scan's map pose disagrees with PX4, else None. px4: PX4's position (x, y, z), or its 4x4 pose
+    nearest the scan's stamp, whose heading is checked too (turned by yaw_offset, the robot's learned offset).
+    """
+    if px4 is None:
+        return None
+    px4 = np.asarray(px4, dtype=float)
+    xyz = px4[:3, 3] if px4.shape == (4, 4) else px4
+    delta = np.asarray(pose)[:3, 3] - xyz
+    horizontal = float(np.hypot(delta[0], delta[1]))
+    if horizontal > PX4_MAX_XY_ERROR_M:
+        return f'{horizontal:.1f} m across from the PX4 position'
+    if px4.shape == (4, 4):
+        turned = yaw_of(px4) + (yaw_offset or 0.0)
+        error = abs(np.degrees((yaw_of(pose) - turned + np.pi) % (2 * np.pi) - np.pi))
+        if error > (PX4_MAX_YAW_ERROR_DEG if yaw_offset is not None else PX4_MAX_RAW_YAW_ERROR_DEG):
+            return f'heading {error:.0f} deg off PX4\'s'
+    return None
+
+
 def floor_offset(pose, points, floor_z) -> float | None:
     """
     Return how far to raise a scan placed at this pose so the floor in it sits at floor_z.
@@ -465,6 +512,15 @@ class SlamBackendNode(Node):
             return None
         return latest[1]
 
+    def yaw_offset(self, robot_id):
+        """The robot's learned PX4 heading offset, else the fleet's median (radians), else None."""
+        offsets = self.__dict__.setdefault('heading_offsets', {})
+        own = offsets.get(robot_id)
+        if own is not None and own.value() is not None:
+            return own.value()
+        known = [o.value() for o in offsets.values() if o.value() is not None]
+        return float(np.median(known)) if known else None
+
     def place_scan(self, robot_id, pose, points, px4_xyz, stamp, floor_robot=None):
         """
         Return the scan's map pose with its height set by the floor it sees, or None if misplaced.
@@ -618,7 +674,9 @@ class SlamBackendNode(Node):
             ring_key=np.asarray(message.scan_key, dtype=np.float32),
             scan_context=np.asarray(message.scan_context, dtype=np.float32).reshape(
                 (message.scan_context_rows, message.scan_context_cols)),
-            stamp=message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+            stamp=message.header.stamp.sec + message.header.stamp.nanosec * 1e-9,
+            roll_pitch=self.roll_pitch(message.robot_id),
+            px4_xyz=self.px4_xyz(message.robot_id),
         )
         self.keyframes[message.robot_id][message.keyframe_id] = kf_message
         self.graph_update(message.robot_id, message.keyframe_id)
@@ -1068,7 +1126,8 @@ class SlamBackendNode(Node):
         raw_odom = self.keyframes[robot_id][keyframe_id].T_odom 
         updated_odom = optimized_pose @ np.linalg.inv(raw_odom)
         self.latest_map_to_odom[robot_id] = updated_odom
-        self.get_logger().info(
+        # debug, not info: this printed a 4x4 matrix for every robot on every keyframe.
+        self.get_logger().debug(
             f"Corrected pose for robot {robot_id}, keyframe {keyframe_id}: {optimized_pose}"
         )
 
