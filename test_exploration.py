@@ -243,3 +243,93 @@ class ExploreMapTest(unittest.TestCase):
         self.assertLess(abs(first[1] - centre[1]), 0.06, f'should line up on the door first: {route.points}')
         self.assertLess(abs(first[0] - (centre[0] - 0.8)), 0.06, route.points)
 
+    def test_risk_zones_come_from_the_map(self):
+        # Walls reach the ceiling in the OctoMap; a low cabinet (top 0.8 m) stands in the first room.
+        m = ex.ExploreMap()
+        for xy in ((2.0, 2.0), (4.5, 2.0), (5.3, 2.0), (7.0, 2.0), (9.0, 2.0)):
+            m.add_scan(xy, self.world.scan(xy))
+            m.add_body(xy)
+        walls = [(x, y, z) for x, y, _ in self.world.octomap() for z in (0.7, 1.1, 1.5, 1.9, 2.3)]
+        cabinet = [(x, y, 0.7) for x in (2.1, 2.3) for y in (0.9, 1.1)]
+        m.set_occupied(walls + cabinet)
+        self.assertEqual(m.risk_at((6.0, 2.0)), (3, 'doorway'))
+        self.assertEqual(m.risk_at((3.5, 2.6))[1], 'open')
+        self.assertEqual(m.risk_at((2.2, 1.6))[1], 'furniture below')
+        leg = m.risk_along((1.0, 1.6), (3.4, 1.6))           # past the cabinet: fly higher, a little slower
+        self.assertEqual(leg['altitude'], ex.RAISED_ALTITUDE_M)
+        self.assertEqual(leg['speed'], ex.RISK_SPEED_MPS[1])
+        door = m.risk_along((5.0, 2.0), (7.0, 2.0))
+        self.assertEqual((door['level'], door['speed']), (3, ex.RISK_SPEED_MPS[3]))
+        self.assertIn('doorway', door['kinds'])
+        self.assertEqual(m.risk_stats()['crash_sites'], 0)
+        m.add_incident((9.0, 2.0))                            # a drone went down here
+        self.assertEqual(m.risk_at((9.6, 2.4)), (3, 'crash site'))
+        self.assertTrue(m.near_incident((9.5, 2.5)))
+        self.assertEqual(m.risk_stats()['crash_sites'], 1)
+        snap = m.snapshot()
+        self.assertEqual(len(snap['risk']), len(snap['codes']))
+        self.assertIn('3', snap['risk'])
+
+    def test_a_phantom_speck_makes_no_doorway(self):
+        m = ex.ExploreMap()
+        for xy in ((2.0, 2.0), (3.5, 2.0)):
+            m.add_scan(xy, self.world.scan(xy))
+            m.add_body(xy)
+        walls = [(x, y, z) for x, y, _ in self.world.octomap() for z in (0.7, 1.1, 1.5, 1.9, 2.3)]
+        m.set_occupied(walls + [(3.1, 1.3, 1.1)])            # one OctoMap cell, no lidar hit of ours there
+        self.assertNotEqual(m.risk_at((3.1, 0.75))[1], 'doorway')
+        self.assertNotEqual(m.risk_at((3.1, 1.95))[1], 'doorway')
+
+    def test_passage_width_across_x_and_y(self):
+        occ = np.zeros((30, 30), bool)
+        occ[:, 10] = occ[:, 20] = True                        # a corridor 9 cells wide between two walls
+        w = ex._run_width(occ, 1)
+        self.assertEqual(w[5, 15], 9)
+        self.assertGreater(ex._run_width(occ, 0)[5, 15], 100)  # open along the corridor
+
+    def test_a_few_stray_hits_inside_a_door_do_not_narrow_it(self):
+        for _ in range(20):                                       # many scans: the jambs collect many hits
+            for xy in ((4.0, 3.0), (5.0, 2.0), (7.0, 2.0)):
+                self.m.add_scan(xy, self.world.scan(xy))
+        sense(self.m, self.world, (5.0, 2.0))
+        stray = [(6.0, 2.36, 1.1)] * 3                            # 3 stray returns 0.14 m inside the upper jamb
+        self.m.add_scan((5.0, 2.0), stray)
+        _, _, width = self.m.door_at((6.0, 2.0))
+        self.assertGreater(width, 0.9, width)
+
+    def test_a_frontier_is_looked_at_from_a_place_that_can_see_it(self):
+        target = (7.0, 3.5)                                       # behind the wall between the rooms
+        field = self.m.costs_from((2.0, 2.0))
+        naive, _ = self.m.nearest_reachable(field, target, within=6.0)
+        view, _ = self.m.viewpoint_for(field, target, 6.0)
+
+        def blocked(a, b):
+            for t in np.linspace(0, 1, 200):
+                x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+                if any(bx0 <= x <= bx1 and by0 <= y <= by1 for bx0, by0, bx1, by1 in self.world.boxes):
+                    return True
+            return False
+        self.assertTrue(blocked(naive, target), f'the nearest place {naive} should be behind the wall')
+        self.assertFalse(blocked(view, target), f'{view} cannot see {target}')
+        again = self.m.viewpoint_for(field, target, 6.0, avoid=[view])
+        self.assertIsNotNone(again)
+        self.assertGreaterEqual(math.dist(again[0], view), 0.99)  # never the same place twice
+
+    def test_nearest_reachable_cell(self):
+        field = self.m.costs_from((2.0, 2.0))
+        xy, dist = self.m.nearest_reachable(field, (9.0, 3.6))
+        self.assertFalse(self.m.inside(self.m.cell((9.0, 3.6))) and math.isfinite(field[0][self.m.cell((9.0, 3.6))]))
+        self.assertTrue(math.isfinite(field[0][self.m.cell(xy)]))
+        self.assertGreater(dist, 0.5)
+        self.assertIsNone(self.m.nearest_reachable(field, (9.0, 3.6), within=0.3))
+
+    def test_snapshot_codes(self):
+        snap = self.m.snapshot()
+        self.assertEqual(len(snap['codes']), snap['shape'][0] * snap['shape'][1])
+        self.assertTrue(set(snap['codes']) <= set('01234'))
+        self.assertIn('4', snap['codes'])      # walls
+        self.assertIn('3', snap['codes'])      # the doorway frontier
+
+
+if __name__ == '__main__':
+    unittest.main()
