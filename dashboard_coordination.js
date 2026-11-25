@@ -370,3 +370,93 @@
     },
 
     // ---------- page ----------
+    view(home) {
+      this.home = home;
+      if (!this.loaded) this.load();
+      const rec = this.record; const running = rec && rec.state === 'running';
+      const gens = rec ? rec.generations || [] : []; const latest = gens[gens.length - 1];
+      const select = (key, label, options) => { const s = h('select', {onchange: (e) => { this.form[key] = e.target.value; }}, options.map((o) => h('option', {value: o}, o))); s.value = this.form[key]; return h('label', {class: 'field'}, h('span', {class: 'small'}, label), s); };
+      const number = (key, label, min, max) => h('label', {class: 'field'}, h('span', {class: 'small'}, label),
+        h('input', {type: 'number', min, max, value: this.form[key], oninput: (e) => { this.form[key] = e.target.value; }}));
+      const settings = h('section', {class: 'panel'}, h('h2', {}, '1 · Evolve a fleet plan'),
+        h('p', {class: 'small'}, 'Each plan gives every drone a role and a risk profile, plus one task policy for the fleet. Every generation races all plans on the same test maps (generated worlds with hazard rooms and blocked doors); the best survive and breed.'),
+        h('div', {class: 'form-grid'}, number('drones', 'Drones', 1, 5), number('generations', 'Generations', 1, 200), number('population', 'Plans per generation', 4, 200),
+          number('dev_maps', 'Test maps (evolving)', 1, 100), number('val_maps', 'Test maps (validating)', 1, 100), number('seed', 'Seed', 0, 2147483646),
+          select('hazards', 'Hazards', ['none', 'some', 'many']), select('difficulty', 'Target difficulty', ['easy', 'medium', 'hard'])),
+        h('div', {class: 'chips'}, h('button', {class: 'btn primary', type: 'button', disabled: running || !this.home.served(), onclick: () => this.start()}, 'Evolve'),
+          h('button', {class: 'btn', type: 'button', disabled: !running, onclick: () => this.stop()}, 'Stop')),
+        rec ? h('p', {class: 'small', role: 'status'}, running ? `Generation ${gens.length} of ${rec.config.generations} · ${latest ? `${latest.elapsed_s} s` : 'starting'}`
+          : rec.state === 'failed' ? `Failed: ${rec.error}` : `${rec.state === 'stopped' ? 'Stopped' : 'Finished'} after ${gens.length} generations in ${rec.elapsed_s} s`) : null,
+        running ? h('div', {class: 'progress'}, h('span', {style: `width:${Math.round(100 * gens.length / rec.config.generations)}%`})) : null,
+        this.message ? h('p', {class: 'small', role: 'alert'}, this.message) : null);
+      const objective = h('section', {class: 'panel'}, h('h2', {}, 'What is optimised'),
+        h('p', {class: 'small'}, 'Find every target as fast as possible, safely: the score is the time until the last target is found, plus 300 s for each target missed by the 15-minute deadline, 300 s for each drone lost and 150 s for each crash no investigator reached. Lower is better.'),
+        h('ul', {class: 'small'}, h('li', {}, h('strong', {}, 'Roles '), 'explorer, finder or investigator.'),
+          h('li', {}, h('strong', {}, 'Risk profile '), 'speed, clearance from walls and furniture, observation dwell, the highest hazard level the drone will enter, and the battery kept in reserve for the flight home.'),
+          h('li', {}, h('strong', {}, 'Tasks '), 'which room each free drone takes next: travel time against search time, and whether to search again where a target may have been missed.')),
+        h('p', {class: 'small muted'}, 'Fast and bold finds more but crashes more; slow and careful sees better but runs out of time. The winner is picked on validation maps it never evolved on.'));
+      const chartPanel = h('section', {class: 'panel'}, h('h2', {}, '2 · Evolution'), rec ? this.chart(rec) : h('p', {class: 'muted'}, 'No run yet: press Evolve.'),
+        latest ? h('div', {class: 'chips'}, chip(`best ${Math.round(latest.best)}`, 'live'), chip(`mean ${Math.round(latest.mean)}`, 'neutral'), chip(`all found ${pct(latest.success_rate)}`, 'neutral'),
+          chip(`starting roles: ${latest.roles.join(', ')}`, 'neutral'), chip(`${((latest.role_changes || 0) + (latest.profile_changes || 0)).toFixed(1)} decisions/mission`, 'neutral')) : null);
+      const plan = rec && (rec.best ? rec.best.plan : latest && latest.plan);
+      const planPanel = plan ? h('section', {class: 'panel'}, h('h2', {}, rec.best ? '3 · Evolved mission control' : '3 · Best mission control so far'),
+        h('p', {class: 'small'}, 'Mission control starts each drone on a role and a risk profile from its library, then changes them during the mission with the rules below.'),
+        h('h3', {class: 'small'}, 'Starting assignment'), this.assignment(plan, rec.model),
+        h('h3', {class: 'small', style: 'margin-top:12px'}, 'Risk profile library'), this.profileCards(plan, rec.model),
+        h('div', {class: 'grid-2', style: 'margin-top:12px'}, h('div', {}, h('h3', {class: 'small'}, 'Mission control rules'), this.rulesList(plan.rules)),
+          h('div', {}, h('h3', {class: 'small'}, 'Task policy (whole fleet)'), this.policyText(plan.policy)))) : null;
+      const verdict = rec && rec.best ? h('section', {class: 'panel'}, h('h2', {}, '4 · Validation: evolved plan against hand-made plans'),
+        h('p', {class: rec.best.beats_baselines ? '' : 'small'}, rec.best.beats_baselines
+          ? h('strong', {}, `The evolved plan beats every hand-made plan on ${rec.config.val_maps} unseen maps: ${Math.round(rec.best.improvement_s)} s better per mission than "${rec.best.best_baseline}".`)
+          : `On ${rec.config.val_maps} unseen maps the evolved plan does not beat every hand-made plan; "${rec.best.best_baseline}" scores ${Math.round(-rec.best.improvement_s)} s better. Try more generations, plans or test maps.`),
+        this.comparison(rec)) : null;
+      const replayPanel = rec && rec.best ? this.replayPanel(rec) : null;
+      if (rec && rec.best && !this.deployTimer && this.home.served()) this.watchDeployment();
+      const deployPanel = rec && rec.best ? this.deployPanel(rec) : null;
+      const runsPanel = h('section', {class: 'panel'}, h('h2', {}, 'Runs'), this.runs.length ? h('ul', {class: 'list'}, this.runs.slice(0, 8).map((r) => h('li', {},
+        h('button', {class: 'linklike', type: 'button', onclick: () => this.open(r.id)}, `${new Date((r.created || 0) * 1000).toLocaleString()} · ${r.generations} gen · ${r.config ? r.config.hazards : ''} hazards`),
+        ' ', r.best_val !== null && r.best_val !== undefined ? chip(`val ${Math.round(r.best_val)}${r.beats_baselines ? ' ✓' : ''}`, r.beats_baselines ? 'live' : 'neutral') : chip(r.state, 'neutral'),
+        r.id === this.runId ? h('span', {class: 'small muted'}, ' (open)') : null))) : h('p', {class: 'muted small'}, 'Saved in mission_runs/evolution/.'),
+        h('p', {class: 'small'}, h('a', {href: '#/demo/strategy'}, 'Earlier work: Strategy Race →')));
+      return h('div', {}, home.briefing('coordination', 'Roles, task allocation and risk profiles for the drone fleet, evolved on test maps by a genetic algorithm and checked on unseen maps.',
+          rec ? chip(running ? 'Evolving' : rec.state === 'finished' ? 'Finished' : rec.state, running ? 'live' : 'neutral') : null),
+        h('div', {class: 'grid-2'}, h('div', {class: 'stack'}, settings, chartPanel), h('div', {class: 'stack'}, objective, runsPanel)),
+        h('div', {class: 'stack', style: 'margin-top:16px'}, planPanel, verdict, replayPanel, deployPanel));
+    },
+    decisionList(r) {
+      const decisions = r.result.trace.events.filter((e) => e.kind === 'control');
+      return h('div', {style: 'margin-top:10px'}, h('h3', {class: 'small'}, `Mission control decisions in this mission (${decisions.length})`),
+        decisions.length ? h('ol', {class: 'event-log small'}, decisions.map((e) => h('li', {class: 'mc'}, h('span', {class: 'mono muted'}, `${Math.round(e.t)} s `), this.describeEvent(e))))
+          : h('p', {class: 'small muted'}, 'None: no rule fired on this map.'));
+    },
+    replayPanel(rec) {
+      if (!this.replay || !this.replayKey.startsWith(this.runId)) this.loadReplay();
+      const planSelect = h('select', {onchange: (e) => { this.plan = e.target.value; this.loadReplay(); }},
+        h('option', {value: 'best'}, 'Evolved plan'), Object.keys(rec.baselines).map((n) => h('option', {value: n}, n)));
+      planSelect.value = this.plan;
+      const seeds = rec.val_seeds.concat(rec.dev_seeds);
+      const mapSelect = h('select', {onchange: (e) => { this.seed = Number(e.target.value); this.loadReplay(); }},
+        seeds.map((s, i) => h('option', {value: s}, `${i < rec.val_seeds.length ? 'validation' : 'evolving'} map ${s}`)));
+      mapSelect.value = String(this.seed !== null ? this.seed : rec.val_seeds[0]);
+      const r = this.replay;
+      const canvas = h('canvas', {id: 'fleet-replay', style: 'width:100%;display:block;border:1px solid var(--line);border-radius:8px', 'aria-label': 'Replay of one simulated mission'});
+      const slider = h('input', {id: 'fleet-time', type: 'range', min: 0, max: r ? this.end() : 1, step: 0.5, value: this.t, style: 'flex:1',
+        oninput: (e) => { this.t = Number(e.target.value); this.playing = false; }});
+      const result = r && r.result;
+      return h('section', {class: 'panel'}, h('h2', {}, '5 · Mission replay'),
+        h('div', {class: 'chips'}, h('label', {class: 'field'}, h('span', {class: 'small'}, 'Plan'), planSelect), h('label', {class: 'field'}, h('span', {class: 'small'}, 'Test map'), mapSelect),
+          h('button', {class: 'btn', type: 'button', onclick: () => { if (this.t >= this.end()) this.t = 0; this.playing = !this.playing; this.last = performance.now(); this.rerender(); }}, this.playing ? 'Pause' : 'Play'),
+          h('label', {class: 'field'}, h('span', {class: 'small'}, 'Speed'), (() => { const s = h('select', {onchange: (e) => { this.speed = Number(e.target.value); }}, [10, 30, 60, 120].map((v) => h('option', {value: v}, `×${v}`))); s.value = String(this.speed); return s; })())),
+        r ? h('div', {class: 'replay-grid'}, h('div', {}, canvas, h('div', {class: 'chips', style: 'margin-top:8px'}, h('span', {id: 'fleet-clock', class: 'mono small'}, `${Math.round(this.t)} s`), slider),
+          h('div', {class: 'chips small'}, ...Object.entries(ROLE_COLOUR).map(([role, colour]) => h('span', {}, h('span', {style: `display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:middle;background:${colour}`}), ` ${role}`)),
+            ...Object.entries(PROFILE_TONE).map(([name, colour]) => h('span', {}, h('span', {style: `display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:middle;border:3px solid ${colour}`}), ` ${name.toLowerCase()} ring`)),
+            h('span', {}, '● target found  ○ not yet'), h('span', {}, '⚠ hazard level'), h('span', {}, 'red door: blocked'), h('span', {}, 'dashed red: crash not investigated')),
+          this.decisionList(r)),
+          h('div', {}, kv([['Targets found', `${result.found} of ${result.targets}`], ['All found at', seconds(result.time_all_found)], ['Drones lost', String(result.lost)],
+            ['Crashes investigated', `${result.incidents - result.unresolved} of ${result.incidents}`], ['Rooms searched', pct(result.coverage)], ['Score', String(Math.round(result.score))]]),
+            h('h3', {class: 'small'}, 'Events'), h('ol', {id: 'fleet-log', class: 'event-log small'})))
+          : h('p', {class: 'muted'}, 'Loading the replay…'));
+    },
+  };
+  root.MCCoordination = C;
+}(window));
