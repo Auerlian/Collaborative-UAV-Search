@@ -597,3 +597,245 @@ class ExploreRunner:
                 return other.id
         return None
 
+    def _send(self, drone, now, pose):
+        stretch = self._stretch(drone, pose) if drone.goal.kind != 'takeoff' else None
+        inside = stretch is not None and drone.leg < len(drone.single) and drone.single[drone.leg]
+        if drone.passage is not None:
+            # Hold it while inside (the route is replanned every leg); out of it, any next stretch is checked afresh.
+            drone.passage = stretch if inside else None
+        if drone.passage is None:
+            if stretch is not None:
+                blocker = self._passage_clear(drone, stretch[1], positions=not inside)
+                if blocker is not None:
+                    if drone.pass_wait is None:
+                        drone.pass_wait = now
+                        self.note(f'{drone.id}: waiting for {blocker} to clear a passage too narrow to pass in')
+                    elif now - drone.pass_wait > PASS_WAIT_S:
+                        drone.pass_wait = None
+                        self._fail_goal(drone, now, f'{blocker} kept the passage for {PASS_WAIT_S:.0f} s')
+                        return
+                    drone.wait_until = now + 1.0
+                    return
+                drone.passage = stretch
+        drone.pass_wait = None
+        x, y = drone.points[drone.leg]
+        narrow = drone.narrow[drone.leg]
+        if narrow:
+            key = (round(x), round(y))
+            if not self.locks.acquire(key, drone.id):
+                drone.wait_until = now + 1.0           # a teammate is in that doorway
+                return
+            drone.lock = key
+        last = drone.leg == len(drone.points) - 1
+        yaw = drone.goal.yaw if last else None
+        speed = DOOR_SPEED_MPS if narrow else self._speed(drone.id, drone.goal.kind)
+        # Mission control: the leg's speed and height come from the risk zones it crosses on the drones' map.
+        zone = self.map.risk_along(pose[0][:2], (x, y))
+        if zone['speed'] is not None:
+            speed = min(speed, zone['speed'])
+            if self.mc is not None and zone['level'] > self.mc.tolerance(drone.id):
+                speed *= 0.85                          # a more cautious profile goes slower still
+        altitude = ALTITUDE_M
+        if zone['altitude'] and not narrow and drone.goal.kind != 'takeoff':
+            altitude = zone['altitude']                # over furniture: more room under the drone
+        drone.leg_speed, drone.altitude, drone.leg_kinds = round(speed, 2), altitude, zone['kinds']
+        xyz = (float(x), float(y), altitude)
+        drone.sent_at, drone.leg_limit = now, leg_time_limit(pose[0], xyz)
+        if float(pose[0][2]) < TAKEOFF_BELOW_M:
+            drone.leg_limit += 30.0
+        self.transport.send_goal(drone.id, xyz, yaw, True, max_speed=speed)
+        drone.in_flight = True
+
+    def _outcome(self, drone, now):
+        outcome = self.transport.goal_result(drone.id)
+        if outcome is None and now - drone.sent_at > drone.leg_limit:
+            self.note(f'{drone.id}: leg over its {drone.leg_limit:.0f} s limit; cancelled')
+            if hasattr(self.transport, 'cancel'):
+                self.transport.cancel(drone.id)
+            return 'ABORTED'
+        return outcome
+
+    def _leg_done(self, drone, outcome, now):
+        if drone.lock is not None and (outcome == 'SUCCEEDED' or drone.goal is None):
+            self.locks.release(drone.id, drone.lock)
+            drone.lock = None
+        if drone.goal is None:
+            return
+        if outcome == 'SUCCEEDED':
+            drone.rejects = drone.aborts = 0
+            drone.leg += 1
+            if drone.leg < len(drone.points) and drone.goal.kind != 'takeoff':
+                pose = self.transport.pose(drone.id)
+                if pose is not None and not self._plan(drone, pose):   # replan with the map seen on the way
+                    self._dump('no-route-any-more', drone, pose, drone.goal)
+                    if drone.goal.kind == 'home':
+                        drone.home_since = now if drone.home_since is None else drone.home_since
+                        self.note(f'{drone.id}: route home lost ({self.map.why}); trying again')
+                        self._release(drone)
+                        return
+                    self._fail_goal(drone, now, f'no route any more: {self.map.why}')
+            return
+        if outcome == 'REJECTED' and drone.rejects < REJECT_RETRIES:
+            drone.rejects += 1
+            drone.wait_until = now + RETRY_DELAY_S
+            return
+        if outcome == 'ABORTED' and drone.aborts < ABORTS:
+            drone.aborts += 1
+            drone.wait_until = now + RETRY_DELAY_S
+            return
+        if drone.goal.kind == 'home':
+            self._finish_home(drone, now, where='landed where it was: the flight home kept failing')
+            return
+        self._fail_goal(drone, now, f'leg {outcome.lower()}')
+
+    def _arrived(self, drone, now):
+        goal = drone.goal
+        if goal.kind in ('search', 'verify'):
+            drone.hover_until = now + max(self._dwell(drone.id), 3.0)   # hover so the camera and the detector see it
+            return
+        if goal.kind == 'investigate':
+            drone.hover_until = now + INVESTIGATE_HOVER_S
+            return
+        if goal.kind == 'explore':
+            self.map.visited_frontiers.append(goal.xy)
+        if goal.kind == 'home':
+            off = math.dist(goal.xy, drone.home) if drone.home is not None else 0.0
+            self._finish_home(drone, now, where='home' if off < 0.5 else (
+                f'landed {off:.1f} m from base: no route the rest of the way' if goal.title.startswith('Return')
+                else 'landed where it was: no route home'))
+            return
+        if goal.kind == 'approach' and goal.frontier is not None:
+            self.approached.append(goal.frontier)
+        self._goal_done(drone, now)
+
+    def _goal_done(self, drone, now):
+        goal = drone.goal
+        if goal.kind == 'verify' and goal.target is not None:
+            self.verify_tries[goal.target] = self.verify_tries.get(goal.target, 0) + 1
+            confirmed = any(t['id'] == goal.target and t['confirmed'] for t in self.targets.targets)
+            if not confirmed and self.verify_tries[goal.target] >= VERIFY_TRIES:
+                t = next(t for t in self.targets.targets if t['id'] == goal.target)
+                self.note(f'{drone.id}: the sighting at ({t["xy"][0]:.1f}, {t["xy"][1]:.1f}) was not seen again; '
+                          'not counted as a target')
+        if goal.kind == 'investigate' and self.mc is not None and goal.incident is not None:
+            self.mc.resolved(goal.incident, now, drone.id)
+        self._history(drone, goal, 'completed', now)
+        drone.goal, drone.points, drone.narrow, drone.leg, drone.hover_until = None, [], [], 0, 0.0
+        drone.single, drone.passage, drone.pass_wait = [], None, None
+        drone.decided_at = -1e9
+
+    def _fail_goal(self, drone, now, why):
+        goal = drone.goal
+        self.note(f'{drone.id}: {goal.title.lower()} dropped ({why})')
+        drone.blacklist.append((goal.xy, now + BLACKLIST_S))
+        if goal.kind == 'approach' and goal.frontier is not None:
+            self.approached.append(goal.frontier)
+        if goal.kind == 'explore':
+            self.map.visited_frontiers.append(goal.xy)
+        self._history(drone, goal, 'failed', now)
+        self._release(drone)
+
+    def _finish_home(self, drone, now, where='home'):
+        if drone.goal is not None:
+            self._history(drone, drone.goal, 'completed' if where == 'home' else 'failed', now)
+        self._release(drone)
+        if self.mc is not None and self.mc.active(drone.id):
+            self.mc.landed(drone.id, now, where)
+        self.note(f'{drone.id} {"is home" if where == "home" else where}; landing')
+        self._land(drone)
+        drone.done = True
+
+    def _drop(self, drone, why, failed=False, blacklist=False):
+        """Stop the drone's goal now (a new one is chosen next decision)."""
+        if drone.goal is not None:
+            if blacklist:
+                drone.blacklist.append((drone.goal.xy, self.now() + BLACKLIST_S))
+            self._history(drone, drone.goal, 'failed' if failed else 'cancelled', self.now())
+        if hasattr(self.transport, 'cancel'):
+            self.transport.cancel(drone.id)
+        self._release(drone)
+        drone.decided_at = -1e9
+
+    def _release(self, drone):
+        self.locks.release(drone.id)
+        drone.lock = None
+        drone.goal, drone.points, drone.narrow, drone.leg = None, [], [], 0
+        drone.single, drone.passage, drone.pass_wait = [], None, None
+        drone.in_flight, drone.hover_until = False, 0.0
+
+    def _land(self, drone):
+        if hasattr(self.transport, 'land') and not drone.landed:
+            self.transport.land(drone.id)
+            drone.landed = True
+
+    def _history(self, drone, goal, status, now):
+        self.history.append({'task': goal.id, 'kind': goal.kind, 'title': goal.title, 'label': goal.title,
+                             'status': status, 'uav': drone.id, 't': round(now, 1),
+                             'xy': [round(goal.xy[0], 2), round(goal.xy[1], 2)]})
+
+    # ----- record -----
+    def summary(self) -> dict:
+        tasks = [dict(h, uav=None) for h in self.history[-12:]]
+        for drone in self.drones.values():
+            if drone.goal is not None:
+                g = drone.goal
+                tasks.append({'task': g.id, 'kind': g.kind, 'title': g.title, 'label': g.title, 'status': 'running',
+                              'uav': drone.id, 'xy': [round(g.xy[0], 2), round(g.xy[1], 2)]})
+        claimed = [d.goal.xy for d in self.drones.values() if d.goal is not None]
+        for f in self.map.frontiers()[:6]:
+            if all(math.dist(f['xy'], c) >= GOAL_SPACING_M for c in claimed):
+                tasks.append({'task': f['id'], 'kind': 'explore', 'title': f'Explore {self._compass(f["xy"])} frontier',
+                              'label': 'frontier', 'status': 'pending', 'uav': None, 'xy': [round(v, 2) for v in f['xy']]})
+        drones = {}
+        for drone in self.drones.values():
+            pose = self.transport.pose(drone.id)
+            drones[drone.id] = {'task': drone.goal.id if drone.goal else None,
+                                'job': drone.goal.kind if drone.goal else None, 'goal': drone.goal.title if drone.goal else None,
+                                'leg': drone.leg, 'legs': len(drone.points),
+                                'xyz': [round(v, 2) for v in pose[0]] if pose else None,
+                                'pose_age_s': round(pose[3], 2) if pose else None, 'crashed': drone.crashed,
+                                'landed': drone.landed, 'zone': drone.zone[1], 'zone_level': drone.zone[0],
+                                'leg_speed': drone.leg_speed if drone.goal else None,
+                                'altitude': drone.altitude if drone.goal else None, 'leg_zones': drone.leg_kinds}
+        targets = self.targets.summary()
+        targets['total'] = self.targets_total
+        return {'run_id': self.run_id, 'mode': 'explore', 'full_search': self.full_search, 'phase': self.phase,
+                't': self.now(), 'finished': self.finished, 'tasks': tasks, 'drones': drones,
+                'notes': self.notes[-40:], 'targets': targets, 'explore': self.map.stats(),
+                'frontiers': len(self.map.frontiers()), 'risk': self.map.risk_stats()}
+
+    def write_record(self) -> None:
+        if self.out_dir is None:
+            return
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        record = self.summary()
+        record['notes'] = self.notes                  # all of them (the live summary keeps the last 40)
+        if self.mc is not None:
+            record['mission_control'] = self.mc.record()
+        tmp = self.out_dir / 'mission.json.tmp'
+        tmp.write_text(json.dumps(record, indent=1, default=str))
+        tmp.replace(self.out_dir / 'mission.json')
+        now = self.now()
+        if now - getattr(self, '_snap_t', -1e9) >= 2.0:
+            self._snap_t = now
+            snap = json.dumps({**self.map.snapshot(), 't': now}, separators=(',', ':'))
+            tmp = self.out_dir / 'explore.json.tmp'
+            tmp.write_text(snap)
+            tmp.replace(self.out_dir / 'explore.json')
+
+
+def _samples(line, step: float = 0.2) -> list:
+    out = [tuple(line[0])]
+    for a, b in zip(line, line[1:]):
+        n = max(1, int(math.ceil(math.dist(a, b) / step)))
+        out += [(a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n) for t in range(1, n + 1)]
+    return out
+
+
+def _apart(a, b) -> float:
+    return min(math.dist(p, q) for p in a for q in b)
+
+
+def yaw_of(q) -> float:
+    x, y, z, w = q
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
