@@ -224,3 +224,84 @@ class ExploreRunnerTest(unittest.TestCase):
         self.assertGreater(stats['searched_m2'], 0.8 * stats['explored_m2'])
         self.assertIn('nothing left to explore or search', ' '.join(n['note'] for n in runner.notes))
 
+    def test_a_frontier_no_drone_can_reach_is_looked_at_from_closer_before_the_mission_ends(self):
+        # The doorway is really 0.7 m wide: the lidar sees through it, but an X500 (0.78 m) cannot pass. The drones
+        # must not just stop: one looks at it from the nearest safe place, nobody tries to fly through, and only
+        # then does the mission end.
+        walls = WALLS + [(5.95, 1.5, 6.05, 1.65), (5.95, 2.35, 6.05, 2.5)]
+        runner, sim = self.make([(10.0, 3.2)], walls=walls)
+        crossed = []
+        end = fly(runner, sim, 1500, each=lambda: crossed.extend(u for u, p in sim.pos.items() if 5.8 < p[0] < 6.2))
+        self.assertIsNotNone(end, f'mission did not finish: {runner.notes[-5:]}')
+        self.assertFalse(crossed, 'a drone flew into the 0.7 m gap')
+        self.assertIn('approach', [h['kind'] for h in runner.history])
+        notes = ' '.join(n['note'] for n in runner.notes)
+        self.assertIn('frontiers no drone can reach', notes)
+        for u, p in sim.pos.items():
+            self.assertLess(math.dist(p[:2], runner.drones[u].home), 0.5, f'{u} landed away from home')
+
+    def test_no_route_home_is_retried_then_the_drone_lands_as_near_base_as_it_can(self):
+        runner, sim = self.make([(10.5, 3.5)])
+        fly(runner, sim, 20)                                   # airborne, mapping the first room
+        for d in runner.drones.values():
+            d.home = (-3.0, 2.0)                               # outside the west wall: no route there
+        runner.phase = 'search'
+        runner.targets_total = 0                               # "all found": go home now
+        end = fly(runner, sim, 200)
+        self.assertIsNotNone(end, f'mission did not finish: {runner.notes[-5:]}')
+        notes = [n for n in runner.notes if 'no route home yet' in n['note'] or 'from base' in n['note']]
+        self.assertTrue(any('no route home yet' in n['note'] for n in notes), runner.notes[-8:])
+        landed = [n for n in notes if 'from base' in n['note']]
+        self.assertTrue(landed, runner.notes[-8:])
+        self.assertGreaterEqual(landed[0]['t'] - notes[0]['t'], 30.0 - 2.5)
+        self.assertGreater(math.dist(sim.pos['drone1'][:2], sim.pos['drone2'][:2]), 0.9, 'landed on top of each other')
+        for u, p in sim.pos.items():
+            self.assertLess(p[0], 1.6, f'{u} should have flown as near base as it could before landing')
+            self.assertEqual(p[2], 0.0)
+
+    def test_two_drones_never_meet_head_on_in_a_corridor(self):
+        # Two rooms joined by a 6 m corridor 2 m wide: too narrow for two drones to pass (Gazebo run 092205).
+        walls = [(-0.05, -0.05, 4.05, 0.05), (-0.05, 3.95, 4.05, 4.05), (-0.05, -0.05, 0.05, 4.05),
+                 (3.95, -0.05, 4.05, 1.0), (3.95, 3.0, 4.05, 4.05),
+                 (4.0, 0.95, 10.0, 1.05), (4.0, 2.95, 10.0, 3.05),
+                 (9.95, -0.05, 10.05, 1.0), (9.95, 3.0, 10.05, 4.05), (9.95, -0.05, 14.05, 0.05),
+                 (9.95, 3.95, 14.05, 4.05), (13.95, -0.05, 14.05, 4.05)]
+        starts = {'drone1': (2.0, 2.0), 'drone2': (12.0, 2.0)}
+        sim = Sim([], starts, walls=walls)
+        runner = ExploreRunner(list(starts), sim, run_id='test', targets_total=1)
+        runner.set_camera(CAMERA)
+        for xy in ((2.0, 2.0), (5.0, 2.0), (7.0, 2.0), (9.0, 2.0), (12.0, 2.0), (2.0, 3.2), (12.0, 0.8)):
+            runner.on_scan(xy, sim.scan_from(xy))
+            runner.map.add_body(xy)
+        runner.on_octomap(sim.octomap())
+        from explore_runner import Goal
+        for u, p in sim.pos.items():
+            p[2] = 1.15
+            d = runner.drones[u]
+            d.airborne, d.home = True, tuple(p[:2])
+        runner.tick()
+        a = Goal('a', 'search', (12.5, 3.0), 0.0, title='Search far room')
+        b = Goal('b', 'search', (1.5, 1.0), 0.0, title='Search far room')
+        runner._start(runner.drones['drone1'], a, 0.0, sim.pose('drone1'))
+        runner._start(runner.drones['drone2'], b, 0.0, sim.pose('drone2'))
+        self.assertTrue(any(runner.drones['drone1'].single), 'the corridor should be single file')
+        both = []
+
+        def corridor():
+            inside = [u for u, p in sim.pos.items() if 4.3 < p[0] < 9.7]
+            if len(inside) == 2:
+                both.append((sim.t, [tuple(round(v, 1) for v in sim.pos[u][:2]) for u in inside]))
+        fly(runner, sim, 150, each=corridor)
+        self.assertFalse(both, f'both drones in the corridor: {both[:3]}')
+        done = {h['task'] for h in runner.history if h['status'] == 'completed'}
+        self.assertTrue({'a', 'b'} <= done, runner.notes[-6:])
+        self.assertTrue(any('waiting for' in n['note'] for n in runner.notes))
+        # Mission control flew the corridor (a tight space, 2 m wide) and its doorways slowly.
+        inside = [leg for leg in sim.legs if 4.6 < leg[2][0] < 9.4 and 1.2 < leg[2][1] < 2.8]
+        self.assertTrue(inside)
+        for u, a, b, speed in inside:
+            self.assertLessEqual(speed, ex.RISK_SPEED_MPS[2] + 1e-9, f'{u} flew {a}->{b[:2]} at {speed} m/s')
+
+
+if __name__ == '__main__':
+    unittest.main()
