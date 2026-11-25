@@ -234,3 +234,208 @@ def test_a_long_hover_over_a_bed_moves_the_bias_only_slowly():
     assert bias > -RANGE_DOWN_MPS * 15.0 - 1e-6                  # at most 15 s of slow fall after 20 s
 
 
+def test_no_drone_moves_towards_a_wall_closer_than_half_a_metre():
+    from drone_flight.flight_publisher import keep_off_command, wall_keep_off, without_closing_on_walls
+    # run 220006-9bce: drone3 at (6.66, 6.81), a wall face at x = 6.95, something pushing it east
+    wall = np.array([[6.95, y, z] for y in np.arange(5.5, 7.5, 0.1) for z in (1.0, 1.2)])
+    ghost = np.array([[6.20, y, z] for y in np.arange(6.6, 7.0, 0.1) for z in (1.0, 1.2)])
+    pts = np.vstack([wall, ghost])
+    own = (6.66, 6.81, 1.15)
+    off = wall_keep_off(own, pts)
+    v = keep_off_command(np.array([0.1, 0.0, 0.0]), *off) if off else np.array([0.1, 0.0, 0.0])
+    guarded = without_closing_on_walls(v, own, pts)
+    assert guarded[0] < 0.002                                           # (almost) nothing towards the wall
+    assert np.allclose(without_closing_on_walls(np.array([-0.2, 0.1, 0.0]), own, wall), [-0.2, 0.1, 0.0])
+    # a corner: neither wall is closed on
+    corner = np.vstack([wall, [[x, 7.45, 1.1] for x in np.arange(5.5, 6.95, 0.1)]])
+    v = without_closing_on_walls(np.array([0.2, 0.2, 0.0]), (6.6, 7.1, 1.15), corner)
+    assert v[0] < 0.002 and v[1] < 0.002
+    # further than 0.5 m, or only noise: untouched
+    assert np.allclose(without_closing_on_walls(np.array([0.2, 0.0, 0.0]), (6.3, 6.5, 1.15), wall), [0.2, 0, 0])
+    assert np.allclose(without_closing_on_walls(np.array([0.2, 0.0, 0.0]), own, wall[:2]), [0.2, 0, 0])
+
+
+def test_a_drone_near_a_wall_is_pushed_off_it_and_never_towards_it():
+    from drone_flight.flight_publisher import keep_off_command, wall_keep_off
+    # drone2: 0.45 m from the outer wall face at y = -7.45, at 1.2 m
+    wall = np.array([[x, -7.45, z] for x in np.arange(-1.0, 1.0, 0.1) for z in (1.0, 1.2, 1.4)])
+    off = wall_keep_off((0.1, -7.0, 1.2), wall)
+    assert off is not None and off[0][1] > 0.9 and off[1] > 0.1         # pushed north, away
+    v = keep_off_command(np.array([0.1, -0.3, 0.0]), *off)   # commanded towards the wall
+    assert v[1] > 0.0 and abs(v[0] - 0.1) < 1e-9                        # along the wall is kept
+    assert wall_keep_off((0.1, -6.6, 1.2), wall) is None                # 0.85 m off: free
+    assert wall_keep_off((0.1, -7.0, 2.2), wall + [0, 0, -1.6]) is None  # wall top far below
+    assert wall_keep_off((0.1, -7.0, 1.2), wall[:2]) is None            # two points: noise
+
+
+def test_no_drone_closes_on_a_teammate_within_a_metre():
+    # 190751-308c, ~462 s: drone2 (right of way) at (-1.87,-3.28) flew its door leg west to (-2.30,-3.20);
+    # drone3 hovered at (-2.58,-3.13), pinned against a wall by the keep-off. They touched at 0.55 m.
+    from drone_flight.flight_publisher import without_closing
+    own, peers = (-1.87, -3.28, 1.13), [(3, (-2.58, -3.13, 1.12))]
+    v = without_closing(np.array([-0.3, 0.05, 0.0]), own, peers)
+    offset = np.array([-2.58 + 1.87, -3.13 + 3.28])
+    assert float(v[:2] @ offset) <= 1e-9                   # no longer closing
+    sideways = without_closing(np.array([0.0, -0.3, 0.0]), own, [(3, (-2.58, -3.28, 1.12))])
+    assert np.allclose(sideways, [0.0, -0.3, 0.0])         # steering round stays allowed
+    away = without_closing(np.array([0.3, 0.0, 0.1]), own, peers)
+    assert np.allclose(away, [0.3, 0.0, 0.1])              # moving away stays allowed
+    far = without_closing(np.array([-0.3, 0.0, 0.0]), own, [(3, (-3.0, -3.28, 1.12))])
+    assert np.allclose(far, [-0.3, 0.0, 0.0])              # 1.13 m: free
+    # Between two teammates: closing on neither.
+    both = without_closing(np.array([0.3, 0.3, 0.0]), (0.0, 0.0, 1.1),
+                           [(1, (0.8, 0.0, 1.1)), (3, (0.0, 0.8, 1.1))])
+    assert both[0] <= 1e-9 and both[1] <= 1e-9
+
+
+def test_the_setpoint_loop_guards_against_closing_on_a_teammate():
+    from drone_flight.flight_publisher import DroneFlight
+    logged = []
+    node = SimpleNamespace(peer_poses={}, pose_lock=threading.Lock(), now_s=lambda: 10.0,
+                           latest_pose=(9.95, [0, 0, 0, 0, 0.0, 0.0, 1.1]), hold_xy=(0.0, 0.0),
+                           get_logger=lambda: SimpleNamespace(info=lambda *a, **k: logged.append(a)))
+    node.fresh_peers = lambda z: [(1, (0.7, 0.0, 1.1))]
+    node.note_blocked = lambda peer, own: None
+    v, speed = DroneFlight.teammate_guard(node, np.array([1.0, 0.0, 0.0], dtype=np.float32), 0.3, 0.0)
+    assert speed == 1.0 and abs(float(v[0])) < 1e-6 and node.hold_xy is None and logged
+    yaw = math.pi / 2       # body +y is map -x: away from the teammate, so unchanged
+    v, speed = DroneFlight.teammate_guard(node, np.array([0.0, 1.0, 0.0], dtype=np.float32), 0.3, yaw)
+    assert speed == 0.3 and np.allclose(v, [0.0, 1.0, 0.0])
+    v, speed = DroneFlight.teammate_guard(node, np.zeros(3, dtype=np.float32), 0.0, 0.0)
+    assert speed == 0.0                                    # hovering: untouched
+
+
+def test_with_a_wall_behind_a_giving_way_drone_steps_sideways():
+    # 200956-9231: drone3 at (-7.76,-0.61) facing drone1 at (-7.09,-0.48) with the room's west wall behind it.
+    from drone_flight.flight_publisher import separation_velocity, sidestep_direction
+    wall = np.array([[-8.3, y, z] for y in np.arange(-3.0, 2.0, 0.1) for z in (1.0, 1.2)])
+    d1, d3 = (-7.09, -0.48, 1.15), (-7.76, -0.61, 1.15)
+    v = np.array(separation_velocity(d3, 3, [(1, d1)], obstacles=wall))
+    offset = np.array(d3[:2]) - np.array(d1[:2])
+    assert np.linalg.norm(v) > 0.2 and abs(float(v @ offset)) < 1e-6        # sideways, not into the wall
+    # sideways and back all blocked (a doorway with the wall behind): none
+    box = np.array([[x, y, 1.1] for x in np.arange(-9.0, -5.0, 0.1) for y in (-1.3, 0.1)])
+    assert sidestep_direction(d3, d1[:2], np.vstack([wall, box])) is None
+    # nothing near: sideways first
+    side = sidestep_direction(d1, d3[:2], None)
+    assert abs(float(side @ (np.array(d1[:2]) - np.array(d3[:2])))) < 1e-6
+
+
+def _deadlock_node(own_number, t):
+    logged = []
+    node = SimpleNamespace(own_number=own_number, map_points=None, now_s=lambda: t[0],
+                           get_logger=lambda: SimpleNamespace(info=lambda *a, **k: logged.append(a)))
+    return node, logged
+
+
+def test_the_right_of_way_drone_steps_aside_after_a_deadlock():
+    from drone_flight.flight_publisher import DEADLOCK_S, DEADLOCK_YIELDER_S, DroneFlight
+    t = [100.0]
+    node, logged = _deadlock_node(1, t)
+    own, peer = (-7.09, -0.48, 1.15), (3, (-7.76, -0.61, 1.15))
+    for _ in range(int(DEADLOCK_S * 10) - 5):            # 10 Hz, just under the limit
+        DroneFlight.note_blocked(node, peer, own)
+        t[0] += 0.1
+    assert getattr(node, 'sidestep', None) is None
+    for _ in range(10):
+        DroneFlight.note_blocked(node, peer, own)
+        t[0] += 0.1
+    assert node.sidestep is not None and logged
+    # a short gap resets the count for the next deadlock
+    node2, _ = _deadlock_node(1, t)
+    DroneFlight.note_blocked(node2, peer, own)
+    t[0] += 3.0
+    DroneFlight.note_blocked(node2, None, own)
+    assert node2._blocked_since is None
+    # the drone that should give way waits longer
+    node3, _ = _deadlock_node(3, t)
+    for _ in range(int(DEADLOCK_S * 10) + 10):
+        DroneFlight.note_blocked(node3, (1, (-7.09, -0.48, 1.15)), (-7.76, -0.61, 1.15))
+        t[0] += 0.1
+    assert getattr(node3, 'sidestep', None) is None and DEADLOCK_YIELDER_S > DEADLOCK_S
+
+
+def test_a_sidestep_moves_aside_then_waits_until_the_teammate_has_passed():
+    from drone_flight.flight_publisher import DroneFlight, SEPARATION_SPEED, SIDESTEP_S, SIDESTEP_WAIT_S
+    t = [100.0]
+    here = [(0.0, 0.0)]
+    peer = [(0.8, 0.0, 1.1)]
+    node = SimpleNamespace(now_s=lambda: t[0], hold_z=1.1, hold_height=lambda: 1.1, hold_xy=None,
+                           hold_xy_now=lambda: here[0], fresh_peers=lambda: [(3, peer[0])],
+                           sidestep=(100.0, np.array([0.0, 1.0]), 3), _blocked_since=None)
+    v, speed = DroneFlight.sidestep_command(node, 0.0)
+    assert speed == 1.0 and np.allclose(v[:2], [0.0, SEPARATION_SPEED])   # yaw 0: body = map
+    t[0] += SIDESTEP_S + 1.0
+    here[0] = (0.0, 1.25)
+    v, _ = DroneFlight.sidestep_command(node, 0.0)                         # teammate still close: hold
+    assert np.allclose(v[:2], 0.0) and node.hold_xy == (0.0, 1.25)
+    peer[0] = (-1.0, 0.0, 1.1)                                             # it has passed: carry on
+    assert DroneFlight.sidestep_command(node, 0.0) is None and node.sidestep is None
+    node.sidestep = (t[0], np.array([0.0, 1.0]), 3)
+    t[0] += SIDESTEP_S + SIDESTEP_WAIT_S
+    assert DroneFlight.sidestep_command(node, 0.0) is None                 # never waits for ever
+
+
+def test_poses_go_out_at_px4_rate_with_px4_heading_however_slow_slam_is():
+    # Gazebo run 040439: SLAM poses every 2-3 s under load; drone_flight held height on them and oscillated
+    # into furniture and lamps. Between SLAM poses the adapter now publishes PX4's position and heading.
+    import math as m
+    from types import SimpleNamespace
+    from builtin_interfaces.msg import Time
+    from drone_flight.slam_pose_adapter import SlamPoseAdapter
+    sent = []
+    node = SimpleNamespace(
+        last_slam=(np.array([0.0, 0.0, 0.0, 1.0]), 0.3, 0.0, [0.0] * 36),     # SLAM's pose: 10 minutes old
+        latest_px4_position=(1.0, 2.0, 1.15), latest_px4_heading=m.pi / 2,      # PX4: facing east (NED 90 deg)
+        px4_rate_period=0.1, last_px4_rate_publish=0.0, map_frame='map', base_frame='drone1/base_link',
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: Time(sec=5))),
+        publisher=SimpleNamespace(publish=sent.append))
+    SlamPoseAdapter.publish_between_slam_poses(node)
+    assert len(sent) == 1
+    p, q = sent[0].pose.pose.position, sent[0].pose.pose.orientation
+    assert (p.x, p.y, p.z) == (1.0, 2.0, 1.15)
+    yaw = m.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+    assert abs(yaw) < 1e-9                       # NED heading 90 deg = map +x (east)
+    SlamPoseAdapter.publish_between_slam_poses(node)
+    assert len(sent) == 1                        # at most px4_rate_period apart
+
+
+def test_px4_heading_offset_is_learned_from_healthy_slam_and_corrects_the_poses():
+    # Gazebo run 111826: PX4's heading was a steady ~5.5 deg off the map on all three drones while a healthy
+    # SLAM was within 0.3 deg. Scans and sightings placed with PX4's heading were turned by that much.
+    import math as m
+    import time as t
+    from collections import deque
+    from types import SimpleNamespace
+    from builtin_interfaces.msg import Time
+    from scipy.spatial.transform import Rotation
+    from drone_flight.slam_pose_adapter import SlamPoseAdapter, heading_offset, learn_heading_offset
+    from drone_flight.slam_pose_math import HeadingOffset
+    sent = []
+    true_yaw = 0.3
+    px4_heading = m.pi / 2 - (true_yaw - m.radians(5.5))          # PX4 reads 5.5 deg off
+    node = SimpleNamespace(
+        last_slam=(np.array([0.0, 0.0, 0.0, 1.0]), 0.0, 0.0, [0.0] * 36),
+        latest_px4_position=(1.0, 2.0, 1.15), latest_px4_heading=px4_heading,
+        heading_history=deque([(t.monotonic() - 1.0, px4_heading), (t.monotonic(), px4_heading)]),
+        px4_rate_period=0.1, last_px4_rate_publish=0.0, map_frame='map', base_frame='drone1/base_link',
+        get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: Time(sec=5))),
+        publisher=SimpleNamespace(publish=sent.append))
+    slam = np.eye(4)
+    slam[:3, :3] = Rotation.from_euler('z', true_yaw).as_matrix()
+    slam[:3, 3] = (1.05, 2.0, 1.1)
+    assert heading_offset(node) == 0.0
+    for _ in range(HeadingOffset.MIN_SAMPLES):
+        learn_heading_offset(node, slam, 0.0)
+    assert abs(m.degrees(heading_offset(node)) - 5.5) < 0.01
+    SlamPoseAdapter.publish_between_slam_poses(node)
+    q = sent[-1].pose.pose.orientation
+    yaw = m.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+    assert abs(yaw - true_yaw) < 1e-6                              # the map heading, not PX4's
+    # A SLAM pose far from PX4's position (diverged) teaches nothing.
+    far = slam.copy()
+    far[:3, :3] = Rotation.from_euler('z', 1.0).as_matrix()
+    far[:3, 3] = (4.0, 2.0, 1.1)
+    before = len(node.heading_offset.samples)
+    learn_heading_offset(node, far, 0.0)
+    assert len(node.heading_offset.samples) == before
