@@ -120,3 +120,252 @@ def world_layers(world: Path, drones: int) -> dict:
     }
 
 
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--world', default='world.sdf')
+    parser.add_argument('--drones', type=int, default=3)
+    parser.add_argument('--out', required=True)
+    parser.add_argument('--mission', default='', help="room_mission_node's mission.json")
+    args = parser.parse_args(argv)
+
+    import cv2
+    import rclpy
+    from nav_msgs.msg import Odometry
+    from rclpy.node import Node
+    from rclpy.parameter import Parameter
+    from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy, qos_profile_sensor_data
+    from sensor_msgs.msg import Image
+    from std_msgs.msg import String
+    from visualization_msgs.msg import MarkerArray
+
+    out = Path(args.out)
+    for sub in ('octomap', 'cams', 'explore'):
+        (out / sub).mkdir(parents=True, exist_ok=True)
+    names = [f'drone{n + 1}' for n in range(args.drones)]
+    world = world_layers(Path(args.world), args.drones)
+    write_atomic(out / 'world.json', json.dumps(world, separators=(',', ':')).encode())
+    targets = TargetMap(world['camera'], world['targets'])
+    regions = [(r['id'], r['label'], r['bounds']) for r in world['regions']]
+
+    def room_at(xy):
+        for rid, label, ((x0, y0), (x1, y1)) in regions:
+            if x0 <= xy[0] < x1 and y0 <= xy[1] < y1:
+                return rid, label
+        return None, None
+
+    rclpy.init()
+    node = Node('mission_live_feed', parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, True)])
+    lock = threading.Lock()
+    truth, nav, history, nav_history = {}, {}, {n: deque() for n in names}, {n: deque(maxlen=200) for n in names}
+    detections, cam_t, last_cam_record = {}, {}, {}
+    octo = {'points': None, 'version': 0, 'changed': False, 'recorded_t': -1e9}
+
+    def sim_now() -> float:
+        return node.get_clock().now().nanoseconds * 1e-9
+
+    def stamp_s(header) -> float:
+        return header.stamp.sec + header.stamp.nanosec * 1e-9
+
+    def on_truth(msg, name):
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        t = stamp_s(msg.header) or sim_now()
+        with lock:
+            truth[name] = (p.x, p.y, p.z, yaw_of((q.x, q.y, q.z, q.w)))
+            h = history[name]
+            h.append((t, p.x, p.y, p.z))
+            while h and t - h[0][0] > SPEED_WINDOW_S * 3:
+                h.popleft()
+
+    def on_nav(msg, name):
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        pose = (p.x, p.y, p.z, yaw_of((q.x, q.y, q.z, q.w)))
+        with lock:
+            nav[name] = pose
+            nav_history[name].append((stamp_s(msg.header) or sim_now(), pose))
+
+    def on_image(msg, name):
+        if msg.encoding not in ('rgb8', 'bgr8') or not msg.width:
+            return
+        frame = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)[:, :msg.width * 3]
+        frame = frame.reshape(msg.height, msg.width, 3)
+        if msg.encoding == 'rgb8':
+            frame = frame[:, :, ::-1]
+        scale = CAMERA_WIDTH / msg.width
+        small = cv2.resize(frame, (CAMERA_WIDTH, int(round(msg.height * scale))), interpolation=cv2.INTER_AREA)
+        ok, jpg = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, 72])
+        if not ok:
+            return
+        t = stamp_s(msg.header) or sim_now()
+        write_atomic(out / f'cam_{name}.jpg', jpg.tobytes())
+        with lock:
+            cam_t[name] = round(t, 2)
+            record = t - last_cam_record.get(name, -1e9) >= CAMERA_RECORD_PERIOD_S
+            if record:
+                last_cam_record[name] = t
+        if record:
+            folder = out / 'cams' / name
+            folder.mkdir(exist_ok=True)
+            (folder / f'{int(t * 1000)}.jpg').write_bytes(jpg.tobytes())
+
+    def on_octomap(msg):
+        pts = [(p.x, p.y, p.z) for m in msg.markers if m.ns == 'map' for p in m.points]
+        if not pts:
+            pts = [(p.x, p.y, p.z) for m in msg.markers for p in m.points]
+        cells = np.unique(np.round(np.asarray(pts, float).reshape(-1, 3) / OCTOMAP_STEP_M).astype(np.int32), axis=0)
+        with lock:
+            octo['points'] = cells
+            octo['version'] += 1
+            octo['changed'] = True
+            targets.set_occupancy(cells)
+
+    def pose_at(name, t):
+        """The navigation pose closest in time to t (the drone's own estimate, not Gazebo truth)."""
+        h = nav_history[name]
+        if not h:
+            return None
+        best = min(h, key=lambda item: abs(item[0] - t))
+        return best[1] if abs(best[0] - t) < 1.0 else None
+
+    def on_detections(msg):
+        try:
+            d = json.loads(msg.data)
+        except ValueError:
+            return
+        name = d.get('drone')
+        if name not in names:
+            return
+        with lock:
+            detections[name] = d
+            pose = pose_at(name, float(d.get('stamp', 0.0)))
+            if pose is not None:
+                for box in d.get('boxes', []):
+                    targets.add(name, float(d.get('stamp', 0.0)), pose, box, int(d.get('w', 0)), int(d.get('h', 0)))
+
+    for n, name in enumerate(names, start=1):
+        node.create_subscription(Odometry, f'/evaluation/drone_{n}/ground_truth',
+                                 lambda m, name=name: on_truth(m, name), qos_profile_sensor_data)
+        node.create_subscription(Odometry, f'/mission_planner/{name}/slam_pose',
+                                 lambda m, name=name: on_nav(m, name), qos_profile_sensor_data)
+        node.create_subscription(Image, f'/drone_{n}/image', lambda m, name=name: on_image(m, name),
+                                 qos_profile_sensor_data)
+    latched = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
+                         durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+    node.create_subscription(MarkerArray, '/occupied_cells_vis_array', on_octomap, latched)
+    node.create_subscription(String, '/mission_live/detections', on_detections, 10)
+    threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
+
+    def speed(name):
+        h = history[name]
+        if len(h) < 2:
+            return 0.0
+        t1, *p1 = h[-1]
+        older = [item for item in h if t1 - item[0] >= SPEED_WINDOW_S]
+        t0, *p0 = older[-1] if older else h[0]
+        return math.dist(p1[:2], p0[:2]) / (t1 - t0) if t1 > t0 else 0.0
+
+    def read_mission():
+        if not args.mission:
+            return None
+        try:
+            return json.loads(Path(args.mission).read_text())
+        except (OSError, ValueError):
+            return None
+
+    explore_src = Path(args.mission).with_name('explore.json') if args.mission else None
+    explore_seen = {'mtime': None, 'recorded_t': -1e9}
+
+    def copy_explore(now):
+        """The exploration mission's map of what the drones have seen (explore.json): served, and recorded."""
+        try:
+            mtime = explore_src.stat().st_mtime if explore_src else None
+        except OSError:
+            return
+        if mtime is None or mtime == explore_seen['mtime']:
+            return
+        explore_seen['mtime'] = mtime
+        try:
+            data = explore_src.read_bytes()
+        except OSError:
+            return
+        write_atomic(out / 'explore.json', data)
+        if now - explore_seen['recorded_t'] >= OCTOMAP_RECORD_PERIOD_S:
+            explore_seen['recorded_t'] = now
+            (out / 'explore' / f'{int(now * 1000)}.json').write_bytes(data)
+
+    frames = open(out / 'frames.jsonl', 'a', buffering=1)
+    last_record = -1e9
+    started = time.time()
+    node.get_logger().info(f'live feed for {", ".join(names)} -> {out}')
+    try:
+        while rclpy.ok():
+            time.sleep(STATE_PERIOD_S)
+            now = sim_now()
+            mission = read_mission() or {}
+            mc = mission.get('mission_control') or {}
+            labels = {t['task']: t['label'] for t in mission.get('tasks', [])}
+            with lock:
+                drones = {}
+                for name in names:
+                    g, p = truth.get(name), nav.get(name)
+                    where = g or p
+                    rid, label = room_at(where[:2]) if where else (None, None)
+                    md = (mission.get('drones') or {}).get(name) or {}
+                    cd = (mc.get('drones') or {}).get(name) or {}
+                    drones[name] = {
+                        'truth': [round(v, 3) for v in g] if g else None,
+                        'nav': [round(v, 3) for v in p] if p else None,
+                        'speed': round(speed(name), 3),
+                        'room': rid, 'room_label': label,
+                        'task': md.get('task'), 'task_label': labels.get(md.get('task')),
+                        'job': md.get('job'), 'leg': md.get('leg'), 'legs': md.get('legs'), 'goal': md.get('goal'),
+                        'role': cd.get('role'), 'profile': cd.get('profile_name'), 'battery': cd.get('battery'),
+                        'state': cd.get('state'),
+                        # the mapped risk zone it is in, and what mission control allows on its leg
+                        'zone': md.get('zone'), 'zone_level': md.get('zone_level'), 'leg_speed': md.get('leg_speed'),
+                        'altitude': md.get('altitude'), 'leg_zones': md.get('leg_zones'),
+                    }
+                state = {
+                    'schema': 'mission-live-v1', 'sim_t': round(now, 2), 'wall': round(time.time(), 2),
+                    'uptime_s': round(time.time() - started, 1),
+                    'mission_t': mission.get('t'), 'run_id': mission.get('run_id'),
+                    'finished': bool(mission.get('finished')),
+                    'drones': drones, 'tasks': mission.get('tasks', []),
+                    'hazards': mc.get('hazards', {}), 'revealed': mc.get('revealed', []),
+                    'incidents': mc.get('incidents', []), 'decisions': (mc.get('decisions') or [])[-12:],
+                    'notes': (mission.get('notes') or [])[-12:],
+                    'targets': mission_targets(mission.get('targets'), world['targets']) or targets.summary(),
+                    'mode': mission.get('mode', 'rooms'), 'phase': mission.get('phase'),
+                    'full_search': mission.get('full_search'), 'explore': mission.get('explore'),
+                    'frontiers': mission.get('frontiers'), 'risk': mission.get('risk'),
+                    'detections': {k: {kk: v.get(kk) for kk in ('stamp', 'w', 'h', 'boxes', 'infer_ms')}
+                                   for k, v in detections.items()},
+                    'cameras': dict(cam_t), 'octomap_version': octo['version'],
+                }
+                cells = octo['points'] if octo['changed'] else None
+                octo['changed'] = False
+                record_octo = cells is not None and now - octo['recorded_t'] >= OCTOMAP_RECORD_PERIOD_S
+                if record_octo:
+                    octo['recorded_t'] = now
+            raw = json.dumps(state, separators=(',', ':'), default=str).encode()
+            write_atomic(out / 'state.json', raw)
+            if cells is not None:
+                octomap = json.dumps({'step': OCTOMAP_STEP_M, 'sim_t': round(now, 2), 'version': state['octomap_version'],
+                                      'cells': cells.reshape(-1).tolist()}, separators=(',', ':')).encode()
+                write_atomic(out / 'octomap.json', octomap)
+                if record_octo:
+                    (out / 'octomap' / f'{int(now * 1000)}.json').write_bytes(octomap)
+            copy_explore(now)
+            if now - last_record >= RECORD_PERIOD_S and now > 0:
+                last_record = now
+                frames.write(raw.decode() + '\n')
+    except KeyboardInterrupt:
+        pass
+    finally:
+        frames.close()
+        node.destroy_node()
+        rclpy.try_shutdown()
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
