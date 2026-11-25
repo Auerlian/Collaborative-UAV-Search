@@ -339,3 +339,206 @@ class ExploreMap:
         return inside & ~blocked.any(1)
 
     # ----- derived layers -----
+    def derived(self) -> dict:
+        """free, clearance (m), unknown and frontier layers for the current map (cached per map version)."""
+        if self._derived is not None:
+            return self._derived
+        occ = self.occ & ~self.ghost
+        # Lidar rays fan out: at a few metres there are unseen slivers (1-2 cells) between neighbouring rays. Seen space
+        # with such gaps closed, so they are neither unmapped space (which keeps drones CLEAR_SAFE_M away) nor holes.
+        seen = self.seen | ndimage.binary_closing(self.seen, structure=np.ones((3, 3), bool))
+        free = seen & ~occ
+        clearance = ndimage.distance_transform_edt(~occ) * RES if occ.any() else np.full(occ.shape, 99.0)
+        unknown = ~seen & ~occ
+        labels, n = ndimage.label(unknown)
+        if n:
+            sizes = ndimage.sum(unknown, labels, index=np.arange(1, n + 1))
+            big = np.zeros(n + 1, bool)
+            big[1:] = sizes >= UNKNOWN_MIN_CELLS
+            open_unknown = big[labels]
+        else:
+            open_unknown = unknown
+        near_unknown = ndimage.binary_dilation(open_unknown, structure=np.ones((3, 3), bool))
+        frontier = free & near_unknown & (clearance >= CLEAR_MIN_M)
+        unknown_clear = ndimage.distance_transform_edt(~open_unknown) * RES if open_unknown.any() else np.full(occ.shape, 99.0)
+        self._derived = {'free': free, 'clearance': clearance, 'frontier': frontier, 'unknown': unknown, 'occ': occ,
+                         'unknown_clear': unknown_clear}
+        return self._derived
+
+    def frontiers(self) -> list:
+        """Frontier clusters: [{'id', 'xy' (a reachable-side cell near its middle), 'cells', 'centroid'}]."""
+        with self.lock:
+            d = self.derived()
+            labels, n = ndimage.label(d['frontier'], structure=np.ones((3, 3), bool))
+            ok = self.safe(d)              # a goal is somewhere a drone may hover: never in a doorway
+            reach = int(round(FRONTIER_GOAL_M / RES))
+            out = []
+            for k in range(1, n + 1):
+                cells = np.argwhere(labels == k)
+                if len(cells) < FRONTIER_MIN_CELLS:
+                    continue
+                centroid = cells.mean(0)
+                # The goal: a flyable cell (UNKNOWN_CLEAR_M back from the unmapped edge) near the cluster's middle.
+                lo = np.maximum(cells.min(0) - reach, 0)
+                hi = np.minimum(cells.max(0) + reach + 1, ok.shape)
+                near = ok[lo[0]:hi[0], lo[1]:hi[1]] & ndimage.binary_dilation(
+                    labels[lo[0]:hi[0], lo[1]:hi[1]] == k, iterations=reach)
+                options = np.argwhere(near) + lo
+                if not len(options):
+                    continue
+                pick = options[np.argmin(np.hypot(*(options - centroid).T))]
+                xy = self.centre(tuple(pick))
+                if any(math.dist(xy, v) < FRONTIER_VISITED_M for v in self.visited_frontiers):
+                    continue
+                out.append({'id': f'f{int(round(xy[0] * 10))}_{int(round(xy[1] * 10))}', 'xy': xy, 'cells': int(len(cells)),
+                            'centroid': self.centre(tuple(np.round(centroid).astype(int)))})
+            return out
+
+    def near_free(self, xy, radius: float = 0.3) -> bool:
+        """True if xy is within radius of space the drones have seen to be empty (inside what they have mapped)."""
+        with self.lock:
+            free = self.derived()['free']
+            c = self.cell(xy)
+            r = int(math.ceil(radius / RES))
+            i0, i1 = max(0, c[0] - r), min(free.shape[0], c[0] + r + 1)
+            j0, j1 = max(0, c[1] - r), min(free.shape[1], c[1] + r + 1)
+            return i0 < i1 and j0 < j1 and bool(free[i0:i1, j0:j1].any())
+
+    def stats(self) -> dict:
+        with self.lock:
+            d = self.derived()
+            area = RES * RES
+            return {'explored_m2': round(float(d['free'].sum()) * area, 1),
+                    'searched_m2': round(float((self.searched & d['free']).sum()) * area, 1),
+                    'occupied_m2': round(float(d['occ'].sum()) * area, 1)}
+
+    # ----- planning -----
+    def costs_from(self, xy, max_cells: int = 400000):
+        """Dijkstra from xy over seen-empty cells with clearance: (cost m, parent, start, map version), or None."""
+        with self.lock:
+            return self._costs_from(xy, max_cells)
+
+    def _costs_from(self, xy, max_cells):
+        graph, ok, flat = self._graph()
+        start = self.cell(xy)
+        if not self.inside(start):
+            self.why = 'the drone is outside the mapped area'
+            return None
+        if not ok[start]:
+            start = self._nearest_ok(ok, start)
+            if start is None:
+                self.why = 'the drone is not near any flyable cell (too close to mapped obstacles)'
+                return None
+        node = self._node[start]
+        dist, pred = csgraph.dijkstra(graph, directed=True, indices=node, return_predecessors=True)
+        shape = ok.shape
+        cost = np.full(shape, np.inf)
+        cost[ok] = dist
+        parent = np.full(shape, -1, np.int64)
+        has = pred >= 0
+        par = np.full(len(pred), -1, np.int64)
+        par[has] = flat[pred[has]]
+        parent[ok] = par
+        return cost, parent, start, self.k0.copy()
+
+    def _graph(self):
+        """The 8-connected graph of flyable cells (cached per map version), edges weighted to keep routes centred."""
+        if self._graph_cache is not None and self._graph_cache[0] == self.version:
+            return self._graph_cache[1:]
+        d = self.derived()
+        clearance = d['clearance']
+        ok = self.flyable(d)
+        shape = ok.shape
+        index = np.full(shape, -1, np.int64)
+        flat = np.flatnonzero(ok)
+        index.flat[flat] = np.arange(len(flat))
+        self._node = index
+        weight = 1.0 + CENTRE_WEIGHT * np.clip(CLEAR_GOOD_M - clearance, 0.0, None) / CLEAR_GOOD_M
+        rows, cols, vals = [], [], []
+        H, W = shape
+        for di, dj in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]:
+            src = (slice(max(0, -di), H - max(0, di)), slice(max(0, -dj), W - max(0, dj)))
+            dst = (slice(max(0, di), H - max(0, -di)), slice(max(0, dj), W - max(0, -dj)))
+            both = ok[src] & ok[dst]
+            if di and dj:     # no corner cutting: a diagonal step needs both side cells free
+                side_i = (slice(max(0, di), H - max(0, -di)), slice(max(0, -dj), W - max(0, dj)))
+                side_j = (slice(max(0, -di), H - max(0, di)), slice(max(0, dj), W - max(0, -dj)))
+                both &= ok[side_i] & ok[side_j]
+            rows.append(index[src][both])
+            cols.append(index[dst][both])
+            vals.append(math.hypot(di, dj) * RES * weight[dst][both])
+        n = len(flat)
+        graph = sparse.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
+        self._graph_cache = (self.version, graph, ok, flat)
+        return graph, ok, flat
+
+    def route(self, field, goal_xy) -> Route | None:
+        """The route to goal_xy from a costs_from() field: corner points, legs at most MAX_LEG_M, doorways marked."""
+        with self.lock:
+            return self._route(field, goal_xy)
+
+    def _route(self, field, goal_xy):
+        cost, parent, start, k0 = field
+        if not self._same(field):
+            self.why = 'the map grew while planning'
+            return None
+        goal = self.cell(goal_xy)
+        if not self.inside(goal):
+            self.why = 'the goal is outside the mapped area'
+            return None
+        if not np.isfinite(cost[goal]):
+            # A goal whose cell has since been mapped a little closer to a wall: the nearest reachable cell within
+            # GOAL_SNAP_M will do (Gazebo run 024911: such goals were dropped as unreachable again and again).
+            r = int(round(GOAL_SNAP_M / RES))
+            i0, i1 = max(0, goal[0] - r), min(cost.shape[0], goal[0] + r + 1)
+            j0, j1 = max(0, goal[1] - r), min(cost.shape[1], goal[1] + r + 1)
+            window = np.where(self.safe()[i0:i1, j0:j1], cost[i0:i1, j0:j1], np.inf)   # never onto a door line
+            if not np.isfinite(window).any():
+                self.why = self._cut_off_why(goal)
+                return None
+            ii, jj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1), indexing='ij')
+            dist = np.where(np.isfinite(window), np.hypot(ii - goal[0], jj - goal[1]), np.inf)
+            k = np.unravel_index(int(np.argmin(dist)), dist.shape)
+            goal = (int(ii[k]), int(jj[k]))
+            goal_xy = self.centre(goal)
+        w = cost.shape[1]
+        path = [goal]
+        while path[-1] != start:
+            p = int(parent[path[-1]])
+            if p < 0:
+                return None
+            path.append((p // w, p % w))
+        path.reverse()
+        clearance = self.derived()['clearance']
+        narrow = [clearance[c] < CLEAR_GOOD_M for c in path]
+        single_cell = [clearance[c] < PASS_CLEAR_M for c in path]
+        points, flags, single = [], [], []
+
+        def legs(lo, hi):
+            """Straight legs along path[lo..hi] (from path[lo], which is not a point)."""
+            anchor, i = lo, lo + 1
+            while i <= hi:
+                # Extend the straight leg from anchor while the line stays as clear as the path and short enough.
+                j = i
+                while (j + 1 <= hi and narrow[j + 1] == narrow[anchor + 1]
+                       and math.dist(path[anchor], path[j + 1]) * RES <= MAX_LEG_M
+                       and self._line_ok(clearance, path[anchor], path[j + 1], min(clearance[c] for c in path[anchor:j + 2]))):
+                    j += 1
+                points.append(self.centre(path[j]))
+                flags.append(bool(any(narrow[anchor + 1:j + 1])))
+                single.append(bool(any(single_cell[anchor + 1:j + 1])))
+                anchor, i = j, j + 1
+
+        done = 0
+        for ia, ie, a_xy, e_xy in self._door_legs(path, clearance, goal_xy):
+            legs(done, ia)
+            if a_xy is not None:
+                points.append(a_xy); flags.append(False); single.append(True)
+            points.append(e_xy); flags.append(True); single.append(True)
+            done = ie
+        legs(done, len(path) - 1)
+        if points:
+            points[-1] = (float(goal_xy[0]), float(goal_xy[1])) if clearance[goal] >= CLEAR_SAFE_M else points[-1]
+        return Route(points, flags, float(cost[goal]), single)
+
+    # ----- risk zones -----
