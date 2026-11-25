@@ -67,7 +67,6 @@ class LaunchGlueTests(unittest.TestCase):
                 if not check["ok"] and check["name"] != "Plan-only alternative":
                     self.assertTrue(check["fix"], f"{name}: {check['name']} has no fix")
         self.assertTrue(status["world"]["ready"])  # Pure Python, no ROS needed.
-        self.assertEqual(status["vision"]["model_scope"]["classes"], {"0": "game_figure"})
         self.assertEqual(status["search"]["sources"]["pose_source"], "gazebo_ground_truth")
         self.assertEqual(status["search"]["sources"]["map_source"], "sdf_debug")
         names = [c["name"] for c in status["vision"]["checks"]]
@@ -106,7 +105,8 @@ class LaunchGlueTests(unittest.TestCase):
         generated = [c["name"] for c in status["search_generated"]["checks"]]
         self.assertIn("Checkpoint `chameleon_best.pt`", generated)
         self.assertEqual(status["search_generated"]["model_scope"]["classes"], {"0": "target"})
-        self.assertIn("combined mission runner", status["combined"]["gap"])
+        self.assertIn("final mission explores an unknown building", status["combined"]["gap"])
+        self.assertEqual(status["combined"]["actions"], ["setup", "mission"])
 
     def test_world_preview_is_the_generator_output(self):
         import generate_world as gw

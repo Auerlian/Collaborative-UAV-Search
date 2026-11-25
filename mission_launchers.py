@@ -1326,12 +1326,21 @@ class LaunchManager:
             return px4_goal_result(text.get("goal", ""))
         if launch.demo == "world" and launch.action == "dataset":
             return dataset_result(record.get("output", ""))
+        out = {}
         if launch.demo in ("world", "combined") and "generate" in text:
             summary = re.search(r"Wrote (.+?) with (\d+) rooms, (\d+) doors and (\d+) walls \(seed (\d+)\)", text["generate"])
             if summary:
-                return {"world_file": summary.group(1), "rooms": int(summary.group(2)), "doors": int(summary.group(3)),
-                        "seed": int(summary.group(5))}
-        return {}
+                out = {"world_file": summary.group(1), "rooms": int(summary.group(2)), "doors": int(summary.group(3)),
+                       "seed": int(summary.group(5))}
+        if launch.demo == "combined" and record.get("mission_record"):
+            # The live mission record (room_mission_node), with mission control's state for a deployed fleet plan.
+            try:
+                mission = json.loads(Path(record["mission_record"]).read_text())
+                out["mission"] = {k: mission.get(k) for k in ("t", "finished", "tasks", "drones", "notes", "mission_control")}
+            except (OSError, ValueError):
+                out["mission"] = None
+            out["fleet_plan"] = record.get("fleet_plan")
+        return out
 
     def goal_log(self) -> dict | None:
         launch = self.launches.get("px4:goal")
