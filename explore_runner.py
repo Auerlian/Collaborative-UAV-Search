@@ -252,3 +252,289 @@ class ExploreRunner:
             if fresh and drone.speed <= COVER_MAX_SPEED_MPS and 0.8 <= float(xyz[2]) <= 1.6:
                 self.map.add_view(xyz[:2], yaw_of(quat))
 
+    def _phase(self, now):
+        if self.phase != 'search':
+            return
+        found = self.targets.summary()['found_count']
+        if not self.full_search and found >= self.targets_total:
+            self.note(f'all {self.targets_total} targets found: every drone returns to base')
+            self._go_home_all()
+            return
+        idle = [d for d in self.drones.values() if not d.crashed and not d.done and d.goal is None]
+        working = [d for d in self.drones.values() if not d.crashed and not d.done and d.goal is not None]
+        pending = [t for t in self.targets.candidates() if self.verify_tries.get(t['id'], 0) < VERIFY_TRIES]
+        if idle and not working and not pending and all(d.airborne for d in idle):
+            self.nothing_since = now if self.nothing_since is None else self.nothing_since
+            if now - self.nothing_since >= NOTHING_LEFT_S:
+                stats = self.map.stats()
+                left = len(self.map.frontiers())
+                self.note(f'nothing left to explore or search ({stats["explored_m2"]} m^2 explored, '
+                          f'{stats["searched_m2"]} m^2 searched'
+                          + (f'; {left} frontiers no drone can reach' if left else '') + '): every drone returns to base')
+                self._dump('nothing-left', None)
+                self._go_home_all()
+        else:
+            self.nothing_since = None
+
+    def _go_home_all(self):
+        self.phase = 'home'
+        for drone in self.drones.values():
+            if not drone.crashed and not drone.done and (drone.goal is None or drone.goal.kind != 'home'):
+                self._drop(drone, 'returning to base')
+
+    # ----- mission control -----
+    def _crash_site(self, drone, xy):
+        self.map.add_incident(xy)
+        self.note(f'crash site marked at ({float(xy[0]):.1f}, {float(xy[1]):.1f}): a high-risk zone; the others slow '
+                  f'down there, and drones with a cautious profile keep {CRASH_KEEP_M} m away')
+
+    def _region(self, xyz):
+        return self.env.region_at(xyz[:2]) if self.env is not None else None
+
+    def _mission_control(self, now, poses):
+        mc = self.mc
+        for drone in self.drones.values():
+            pose = poses[drone.id]
+            if pose is None or not mc.active(drone.id):
+                continue
+            region = self._region(pose[0])
+            dt = 0.0 if getattr(drone, 'mc_t', None) is None else max(0.0, now - drone.mc_t)
+            drone.mc_t = now
+            failure = mc.fly(drone.id, region, dt, drone.speed, now)
+            if failure:
+                self.note(f'mission control: {drone.id} failed ({failure})')
+                k = len(mc.incidents) - 1
+                self.incident_xy[k] = tuple(map(float, pose[0][:2]))
+                drone.crashed = failure
+                self._crash_site(drone, pose[0][:2])
+                self._drop(drone, failure, failed=True)
+                self._land(drone)
+                continue
+            if region is not None and region not in mc.revealed:
+                mc.reveal(region, now, drone.id)
+                level = mc.hazard(region)
+                if level:
+                    self.note(f'{drone.id} found a hazard {level} area')
+                if not mc.allowed_after_reveal(drone.id, region) and drone.goal is not None and drone.goal.kind != 'home':
+                    self.note(f'{drone.id}: hazard {level} is above its tolerance {mc.tolerance(drone.id)}; turning back')
+                    self._drop(drone, 'hazard above tolerance', blacklist=True)
+        fronts = self.map.frontiers()
+        mc.control(now, lambda u: self.drones[u].goal is None, self._seconds_to_room, lambda u: fronts, lambda: [])
+        for drone in self.drones.values():
+            if not mc.active(drone.id) or (drone.goal is not None and drone.goal.kind == 'home'):
+                continue
+            pose = poses[drone.id]
+            if pose is None or now - getattr(drone, 'battery_t', -1e9) < DECIDE_EVERY_S:
+                continue
+            drone.battery_t = now
+            if mc.drones[drone.id].state == 'flying' and mc.must_go_home(drone.id, self._seconds_home(drone, pose)):
+                self.note(f'mission control: {drone.id} reached its battery reserve; flying home')
+                mc.returning(drone.id, now)
+                self._drop(drone, 'battery reserve')
+
+    def _seconds_to_room(self, uav, room):
+        pose = self.transport.pose(uav)
+        if pose is None:
+            return math.inf
+        k = next((k for k, i in enumerate(self.mc.incidents) if i['room'] == room and k in self.incident_xy), None)
+        target = self.incident_xy[k] if k is not None else None
+        if target is None:
+            return math.inf
+        return math.dist(pose[0][:2], target) / SEARCH_SPEED_MPS
+
+    def _seconds_home(self, drone, pose):
+        if drone.home is None:
+            return 0.0
+        return 1.4 * math.dist(pose[0][:2], drone.home) / HOME_SPEED_MPS + 20.0
+
+    # ----- choosing goals -----
+    def _role(self, uav) -> str:
+        return self.mc.role(uav) if self.mc is not None else 'finder'
+
+    def _speed(self, uav, kind) -> float:
+        if kind == 'home':
+            cap = HOME_SPEED_MPS
+        else:
+            cap = SEARCH_SPEED_MPS
+        if self.mc is None:
+            return cap
+        risk = self.mc.risk(uav)
+        return min(cap, float(risk.travel_mps if kind in ('home', 'investigate') else risk.speed_mps) or cap)
+
+    def _dwell(self, uav) -> float:
+        return float(self.mc.risk(uav).dwell_s) if self.mc is not None else DWELL_S
+
+    def _excluded(self, drone, now):
+        drone.blacklist = [(xy, until) for xy, until in drone.blacklist if until > now]
+        others = [d.goal.xy for d in self.drones.values() if d is not drone and d.goal is not None]
+
+        def exclude(xy):
+            if any(math.dist(xy, b) < 1.0 for b, _ in drone.blacklist):
+                return True
+            if any(math.dist(xy, o) < GOAL_SPACING_M for o in others):
+                return True
+            if self.map.near_incident(xy) and (self.mc is None or self.mc.tolerance(drone.id) < 2):
+                return True                            # keep away from where a drone went down
+            if self.mc is not None and self.env is not None:
+                room = self.env.region_at(xy)
+                if room is not None and room in self.mc.revealed and not self.mc.allowed_after_reveal(drone.id, room):
+                    return True
+            return False
+        return exclude
+
+    def _choose(self, drone, now, pose):
+        xyz = pose[0]
+        if float(xyz[2]) < TAKEOFF_BELOW_M and not drone.airborne:
+            return Goal(self._id('takeoff'), 'takeoff', (float(xyz[0]), float(xyz[1])), title='Take off')
+        if self.phase == 'home' or (self.mc is not None and self.mc.drones[drone.id].state == 'returning'):
+            if drone.home is None:
+                return None
+            if drone.home_since is not None and now - drone.home_since >= HOME_RETRY_S:
+                return self._home_nearest(drone, xyz)
+            return Goal(self._id('home'), 'home', drone.home, title='Return to base')
+        with self.map.lock:      # choose on one version of the map
+            return self._choose_on_map(drone, now, xyz)
+
+    def _advance(self, drone, now, pose):
+        if self.mc is not None and not self.mc.active(drone.id) and self.mc.drones[drone.id].state != 'landed':
+            return
+        if drone.in_flight:
+            outcome = self._outcome(drone, now)
+            if outcome is not None:
+                drone.in_flight = False
+                self._leg_done(drone, outcome, now)
+            return
+        if now < drone.wait_until or pose is None or pose[3] > POSE_MAX_AGE_S:
+            return
+        if drone.goal is None:
+            if now - drone.decided_at < DECIDE_EVERY_S:
+                return
+            drone.decided_at = now
+            goal = self._choose(drone, now, pose)
+            if goal is None:
+                self._idle(drone, now, pose)
+                return
+            drone.idle_since, drone.idle_noted = None, False
+            self._start(drone, goal, now, pose)
+            return
+        if drone.hover_until:
+            if now >= drone.hover_until:
+                self._goal_done(drone, now)
+            return
+        if drone.leg >= len(drone.points):
+            self._arrived(drone, now)
+            return
+        self._send(drone, now, pose)
+
+    def _idle(self, drone, now, pose):
+        """Say once why a drone has had nothing to do for IDLE_NOTE_S, and save the planner's map."""
+        if self.phase != 'search' or not drone.airborne:
+            return
+        drone.idle_since = now if drone.idle_since is None else drone.idle_since
+        if drone.idle_noted or now - drone.idle_since < IDLE_NOTE_S:
+            return
+        drone.idle_noted = True
+        with self.map.lock:
+            field = self.map.costs_from(pose[0][:2])
+            fronts = self.map.frontiers()
+            reach = 0 if field is None else sum(
+                1 for f in fronts if self.map.inside(c := self.map.cell(f['xy'])) and math.isfinite(field[0][c]))
+            why = self.map.why if field is None else ''
+        self.note(f'{drone.id}: nothing it can reach to explore or search ({len(fronts)} frontiers, {reach} reachable'
+                  + (f'; {why}' if why else '') + ')')
+        self._dump('idle', drone, pose)
+
+    def _dump(self, tag, drone, pose=None, goal=None):
+        """Save the planner's map when it could not route (out_dir/planner/*.npz) for working out why."""
+        if self.out_dir is None or self.dumps >= DUMPS_MAX:
+            return
+        self.dumps += 1
+        folder = self.out_dir / 'planner'
+        folder.mkdir(parents=True, exist_ok=True)
+        extra = {'drones': [[*(d.last_xyz or (math.nan,) * 3)[:2]] for d in self.drones.values()],
+                 'homes': [list(d.home or (math.nan, math.nan)) for d in self.drones.values()]}
+        if pose is not None:
+            extra['start'] = [float(v) for v in pose[0][:2]]
+        if goal is not None:
+            extra['goal'] = list(goal.xy)
+        name = f'{int(self.now() * 1000):08d}-{tag}' + (f'-{drone.id}' if drone is not None else '')
+        try:
+            self.map.dump(folder / f'{name}.npz', **extra)
+        except OSError as err:
+            self.note(f'could not save the planner map: {err}')
+
+    def _start(self, drone, goal, now, pose):
+        goal.started = now
+        drone.goal, drone.rejects, drone.aborts, drone.hover_until = goal, 0, 0, 0.0
+        if goal.kind == 'takeoff':
+            drone.points, drone.narrow = [goal.xy], [False]
+        elif not self._plan(drone, pose):
+            if goal.kind == 'home':
+                if drone.home_since is None:
+                    drone.home_since = now
+                    self.note(f'{drone.id}: no route home yet ({self.map.why}); trying again as the map fills in')
+                    self._dump('no-route-home', drone, pose, goal)
+                    drone.goal = None
+                    return
+                if now - drone.home_since < HOME_RETRY_S:
+                    drone.goal = None
+                    return
+                self.note(f'{drone.id}: still no route home ({self.map.why}); landing where it is')
+                drone.goal = None
+                self._finish_home(drone, now, where='landed where it was: no route home')
+                return
+            self.note(f'{drone.id}: {goal.title.lower()} skipped: no route ({self.map.why})')
+            self._dump('no-route', drone, pose, goal)
+            drone.blacklist.append((goal.xy, now + BLACKLIST_S))
+            if goal.kind == 'approach':
+                self.approached.append(goal.frontier)
+            drone.goal = None
+            return
+        self.note(f'{drone.id}: {goal.title.lower()} at ({goal.xy[0]:.1f}, {goal.xy[1]:.1f})'
+                  + (f', {goal.gain:.1f} m^2' if goal.gain else ''))
+
+    def _plan(self, drone, pose) -> bool:
+        """Route from the drone to its goal on the map seen so far (replanned after every leg)."""
+        goal = drone.goal
+        with self.map.lock:      # cost field and route on the same map (a scan may grow it in between)
+            field = self.map.costs_from(pose[0][:2])
+            route = self.map.route(field, goal.xy) if field is not None else None
+        if route is None:
+            return False
+        drone.points, drone.narrow, drone.leg = list(route.points), list(route.narrow), 0
+        drone.single = list(route.single or [False] * len(drone.points))
+        if not drone.points:
+            drone.points, drone.narrow, drone.single = [goal.xy], [False], [False]
+        return True
+
+    def _stretch(self, drone, pose):
+        """The single-file stretch on the route starting within PASS_LOOKAHEAD_M: (last leg, polyline) or None."""
+        here = (float(pose[0][0]), float(pose[0][1]))
+        prev, along = here, 0.0
+        for k in range(drone.leg, len(drone.points)):
+            if drone.single[k] if k < len(drone.single) else False:
+                line = [prev]
+                j = k
+                while j < len(drone.points) and j < len(drone.single) and drone.single[j]:
+                    line.append(tuple(drone.points[j]))
+                    j += 1
+                return j - 1, line
+            along += math.dist(prev, drone.points[k])
+            if along > PASS_LOOKAHEAD_M:
+                return None
+            prev = tuple(drone.points[k])
+        return None
+
+    def _passage_clear(self, drone, line, positions=True):
+        """The teammate in the way of this single-file stretch, or None. positions: a teammate hovering on it counts
+        (not for a drone already inside: it should leave, not wait there)."""
+        mine = _samples(line)
+        for other in self.drones.values():
+            if other is drone or other.crashed or other.done or not other.airborne:
+                continue
+            if other.passage is not None and _apart(mine, _samples(other.passage[1])) < PASS_APART_M:
+                return other.id
+            if positions and other.last_xyz is not None and _apart(mine, [other.last_xyz[:2]]) < PASS_APART_M:
+                return other.id
+        return None
+
