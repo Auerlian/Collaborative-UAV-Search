@@ -454,6 +454,89 @@ class ExploreRunner:
                         title=f'Land here: no route home ({self.map.why})')
         return Goal(self._id('home'), 'home', near[0], title=f'Return as near base as it can ({near[1]:.1f} m away)')
 
+    def _approach_goal(self, drone, field, exclude):
+        """A frontier no drone can reach (a room seen only through a door, say): look at it from the nearest reachable
+        safe place that can see it, once, and never from the same place twice. The lidar sees it better from there,
+        and the map may open it. Gazebo run 132024: the nearest place in a straight line was the other side of a
+        wall; drones flew back to it again and again and saw nothing new."""
+        best = None
+        for f in self.map.frontiers():
+            c = self.map.cell(f['xy'])
+            if self.map.inside(c) and math.isfinite(field[0][c]):
+                continue
+            if any(math.dist(f['xy'], a) < FRONTIER_SAME_M for a in self.approached):
+                continue
+            near = self.map.viewpoint_for(field, f['xy'], APPROACH_M, avoid=self.approach_points)
+            if near is None or exclude(near[0]):
+                continue
+            cost = field[0][self.map.cell(near[0])]
+            if best is None or cost < best[0]:
+                best = (cost, f, near[0])
+        if best is None:
+            return None
+        _, f, xy = best
+        self.approach_points.append(xy)
+        yaw = math.atan2(f['xy'][1] - xy[1], f['xy'][0] - xy[0])
+        return Goal(self._id('approach'), 'approach', xy, yaw, title=f'Look at the {self._compass(f["xy"])} frontier '
+                    'from closer (no route to it yet)', frontier=tuple(f['xy']))
+
+    def _verify_goal(self, drone, field, exclude, speed):
+        """(score, goal): look again at a sighted target from a new place, VERIFY_RANGE_M away and at least
+        VIEW_APART_M from where it was seen, facing it with line of sight on the map."""
+        from target_map import VIEW_APART_M
+        taken = {d.goal.target for d in self.drones.values() if d is not drone and d.goal is not None and d.goal.kind == 'verify'}
+        best = None
+        for t in self.targets.candidates():
+            if t['id'] in taken or self.verify_tries.get(t['id'], 0) >= VERIFY_TRIES:
+                continue
+            for r in VERIFY_RANGE_M:
+                for k in range(16):
+                    a = k * math.pi / 8
+                    p = (t['xy'][0] + r * math.cos(a), t['xy'][1] + r * math.sin(a))
+                    c = self.map.cell(p)
+                    if (not self.map.inside(c) or not math.isfinite(field[0][c]) or exclude(p)
+                            or not self.map.safe()[c] or self.map.derived()['clearance'][c] < ex.VIEW_CLEARANCE_M
+                            or any(math.dist(p, v) < VIEW_APART_M for v in t['views'])
+                            or not self.targets.line_of_sight((p[0], p[1], ALTITUDE_M), t['xy'])):
+                        continue
+                    cost = field[0][c]
+                    if best is None or cost < best[0]:
+                        yaw = math.atan2(t['xy'][1] - p[1], t['xy'][0] - p[0])
+                        best = (cost, t, p, yaw)
+        if best is None:
+            return None
+        cost, t, p, yaw = best
+        goal = Goal(self._id('verify'), 'verify', p, yaw, title=f'Verify target at ({t["xy"][0]:.1f}, {t["xy"][1]:.1f})',
+                    target=t['id'])
+        return (20.0 / (cost / speed + 5.0), goal)
+
+    def _standoff(self, field, xy):
+        """A reachable place INVESTIGATE_STANDOFF_M from xy, or the nearest reachable one."""
+        best = None
+        for r in (INVESTIGATE_STANDOFF_M, 1.0, 2.0, 2.5):
+            for k in range(16):
+                p = (xy[0] + r * math.cos(k * math.pi / 8), xy[1] + r * math.sin(k * math.pi / 8))
+                c = self.map.cell(p)
+                if (self.map.inside(c) and math.isfinite(field[0][c]) and self.map.safe()[c]
+                        and (best is None or field[0][c] < best[0])):
+                    best = (field[0][c], p)
+            if best:
+                return best[1]
+        return None
+
+    def _compass(self, xy) -> str:
+        homes = [d.home for d in self.drones.values() if d.home]
+        if not homes:
+            return ''
+        cx, cy = sum(h[0] for h in homes) / len(homes), sum(h[1] for h in homes) / len(homes)
+        a = math.atan2(xy[1] - cy, xy[0] - cx)
+        return COMPASS[int(round(a / (math.pi / 4))) % 8]
+
+    def _id(self, kind) -> str:
+        self.counter += 1
+        return f'{kind}-{self.counter}'
+
+    # ----- flying a goal -----
     def _advance(self, drone, now, pose):
         if self.mc is not None and not self.mc.active(drone.id) and self.mc.drones[drone.id].state != 'landed':
             return
