@@ -268,10 +268,35 @@
           h('summary', {}, `Log · ${step}`), h('pre', {class: 'small', style: 'max-height:260px;overflow:auto;white-space:pre-wrap;background:#f6f6f6;padding:8px;border-radius:6px'},
             textValue.split('\n').slice(-120).join('\n') || '(no output yet)'))));
     },
+    setupDisclosure(id, title, ...body) {
+      return h('details', {class: 'vision-requirements-details', id, open: document.getElementById(id)?.open},
+        h('summary', {id: `${id}-summary`}, title), ...body);
+    },
     page(name, intro, see, body) {
-      return h('div', {}, this.briefing(name, intro),
-        h('div', {class: 'grid-2'}, h('div', {class: 'stack'}, body),
-          h('div', {class: 'stack'}, h('section', {class: 'panel'}, h('h2', {}, 'Mission briefing: what you will see'), h('ul', {}, see.map((item) => h('li', {}, item)))), this.preflight(name))));
+      const s = this.status && this.status[name];
+      const missing = s?.checks.filter((check) => !check.ok) || [];
+      const state = this.stateOf(name);
+      const status = state.label === 'Needs setup' ? 'Setup required' : state.label;
+      const blocked = status === 'Setup required';
+      const title = pageInfo(name).title;
+      const primaryCount = name === 'slam' || name === 'search' ? 1 : 2;
+      const more = body.slice(primaryCount).flatMap((panel, i) => panel ? [
+        this.setupDisclosure(`${name}-setup-panel-${i}`, panel.querySelector('h2')?.textContent || 'Run details', panel),
+      ] : []);
+      return h('div', {class: 'vision-requirements demo-setup'},
+        h('a', {class: 'vision-back', href: `#/home/${name}`}, `← Back to ${title} demo`),
+        h('header', {}, h('h1', {}, `${title} setup`), h('p', {}, intro)),
+        h('div', {class: 'vision-requirements-grid'},
+          h('section', {class: 'vision-setup-card'},
+            h('h2', {class: blocked ? 'vision-blocked' : null}, status),
+            missing.length ? h('ul', {class: 'vision-blockers'}, missing.map((check) => h('li', {}, check.name.replaceAll('`', '')))) : null,
+            !this.served() ? h('p', {}, 'Start Mission Control with ', h('code', {}, 'python3 mission_server.py --open'), '.') : null,
+            this.setupDisclosure(`${name}-setup-checks`, 'System checks and installation', this.checks(name))),
+          h('div', {class: 'vision-setup-art'}, art(name))),
+        h('div', {class: 'demo-setup-primary'}, body.slice(0, primaryCount)),
+        h('div', {class: 'vision-requirements-more'},
+          this.setupDisclosure(`${name}-setup-guide`, 'What to expect', h('ul', {}, see.map((item) => h('li', {}, item)))),
+          more));
     },
     // The demo page's banner: level, crew member, state light and the one-line goal.
     briefing(name, intro, extra) {
@@ -427,7 +452,7 @@
         record ? kv([['Action', entry.launch.action], ['Seed', record.seed !== undefined ? `${record.seed} (${record.seed_mode})` : '—'], ['World file', record.world_file || (result && result.world_file)],
           ['Rooms / doors', result && result.rooms !== undefined ? `${result.rooms} rooms, ${result.doors} doors` : '—'], ['Dataset folder', record.output], ['Images saved', result && result.images !== undefined ? result.images : '—'],
           ['Used seeds file', record.used_seeds]]) : h('p', {class: 'muted'}, 'Generate a world or capture a dataset to see the resolved seed and output locations.'));
-      return this.page('world', 'Uses generate_world.py, capture_dataset.py and control_panel.py unchanged. The preview runs the same generator without writing a file.',
+      return this.page('world', 'Preview a building, generate it for Gazebo, or capture a small dataset.',
         ['A top-down preview of the rooms, doors, furniture, targets and drone start points.', 'The resolved seed and the .sdf path after Generate.',
           'Gazebo with the world (Open in Gazebo) or the native Tk control panel.', 'The dataset folder and how many images it holds; plan-only prints the shot plan.'],
         [form, this.previewBlock(), datasetForm, outputs, this.launchPanel('world')]);
@@ -471,8 +496,6 @@
         : blocked ? 'Setup required'
         : s ? 'Ready to run'
         : this.error ? 'Could not check setup' : 'Checking setup…';
-      const disclosure = (id, title, ...body) => h('details', {class: 'vision-requirements-details',
-        id, open: document.getElementById(id)?.open}, h('summary', {id: `${id}-summary`}, title), ...body);
       return h('div', {class: 'vision-requirements'},
         h('a', {class: 'vision-back', href: '#/home/vision'}, '← Back to Vision demo'),
         h('header', {},
@@ -489,38 +512,37 @@
             !s?.launch && this.message ? h('p', {role: 'status'}, this.message) : null),
           h('div', {class: 'vision-setup-art'}, art('vision'))),
         h('div', {class: 'vision-requirements-more'},
-          s ? disclosure('vision-system-checks', 'System checks and installation', this.checks('vision')) : null,
-          disclosure('vision-flight-controls', 'Keyboard controls', this.keyTable(KEYS_MA52)),
-          scope ? disclosure('vision-detector-details', 'Detector details', kv([
+          s ? this.setupDisclosure('vision-system-checks', 'System checks and installation', this.checks('vision')) : null,
+          this.setupDisclosure('vision-flight-controls', 'Keyboard controls', this.keyTable(KEYS_MA52)),
+          scope ? this.setupDisclosure('vision-detector-details', 'Detector details', kv([
             ['Classes', Object.entries(scope.classes || {}).map(([k, v]) => `${k}: ${v}`).join(', ')],
             ['Recorded in', scope.source], ['Limit', scope.note]])) : null,
-          s?.launch ? disclosure('vision-run-details', 'Run details and logs', this.launchPanel('vision')) : null));
+          s?.launch ? this.setupDisclosure('vision-run-details', 'Run details and logs', this.launchPanel('vision')) : null));
     },
 
     viewSearch() {
       const s = this.status && this.status.search; const entry = this.logs.search; const result = entry && entry.result;
       const sources = s && s.sources; const generated = s && s.scene === 'generated';
-      return this.page('search', generated
-          ? 'Runs mission_planner_handoff/start_search.sh --scene generated: the generated world (World & Dataset) with the room-search planner, chameleon target mapping, RViz and the camera window. The MA52 scene is not provisioned, so the card uses the generated world.'
-          : 'Runs mission_planner_handoff/start_search.sh: the validated MA52 setup with the room-search planner, target mapping, RViz and the camera window.',
+      return this.page('search', generated ? 'Watch Fan’s planner search a room in the generated building.' : 'Watch Fan’s planner search a room in the MA52 scene.',
         ['The camera window (controls below) and RViz with room coverage, search priorities, the current viewpoint and target observations.', 'A completion badge in the camera window and "COVERAGE COMPLETE" in RViz when the room is done.', 'Results in mission_planner_handoff/mission_planner/outputs/search_*/.'],
-        [h('section', {class: 'panel'}, h('h2', {}, 'Pose and map sources'), sources ? kv([['Pose', sources.pose_source], ['Map', sources.map_source], ['ROS domain', sources.ros_domain_id], ['Note', sources.note]]) : h('p', {class: 'muted'}, 'Reading…')),
-          h('section', {class: 'panel'}, h('h2', {}, 'Start, pause and cancel'), this.controls('search', 'start', {}, generated ? 'Start room search in the generated world' : 'Start room search setup'),
-            h('p', {class: 'small'}, 'Wait for MANUAL READY, click the camera window, then:'), this.keyTable(KEYS_SEARCH),
-            h('p', {class: 'small'}, h('strong', {}, 'Keep the camera window focused while the search runs. '),
-              'H only starts, and the search only continues, while that window has focus (an operator-presence check). Clicking another window, RViz included, stops the search; the reason appears in the camera window and in RViz\'s map key. Watch RViz without clicking it; after a stop, click the camera window and press H to search again. Wait for a steady hover after T before pressing H.')),
+        [h('section', {class: 'panel'}, h('h2', {}, 'Start room search'),
+          this.controls('search', 'start', this.form.search?.scene ? {scene: this.form.search.scene} : {}, 'Run Demo', !!s?.ready),
+          h('p', {}, 'Wait for MANUAL READY, focus the camera window, then press T. Once the drone is hovering steadily, press H to search. Keep the camera window focused.'),
+          this.setupDisclosure('search-setup-keys', 'Keyboard controls', this.keyTable(KEYS_SEARCH))),
+          h('section', {class: 'panel'}, h('h2', {}, 'Pose and map sources'),
+            sources ? kv([['Pose', sources.pose_source], ['Map', sources.map_source], ['ROS domain', sources.ros_domain_id], ['Note', sources.note]]) : h('p', {class: 'muted'}, 'Reading…')),
           h('section', {class: 'panel'}, h('h2', {}, 'Search result'), result && result.output ? kv([['Output folder', result.output], ['Planner state', result.state], ['Coverage', typeof result.coverage === 'number' ? `${(result.coverage * 100).toFixed(1)} %` : '—'],
             ['Room', result.region], ['Reason', result.reason], ['Map / frame', `${result.map_source || '—'} / ${result.frame || '—'}`], ['Launcher stages', (result.stages || []).join(' → ')]]) : h('p', {class: 'muted'}, 'No search folder from this launch yet.')),
           this.launchPanel('search')]);
     },
 
     viewSlam() {
-      return this.page('slam', 'Runs drone_slam_sim (three-room world, scripted route) with ground-truth TF off, the single-drone SLAM stack and RViz.',
+      return this.page('slam', 'Watch the LiDAR map grow in RViz as the drone flies through three rooms.',
         ['Gazebo (optional window) with the drone flying room1 → room2 → room3 → room1.', 'RViz fixed on map: /map/cloud, OctoMap occupied cells and the estimated trajectory /map/drone1/path.',
           'TF map → drone1/odom (slam_backend) → drone1/base_link (KISS-ICP): SLAM owns the chain; publish_gt_tf is false.'],
         [h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Options'), h('div', {class: 'form-grid'},
           this.field('slam', 'loops', 'Route loops (0 = forever)', {type: 'number', min: '0', max: '5'})), this.field('slam', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}),
-        this.controls('slam', 'start', () => ({loops: Number(this.form.slam.loops), gazebo_gui: !!this.form.slam.gazebo_gui}), 'Start simulator, SLAM and RViz'),
+        this.controls('slam', 'start', () => ({loops: Number(this.form.slam.loops), gazebo_gui: !!this.form.slam.gazebo_gui}), 'Run Demo', !!this.status?.slam?.ready),
         h('p', {class: 'small muted'}, 'The route takes about 2.5 minutes of simulated time per loop. Ground truth stays on /drone1/ground_truth/* for evaluation only.')),
         this.launchPanel('slam')]);
     },
@@ -545,11 +567,11 @@
       const goalEntry = this.logs['px4-goal']; const result = goalEntry && goalEntry.result;
       const s = this.status && this.status.px4; const running = s && s.launch && ['starting', 'running'].includes(s.launch.state);
       const goalRunning = goalEntry && ['starting', 'running'].includes(goalEntry.launch.state);
-      return this.page('px4', 'Follows px4_demo/README.md: DDS agent, px4_demo/start.py with one PX4 drone in the test room, the SLAM stack, RViz and the drone_flight 3D-VFH navigator.',
+      return this.page('px4', 'Start a PX4 drone, wait for the map to fill, then choose a reachable waypoint.',
         ['Gazebo with the PX4 x500 in the test room, and RViz with the SLAM map.', 'Waypoint feedback (current x, y, z) from /target_setpoint_coordinates.', 'The action result: reached and holding, or blocked.'],
         [h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Start'), this.field('px4', 'px4_dir', 'PX4-Autopilot checkout path', {placeholder: '/home/you/PX4-Autopilot'}),
           this.field('px4', 'gazebo_gui', 'Show the Gazebo window', {type: 'checkbox'}), this.slowToggle('px4'),
-          this.controls('px4', 'start', () => ({px4_dir: this.form.px4.px4_dir, gazebo_gui: !!this.form.px4.gazebo_gui, ...this.slowOption('px4')}), 'Start PX4 demo'),
+          this.controls('px4', 'start', () => ({px4_dir: this.form.px4.px4_dir, gazebo_gui: !!this.form.px4.gazebo_gui, ...this.slowOption('px4')}), 'Start navigation demo', !!s?.ready),
           h('p', {class: 'small muted'}, 'The root simulator (python3 start.py) is a separate entry point and is not changed.')),
         this.gridPanel(running),
         h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Waypoint (map frame, metres)'),

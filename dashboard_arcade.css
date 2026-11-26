@@ -377,3 +377,9 @@ body:has(.vision-requirements) { background: #fdfdfd; }
   .vision-requirements-grid { grid-template-columns: minmax(0, 1fr); }
   .vision-setup-art { max-width: 350px; }
 }
+
+.demo-setup-primary { display: grid; gap: 12px; margin-top: 16px; }
+.demo-setup-primary .panel { background: #fff; border-color: #dedcda; border-radius: 14px; box-shadow: none; }
+.demo-setup .vision-setup-card > details { padding: 8px 0 0; border: 0; }
+.demo-setup .vision-setup-art .art { max-height: 235px; }
+.demo-setup-primary .panel > .vision-requirements-details { margin-top: 12px; }
