@@ -383,3 +383,127 @@ body:has(.vision-requirements) { background: #fdfdfd; }
 .demo-setup .vision-setup-card > details { padding: 8px 0 0; border: 0; }
 .demo-setup .vision-setup-art .art { max-height: 235px; }
 .demo-setup-primary .panel > .vision-requirements-details { margin-top: 12px; }
+
+/* Replay design shared by the final mission and Fleet Coordination. */
+.replay-heading {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px;
+  padding: 12px 16px; background: #fcf4f1; border-radius: 12px;
+}
+.replay-heading-title { flex: 1; min-width: 0; padding-left: 18px; border-left: 1px solid #e2d3cf; }
+.replay-heading h1 { margin: 0; color: var(--ink); font-size: clamp(23px, 2.4vw, 35px); letter-spacing: -.045em; line-height: 1.08; }
+.replay-heading-title > div { color: var(--red-dark); font-size: clamp(17px, 2vw, 27px); font-weight: 850; letter-spacing: -.035em; }
+.replay-brand { display: flex; align-items: center; gap: 12px; }
+.replay-brand img { width: clamp(132px, 14vw, 218px); height: auto; display: block; }
+.replay-brand > div { display: grid; border-left: 1px solid #cfc4bf; padding-left: 12px; font-size: 12px; line-height: 1.25; }
+.replay-brand strong { font-size: 16px; }
+.replay-heading .mc-btn, .mc .mc-btn, .mc .mc-select, .coord-tabs .mc-btn {
+  border: 1px solid #dedcda; background: #fff; color: var(--ink); border-radius: 9px;
+}
+.replay-heading .mc-btn:hover, .mc .mc-btn:hover, .coord-tabs .mc-btn:hover { background: #fff4f2; }
+.mc .mc-btn.primary, .mc .transport-bar > button { background: #ce3026; border-color: #ce3026; color: #fff; }
+.mc .mc-btn.primary:hover, .mc .transport-bar > button:hover { background: #ac241c; }
+.mc .mc-btn.danger, .mc .mc-btn[aria-pressed="true"], .coord-tabs .mc-btn[aria-current="page"] {
+  background: #fff0ed; border-color: #e69e97; color: var(--red-dark);
+}
+.mc { background: #faf9f8; padding-top: 10px; }
+.mc .mc-strip, .mc .mc-card, .mc .view-panel, .mc .transport-bar {
+  border: 1px solid #e4e0de; border-radius: 12px; box-shadow: 0 1px 3px #30221a0a;
+}
+.mc .strip-id { gap: 8px; }
+.mc .strip-id .run-line { display: none; }
+.mc .strip-stats { border: 0; gap: 8px; flex: 1 1 auto; }
+.mc .stat, .mc .stat:first-child { border: 1px solid #e7e3e1; border-radius: 9px; background: #fcfbfa; }
+.mc .stat-ico { color: var(--red-dark); }
+.mc .live-badge.replay { color: #9e2920; background: #fff0ed; border-color: #e7a29b; font-size: 10px; border-width: 1px; }
+.mc .transport-bar input[type=range] { accent-color: #ce3026; }
+.mc .vtitle b, .mc .view-head button, .mc .mc-card h2, .mc .log-head h2 { color: var(--red-dark); }
+.mc .mc-card h2 .expand { width: auto; font: inherit; font-size: 12px; text-decoration: underline; color: var(--red-dark); }
+.mc .fleet-panel { flex: none; padding: 8px; }
+.mc .fleet-panel > h2 { padding-left: 2px; }
+.mc .drone-card {
+  position: relative; gap: 2px; border: 1px solid var(--c); border-radius: 10px; background: #fff;
+  padding: 6px 8px; min-width: 0;
+}
+.mc .drone-card.selected { box-shadow: inset 0 0 0 1.5px var(--c); background: color-mix(in srgb, var(--c) 9%, white); }
+.drone-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--c); }
+.drone-heading > b { font-size: 15px; }
+.drone-role { font-size: 11px; font-weight: 750; border-radius: 7px; padding: 2px 5px; background: color-mix(in srgb, var(--c) 13%, white); }
+.drone-task { font-size: 13px; line-height: 1.16; overflow-wrap: anywhere; }
+.drone-meta { font-size: 11px; color: var(--muted); }
+.drone-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; border-top: 1px solid #eeeae8; padding-top: 3px; line-height: 1.2; }
+.drone-metrics span { display: grid; }
+.drone-metrics small { color: #5d6472; font-size: 10px; }
+.drone-metrics b { font-size: 12px; font-variant-numeric: tabular-nums; }
+.mc .targets-card h2 { margin: 0; justify-content: space-between; font-size: 14px; }
+.mc .targets-card h2 b { color: var(--ink); }
+.mc .log .passage-event { background: #fff0ed; padding-inline: 4px; border-radius: 6px; }
+.mc .log .passage-event strong { color: var(--red-dark); }
+.mc .log .passage-event span { display: block; }
+.mc .cam-grid .camera-tile { position: relative; min-width: 0; min-height: 0; }
+.camera-tile .cam { width: 100%; height: 100%; --c: inherit; }
+.camera-tile .cam-tag {
+  background: #fff; color: var(--c); border: 1px solid var(--c); border-radius: 7px;
+  max-width: calc(100% - 55px);
+}
+.cam-expand { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; padding: 0; color: var(--red-dark);
+  background: #fff; border: 1px solid #dedcda; border-radius: 8px; font-size: 19px; cursor: pointer; }
+.cam-expand:disabled { opacity: .45; cursor: default; }
+.mc-camera-dialog { width: min(920px, 92vw); border: 1px solid #dedcda; border-radius: 14px; padding: 16px; color: var(--ink); }
+.mc-camera-dialog::backdrop { background: #1c1f2677; }
+.mc-camera-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.mc-camera-dialog h2 { margin: 0; color: var(--red-dark); }
+.mc-expanded-frame { position: relative; }
+.mc-expanded-frame img { display: block; width: 100%; max-height: 75vh; object-fit: contain; border-radius: 10px; }
+.mc-expanded-frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mc .passage-list, .mc .passage-reason, .guided-run-name, .guided-full-replay, .guided-speed { display: none; }
+.coord-demo .coord-tabs { margin: 12px 0; }
+.coord-demo .guided-replay > .replay-heading, .coord-demo .guided-replay .mc-strip,
+.coord-demo .guided-replay .transport-bar .speeds, .coord-demo .guided-replay .replay-tag { display: none; }
+.coord-demo .guided-replay .mc-body { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+.coord-demo .guided-replay .views { grid-column: 1; grid-row: 1; grid-template-rows: minmax(420px, 68vh); }
+.coord-demo .guided-replay .mc-col { grid-column: 2; grid-row: 1; }
+.guided-replay .passage-list, .guided-replay .passage-reason { display: flex; }
+.guided-replay .passage-reason { flex-direction: row; gap: 12px; margin: 0; }
+.passage-reason span { color: var(--muted); }
+.passage-list .chips { display: grid; gap: 5px; }
+.passage-choice { text-align: left; padding: 8px 10px; border: 1px solid #dedcda; background: #fff; border-radius: 8px; cursor: pointer; }
+.passage-choice[aria-pressed="true"] { background: #fff0ed; border-color: #e69e97; color: #951f18; font-weight: 750; }
+.guided-replay .guided-run-name, .guided-replay .guided-full-replay, .guided-replay .guided-speed { display: block; }
+.guided-full-replay { color: #39414d; font-weight: 700; }
+.guided-replay .drone-task, .guided-replay .drone-meta { white-space: normal; }
+.guided-replay .log-card { flex: 1; }
+@media (max-height: 830px) and (min-width: 1100px) {
+  .mc .fleet-panel .drone-list { gap: 5px; }
+  .mc .drone-card { padding-block: 4px; }
+  .mc .replay-heading { padding-block: 8px; }
+}
+@media (max-width: 1099px) {
+  .camera-tile .cam { height: auto; }
+  .mc .view-panel.cams { min-height: 340px; }
+  .mc .view-panel.cams .view-body { overflow: auto; }
+  .guided-replay .guided-speed { width: auto; flex: none; }
+}
+@media (max-width: 760px) {
+  .replay-heading-title { order: 3; flex-basis: 100%; padding-left: 0; border: 0; }
+  .replay-brand > div { display: none; }
+  .mc .mc-strip { padding: 8px; }
+  .mc .strip-stats { flex-basis: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mc .mc-body { display: flex; flex-direction: column; }
+  .coord-demo .guided-replay .views { grid-template-rows: 380px; }
+  .guided-replay .guided-run-name { flex-basis: 100%; }
+}
+body:has(.coord-demo) .topbar { display: none; }
+body:has(.coord-demo) { background: #faf9f8; }
+.coord-demo .guided-replay .views { grid-template-rows: minmax(420px, 1fr); }
+.guided-replay .fleet-panel .drone-card { grid-template-columns: minmax(110px, .65fr) minmax(0, 1fr); column-gap: 10px; }
+.guided-replay .drone-heading { grid-column: 1; grid-row: 1 / 3; align-self: center; flex-wrap: wrap; justify-content: flex-start; }
+.guided-replay .drone-task { grid-column: 2; }
+.guided-replay .drone-meta { display: none; }
+.guided-replay .drone-metrics { grid-column: 2; display: block; border: 0; margin: 0; padding: 0; }
+.guided-replay .drone-metrics > span { display: none; }
+.guided-replay .drone-metrics > span:nth-child(2) { display: flex; align-items: baseline; gap: 5px; }
+@media (max-width: 760px) {
+  .mc:not(.guided-replay) .views.focus { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(280px, 65vh); }
+  .mc:not(.guided-replay) .views.focus .view-panel.side { display: none; }
+  .mc:not(.guided-replay) .views.focus .view-panel.big { grid-column: 1; grid-row: 1; }
+}
