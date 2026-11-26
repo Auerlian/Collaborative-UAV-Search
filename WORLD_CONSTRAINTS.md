@@ -1,6 +1,6 @@
 # World constraints
 
-The rules `generate_world.py` follows when it builds a world, written for generator version 0.14.
+The rules `generate_world.py` follows when it builds a world, written for generator version 0.16.
 The numbers are defaults. Those with a flag can be changed from the command line; the rest are constants
 at the top of `generate_world.py`. Furniture rules are in `furniture_catalogue.py`.
 
@@ -197,6 +197,43 @@ Hiding places for `hard`, measured from each model's mesh:
 A hidden target is placed inside its furniture, so it ignores the usual spacing from that one piece.
 - Its collision is a box around the figure. The world file points to the mesh by its full path on the machine that
   generated it.
+
+#### Hiding spots placed by hand
+
+`hiding_spots.json` adds hiding spots placed by hand with `hiding_spot_editor.py`, for any furniture model. Hard
+mode picks a piece of furniture that has spots, then one of its spots at random. Measured and placed spots are
+equally likely. Without the file, or with no spots in it, hard mode is exactly as above.
+
+- **Pose:** each spot is the target's exact pose (position, and roll, pitch and yaw) in the furniture's own frame,
+  so it follows the furniture wherever it stands and however it is turned.
+- **Jitter:** each time a spot is used, the target moves by up to `jitter_xy` along x and y, `jitter_z` up or down,
+  and `jitter_yaw_deg` about the vertical. The editor's defaults are 2 cm and 10°.
+- **View:** says where the dataset planner may expect to see the target from. `open` leaves it to the rendered
+  images, `above` only from above the furniture's top, and `front` only from its front (`open` if the model has no
+  front). Labels always come from the rendered images.
+- **Replace measured spots:** `replace_measured: true` switches off that model's measured spots above.
+- **Seeds:** a world's targets depend on the file, so the same seed gives a different hard world when its spots
+  change. The other difficulty levels never read it.
+- **Placement tag:** targets at a placed spot are recorded as `placed` in the dataset metadata.
+
+To place spots, run the editor from a terminal on the VM's desktop (it needs Gazebo's window):
+
+```bash
+python3 hiding_spot_editor.py --list
+python3 hiding_spot_editor.py Sofa
+```
+
+1. Gazebo opens, paused, with the furniture at the origin, a target at each spot it already has, and three spare
+   targets in a row in front of it.
+2. Select a target and move it with Gazebo's **Translate** (T) and **Rotate** (R) tools, or type its pose in the
+   Component Inspector. Orbit the view to check it from a drone's height, 0.8 to 2 m up.
+3. In the editor's window, **Read positions** shows each target's pose in the furniture's frame and ticks the ones
+   that have moved. Set each one's view rule, jitter and an optional note.
+4. **Save** writes every ticked target as that model's spots, replacing its earlier list. Untick a target to delete
+   its spot. **Add target** puts another spare target in front of the furniture.
+
+The model name can be any unique part of the name `--list` shows (`sofa`, `bookshelf`). The furniture must stay
+upright; if it is moved or turned about the vertical, spots are still saved relative to it.
 
 ## Drone start positions
 

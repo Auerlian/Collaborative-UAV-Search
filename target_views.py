@@ -251,12 +251,11 @@ def target_origin_z(p):
 
 def world_points(p):
     """The target's surface points in the world, for the Placed target p."""
-    cy, sy, cp, sp = math.cos(p.yaw), math.sin(p.yaw), math.cos(p.pitch), math.sin(p.pitch)
     oz = target_origin_z(p)
     out = []
-    for x, y, z in target_points():
-        x1, z1 = cp * x + sp * z, -sp * x + cp * z  # pitch about y, then yaw about z, as in generate_world
-        out.append((p.x + cy * x1 - sy * y, p.y + sy * x1 + cy * y, oz + z1))
+    for q in target_points():
+        x, y, z = gw.rotate(q, p.roll, p.pitch, p.yaw)  # roll, pitch, then yaw, as in the world file
+        out.append((p.x + x, p.y + y, oz + z))
     return out
 
 
@@ -266,12 +265,14 @@ def target_centre(p):
 
 
 def target_pose(p):
-    """Where the target's model origin is in Gazebo: (x, y, z, yaw, pitch)."""
-    return p.x, p.y, target_origin_z(p), p.yaw, p.pitch
+    """Where the target's model origin is in Gazebo: (x, y, z, yaw, pitch, roll)."""
+    return p.x, p.y, target_origin_z(p), p.yaw, p.pitch, p.roll
 
 
 def target_placement(p):
-    """'standing', 'lying' or 'poking' (out of the furniture it hides in)."""
+    """'standing', 'lying', 'poking' (out of the furniture it hides in) or 'placed' (at a hand-placed spot)."""
+    if p.hiding == 'placed':
+        return 'placed'
     if abs(p.pitch) > 0.1:
         return 'lying'
     if p.on is not None and p.on.model in gw.HIDING_SPOTS and gw.HIDING_SPOTS[p.on.model][0].pose == 'poke':
@@ -374,9 +375,12 @@ def hidden_by_host(point, camera, p):
     if not (rect[0] <= point[0] <= rect[2] and rect[1] <= point[1] <= rect[3]):
         return False
     if view[0] == 'above':
-        spot = gw.HIDING_SPOTS[host.model][0]
-        surface = host.z + spot.z[0] if spot.pose == 'poke' else -1.0
-        rim = surface if spot.pose == 'poke' else host.top
+        if len(view) >= 4:  # a hand-placed spot: (rule, camera above, hidden below, rim)
+            surface, rim = view[2], view[3]
+        else:
+            spot = gw.HIDING_SPOTS[host.model][0]
+            surface = host.z + spot.z[0] if spot.pose == 'poke' else -1.0
+            rim = surface if spot.pose == 'poke' else host.top
         if point[2] < surface:
             return True
         t, _ = exit_point(point, camera, rect)
@@ -483,8 +487,10 @@ def see_target(scene, index, camera_pos, project, cam, min_box):
     lo = [min(camera_pos[k], min(q[k] for q in points)) for k in range(3)]
     hi = [max(camera_pos[k], max(q[k] for q in points)) for k in range(3)]
     # A bed, bath or shelf the target hides in has its own rule instead of its box. A table's top still counts.
+    # A hand-placed 'open' spot ignores its furniture's box (which holds it), and the rendered images decide.
     host_rule = p.on is not None and p.view is not None and p.view[0] in ('above', 'front')
-    boxes = [b for b in scene.boxes if b.owner is not p and not (host_rule and b.owner is p.on)
+    skip_host = host_rule or (p.on is not None and p.view is not None and p.view[0] == 'open')
+    boxes = [b for b in scene.boxes if b.owner is not p and not (skip_host and b.owner is p.on)
              and all(b.lo[k] <= hi[k] and b.hi[k] >= lo[k] for k in range(3))]
     blockers = {}
 

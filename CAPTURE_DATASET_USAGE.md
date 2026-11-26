@@ -235,7 +235,7 @@ short at the total, up to 5% more images can be taken to fill it.
 | `negative` | empty, lookalike | 450 (2/3 empty) | No visible target. Lookalike: a prop that could be mistaken for one (teddy, backpack, plant, floor lamp, guitar, bin, vase or bottle) is within 4 m and in plain sight |
 
 Quotas scale with `--total`. Change one with, for example, `--quota multiple=300`. The target has a single pose.
-Each target's `placement` (standing, lying or poking out of a bed) is recorded, but isn't a category.
+Each target's `placement` (standing, lying, poking out of a bed, or `placed` at a hand-placed spot from `hiding_spots.json`) is recorded, but isn't a category.
 
 `TARGET_FRONT_YAW` in `target_views.py` sets which way the target faces. It was worked out from the mesh's shape, not
 by looking. Check that a `front` image shows the face.

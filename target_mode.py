@@ -170,8 +170,8 @@ def changed_box(full, without, step, outline, cam):
 
 def rounded_pose(p):
     """The target's pose as written in the world file, so putting it back leaves it exactly where it was."""
-    x, y, z, yaw, pitch = tv.target_pose(p)
-    return round(x, 3), round(y, 3), round(z, 3), round(yaw, 4), round(pitch, 4)
+    x, y, z, yaw, pitch, roll = tv.target_pose(p)
+    return round(x, 3), round(y, 3), round(z, 3), round(yaw, 4), round(pitch, 4), round(roll, 4)
 
 
 def fresh_frame(capture, image, old, frames):
@@ -218,9 +218,10 @@ def record_for(scene, view, args, split, name):
     seen = {t.index: t for t in view.targets}
     targets = []
     for k, (room, p) in enumerate(scene.targets):
-        x, y, z, yaw, pitch = tv.target_pose(p)
+        x, y, z, yaw, pitch, roll = tv.target_pose(p)
         entry = {'name': f'target_{k}', 'room': room, 'room_type': scene.types[room],
                  'x': round(x, 3), 'y': round(y, 3), 'z': round(z, 3), 'yaw': round(yaw, 4), 'pitch': round(pitch, 4),
+                 'roll': round(roll, 4),
                  'centre': [round(v, 3) for v in tv.target_centre(p)],
                  'placement': tv.target_placement(p), 'hidden_in': p.on.model.name if p.on else None,
                  'position': tv.position_tags(scene, k), 'in_view': k in seen, 'labelled': False}
@@ -311,13 +312,13 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
                 for t in view.targets:
                     if t.outline is None:
                         continue
-                    x, y, z, yaw, pitch = rounded_pose(scene.targets[t.index][1])
-                    capture.move_model(f'target_{t.index}', x, y, HIDE_Z, yaw, pitch)
+                    x, y, z, yaw, pitch, roll = rounded_pose(scene.targets[t.index][1])
+                    capture.move_model(f'target_{t.index}', x, y, HIDE_Z, yaw, pitch, roll)
                     hidden = capture.next_frame(skip=cd.SETTLE_FRAMES)
                     # Unchanged may only mean the frame is late, which would label a visible target as hidden.
                     _, without, _ = fresh_frame(capture, hidden, {hashlib.sha1(full).digest()}, HIDE_WAIT_FRAMES)
                     seen.add(hashlib.sha1(without).digest())
-                    capture.move_model(f'target_{t.index}', x, y, z, yaw, pitch)
+                    capture.move_model(f'target_{t.index}', x, y, z, yaw, pitch, roll)
                     t.box, t.pixels = changed_box(full, without, image.step, t.outline, cam)
                     t.labelled = (t.box is not None and t.pixels >= MIN_PIXELS
                                   and max(t.box[2] - t.box[0], t.box[3] - t.box[1]) >= args.min_box)

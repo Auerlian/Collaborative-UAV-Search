@@ -106,6 +106,8 @@ def subject_position(x, y, width=None, depth=None):
 def sees_hidden(x, y, z, tx, ty, tz, placed):
     """For a target hidden in furniture, True if a camera at (x, y, z) is where its hiding spot can be seen from."""
     view, host = placed.view, placed.on
+    if view[0] == 'open':  # a hand-placed spot: only count views from above its furniture
+        return z > host.top
     if view[0] == 'above':
         return z > view[1]
     if view[0] == 'front':
@@ -274,10 +276,13 @@ def camera_model(camera):
     return model
 
 
-def quaternion(yaw, pitch):
-    """(x, y, z, w) for a camera turned by yaw and tilted down by pitch."""
-    cy, sy, cp, sp = math.cos(yaw / 2), math.sin(yaw / 2), math.cos(pitch / 2), math.sin(pitch / 2)
-    return -sy * sp, cy * sp, sy * cp, cy * cp
+def quaternion(yaw, pitch, roll=0.0):
+    """(x, y, z, w) for roll about x, then pitch about y (down, for a camera), then yaw about z."""
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy)
 
 
 class Capture:
@@ -327,9 +332,9 @@ class Capture:
     def move_camera(self, shot):
         self.move_model(CAMERA_NAME, shot.x, shot.y, shot.z, shot.yaw, shot.pitch)
 
-    def move_model(self, name, x, y, z, yaw, pitch):
-        """Move a model in the running world, turned by yaw and tilted down by pitch."""
-        qx, qy, qz, qw = quaternion(yaw, pitch)
+    def move_model(self, name, x, y, z, yaw, pitch, roll=0.0):
+        """Move a model in the running world, turned by yaw and tilted down by pitch (and rolled by roll)."""
+        qx, qy, qz, qw = quaternion(yaw, pitch, roll)
         request = (f'name: "{name}" position: {{x: {x} y: {y} z: {z}}} '
                    f'orientation: {{x: {qx} y: {qy} z: {qz} w: {qw}}}')
         result = subprocess.run(

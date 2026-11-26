@@ -1,6 +1,7 @@
 """Generate a seeded indoor world of rooms, corridors and doors using BSP: python3 generate_world.py --seed 7."""
 import argparse
 from dataclasses import asdict, dataclass, fields
+import json
 import math
 from pathlib import Path
 import random
@@ -11,7 +12,7 @@ from furniture_catalogue import (BATHTUB, BED, BOOKSHELF, CATALOGUE, COFFEE_TABL
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.15'
+GENERATOR_VERSION = '0.16'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -147,6 +148,73 @@ HIDING_SPOTS = {
 }
 POKE_OUT = (0.06, 0.14)  # m of a poking target that shows above the surface
 
+# Hiding spots placed by hand with hiding_spot_editor.py, added to (or replacing) the measured ones above.
+HIDING_SPOTS_FILE = ROOT / 'hiding_spots.json'
+PLACED_VIEWS = ('open', 'above', 'front')
+
+
+@dataclass(frozen=True)
+class PlacedSpot:
+    """A hiding spot placed by hand: the target's model origin and turn in the furniture's model frame.
+
+    pose is (x, y, z, roll, pitch, yaw). jitter_xy (m, each way along x and y), jitter_z (m) and jitter_yaw (radians)
+    move it a little at random each time it is used. view says where a camera can see it from: 'open' leaves it to
+    the rendered images, 'above' only from above the furniture, 'front' only from the furniture's front.
+    """
+    pose: tuple
+    jitter_xy: float = 0.0
+    jitter_z: float = 0.0
+    jitter_yaw: float = 0.0
+    view: str = 'open'
+    note: str = ''
+
+
+PLACED_SPOTS = {}  # Model: [PlacedSpot], from HIDING_SPOTS_FILE
+REPLACE_MEASURED = set()  # models whose HIDING_SPOTS entry the file switches off
+
+
+def models_by_name():
+    import furniture_catalogue as fc
+    return {m.name: m for m in vars(fc).values() if isinstance(m, Model) and m is not TARGET}
+
+
+def read_hiding_spots(path):
+    """(spots, replace) from a hiding spots file: {model name: {'replace_measured': bool, 'spots': [...]}}."""
+    data = json.loads(Path(path).read_text(encoding='utf-8'))
+    models = models_by_name()
+    spots, replace = {}, set()
+    for name, entry in data.items():
+        if name.startswith('_'):
+            continue
+        if name not in models:
+            raise ValueError(f'{path}: no furniture model called {name!r}')
+        m = models[name]
+        if entry.get('replace_measured'):
+            replace.add(m)
+        for k, spot in enumerate(entry.get('spots', [])):
+            pose = tuple(float(v) for v in spot['pose'])
+            if len(pose) != 6 or spot.get('view', 'open') not in PLACED_VIEWS:
+                raise ValueError(f'{path}: {name} spot {k} needs a pose of 6 numbers and a view from {PLACED_VIEWS}')
+            spots.setdefault(m, []).append(PlacedSpot(
+                pose, float(spot.get('jitter_xy', 0.0)), float(spot.get('jitter_z', 0.0)),
+                math.radians(float(spot.get('jitter_yaw_deg', 0.0))), spot.get('view', 'open'), spot.get('note', '')))
+    return spots, replace
+
+
+def use_hiding_spots(path=HIDING_SPOTS_FILE):
+    """Load the hand-placed spots that hard mode uses. A missing file means none."""
+    global PLACED_SPOTS, REPLACE_MEASURED
+    PLACED_SPOTS, REPLACE_MEASURED = read_hiding_spots(path) if Path(path).is_file() else ({}, set())
+
+
+def spots_for(model):
+    """Every hiding spot of a model: the measured ones (unless replaced), then the placed ones."""
+    measured = [] if model in REPLACE_MEASURED else HIDING_SPOTS.get(model, [])
+    return measured + PLACED_SPOTS.get(model, [])
+
+
+use_hiding_spots()
+
 # How dressed the rooms are. basic is furniture only, as before props and decoration were added; decorated adds
 # paint, floor colours, rugs, mats and posters; full also adds the props.
 DETAIL_LEVELS = ('basic', 'decorated', 'full')
@@ -233,6 +301,8 @@ class Placed:
     height: float = None
     origin_z: float = None
     view: tuple = None
+    roll: float = 0.0
+    hiding: str = None  # for a hidden target: the HidingSpot pose ('poke', 'stand', 'lie'), or 'placed'
 
     @property
     def top(self):
@@ -1030,6 +1100,27 @@ def posed_target(cx, cy, bottom, yaw, pitch):
     return Placed(TARGET, x, y, yaw, rect, bottom, pitch=pitch, height=hi[2] - lo[2], origin_z=bottom - lo[2])
 
 
+def rotate(v, roll, pitch, yaw):
+    """v turned by roll about x, then pitch about y, then yaw about z, as an SDF pose turns it."""
+    x, y, z = v
+    cr, sr, cp, sp, cy, sy = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch), math.cos(yaw), math.sin(yaw)
+    y, z = cr * y - sr * z, sr * y + cr * z
+    x, z = cp * x + sp * z, -sp * x + cp * z
+    return cy * x - sy * y, sy * x + cy * y, z
+
+
+def target_at(x, y, z, roll, pitch, yaw):
+    """The target with its model origin at (x, y, z), turned by roll, pitch and yaw."""
+    w, d, h = TARGET.size
+    ox, oy = TARGET.centre
+    corners = [rotate((cx, cy, cz), roll, pitch, yaw) for cx in (ox - w / 2, ox + w / 2) for cy in (oy - d / 2, oy + d / 2)
+               for cz in (TARGET.base, TARGET.base + h)]
+    lo = [min(c[k] for c in corners) for k in range(3)]
+    hi = [max(c[k] for c in corners) for k in range(3)]
+    return Placed(TARGET, x, y, yaw, (x + lo[0], y + lo[1], x + hi[0], y + hi[1]), z + lo[2], pitch=pitch,
+                  height=hi[2] - lo[2], origin_z=z, roll=roll)
+
+
 def place_targets(rooms, furniture, doors, start_room, rng, s):
     """Place the search targets, never in the drones' start room, as hidden as s.target_difficulty says.
 
@@ -1091,13 +1182,42 @@ def place_targets(rooms, furniture, doors, start_room, rng, s):
         return upright(i, *rng.choices(spots, weights)[0])
 
     def hosts(i):
-        return [p for p in furniture[i] if p.model in HIDING_SPOTS]
+        return [p for p in furniture[i] if spots_for(p.model)]
+
+    def placed_spot(host, spot):
+        """The target at a hand-placed spot in host, moved by the spot's jitter."""
+        x, y, z, roll, pitch, yaw = spot.pose
+        x += rng.uniform(-spot.jitter_xy, spot.jitter_xy) if spot.jitter_xy else 0.0
+        y += rng.uniform(-spot.jitter_xy, spot.jitter_xy) if spot.jitter_xy else 0.0
+        z += rng.uniform(-spot.jitter_z, spot.jitter_z) if spot.jitter_z else 0.0
+        yaw += rng.uniform(-spot.jitter_yaw, spot.jitter_yaw) if spot.jitter_yaw else 0.0
+        wx, wy, wz = rotate((x, y, z), 0.0, 0.0, host.yaw)
+        return target_at(host.x + wx, host.y + wy, host.z - host.model.base + wz, roll, pitch, host.yaw + yaw)
 
     def place_hidden(i):
         options = hosts(i)
         for _ in range(HIDE_ATTEMPTS if options else 0):
             host = rng.choice(options)
-            spot = rng.choice(HIDING_SPOTS[host.model])
+            spot = rng.choice(spots_for(host.model))
+            if isinstance(spot, PlacedSpot):
+                p = placed_spot(host, spot)
+                cx, cy = (p.rect[0] + p.rect[2]) / 2, (p.rect[1] + p.rect[3]) / 2
+                if any(distance_to_rect(cx, cy, q.rect) < radius + ITEM_GAP for r, q in targets if r == i):
+                    continue
+                view = spot.view
+                if view == 'front' and host.model.back is None:
+                    view = 'open'
+                if view == 'front':
+                    bx, by = SIDE_DIRECTIONS[host.model.back]
+                    fx, fy = turn(-bx, -by, host.yaw)
+                    p.view = ('front', host.x, host.y, fx, fy)
+                elif view == 'above':
+                    p.view = ('above', host.top, -1.0, host.top)  # (rule, camera above, hidden below, rim)
+                else:
+                    p.view = ('open',)
+                p.on, p.hiding = host, 'placed'
+                targets.append((i, p))
+                return True
             lx, ly = rng.uniform(*spot.x), rng.uniform(*spot.y)
             c, s_ = math.cos(host.yaw), math.sin(host.yaw)
             cx, cy = host.x + c * lx - s_ * ly, host.y + s_ * lx + c * ly
@@ -1117,7 +1237,7 @@ def place_targets(rooms, furniture, doors, start_room, rng, s):
                 p.view = ('front', host.x, host.y, fx, fy)
             else:
                 p.view = spot.view
-            p.on = host
+            p.on, p.hiding = host, spot.pose
             targets.append((i, p))
             return True
         return place_medium(i)
@@ -1231,7 +1351,7 @@ def placed_model(world, name, p):
     """
     m = p.model
     origin_z = p.origin_z if p.origin_z is not None else p.z - m.base
-    pose = f'{p.x:.3f} {p.y:.3f} {origin_z:.3f} 0 {p.pitch:.4f} {p.yaw:.4f}'
+    pose = f'{p.x:.3f} {p.y:.3f} {origin_z:.3f} {p.roll:.4f} {p.pitch:.4f} {p.yaw:.4f}'
     if m.path is None:
         include = sub(world, 'include')
         sub(include, 'uri', m.uri)
@@ -1378,8 +1498,14 @@ def main():
                         help='basic: furniture only; decorated: also paint, floors, rugs and posters; full: also props')
     parser.add_argument('--no-furniture', action='store_true',
                         help='leave out the furniture (it is downloaded from Gazebo Fuel on first use)')
+    parser.add_argument('--hiding-spots', type=Path, default=HIDING_SPOTS_FILE,
+                        help='hand-placed hiding spots for hard mode, from hiding_spot_editor.py')
     parser.add_argument('--output', type=Path, default=ROOT / 'generated_world.sdf')
     args = parser.parse_args()
+    if args.hiding_spots != HIDING_SPOTS_FILE:
+        if not args.hiding_spots.is_file():
+            parser.error(f'no hiding spots file at {args.hiding_spots}')
+        use_hiding_spots(args.hiding_spots)
     s = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
 
     rooms, types, walls, doors, furniture, targets, spawns, decor, notes = generate(args.seed, s, args.colour_rooms)
@@ -1398,7 +1524,8 @@ def main():
         print(f'  room_{i}: {kind:<12} x={room.x:.1f} y={room.y:.1f} size={room.w:.1f} x {room.h:.1f} m, '
               f'{door_count[i]} door(s), {len(furniture[i])} furniture')
     for k, (i, p) in enumerate(targets):
-        where = f', hidden in the {p.on.model.name}' if p.on else ''
+        where = (f', hidden in the {p.on.model.name}' + (' (placed spot)' if p.hiding == 'placed' else '')
+                 if p.on else '')
         print(f'  target_{k}: in room_{i} ({types[i]}) at x={p.x:.2f} y={p.y:.2f}{where}')
     if not targets:
         print('  No target in this world.')
