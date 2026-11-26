@@ -200,7 +200,6 @@
       if (launch && ['finished', 'stopped'].includes(launch.state)) return {label: launch.state === 'finished' ? 'Finished' : 'Stopped', tone: 'done'};
       return s.ready ? {label: 'Ready', tone: 'live'} : {label: 'Needs setup', tone: 'warn'};
     },
-    homeLink() { return h('p', {}, h('a', {href: '#/home', class: 'btn small', style: 'text-decoration:none'}, '← Home')); },
     field(group, key, label, attrs = {}) {
       const value = this.form[group][key];
       if (attrs.type === 'checkbox') {
@@ -282,7 +281,6 @@
         this.setupDisclosure(`${name}-setup-panel-${i}`, panel.querySelector('h2')?.textContent || 'Run details', panel),
       ] : []);
       return h('div', {class: 'vision-requirements demo-setup'},
-        h('a', {class: 'vision-back', href: name === 'combined' ? '#/home' : `#/home/${name}`}, name === 'combined' ? '← Home' : `← Back to ${title} demo`),
         h('header', {}, h('h1', {}, `${title} setup`), h('p', {}, intro)),
         h('div', {class: 'vision-requirements-grid'},
           h('section', {class: 'vision-setup-card'},
@@ -300,7 +298,7 @@
     briefing(name, intro, extra) {
       const button = pageInfo(name) || {owner: '', title: name, level: '', crew: '#4cc9f0'};
       const state = name === 'strategy' || name === 'coordination' ? (this.served() ? {label: 'Ready (Python)', tone: 'live'} : {label: 'Needs the server', tone: 'neutral'}) : this.stateOf(name);
-      const el = h('div', {}, this.homeLink(), h('section', {class: 'briefing'},
+      const el = h('div', {}, h('section', {class: 'briefing'},
         h('div', {class: 'avatar'}, name === 'combined' ? '★' : (button.owner || '?')[0]),
         h('div', {}, h('div', {class: 'level-no'}, button.level === 7 ? 'Final mission' : button.level ? `Level ${button.level} · ${button.owner}` : button.owner),
           h('h1', {}, button.title), h('p', {}, intro)),
@@ -404,7 +402,7 @@
     viewDemo(name) {
       const views = {world: this.viewWorld, vision: this.viewVision, search: this.viewSearch, slam: this.viewSlam, px4: this.viewPx4,
         strategy: this.viewStrategy, combined: this.viewCombined, coordination: () => root.MCCoordination.view(this)};
-      if (!views[name]) return h('div', {}, this.homeLink(), h('h1', {}, 'Unknown demo'));
+      if (!views[name]) return h('div', {}, h('h1', {}, 'Unknown demo'));
       return views[name].call(this);
     },
 
@@ -492,7 +490,6 @@
         : s ? 'Ready to run'
         : this.error ? 'Could not check setup' : 'Checking setup…';
       return h('div', {class: 'vision-requirements'},
-        h('a', {class: 'vision-back', href: '#/home/vision'}, '← Back to Vision demo'),
         h('header', {},
           h('h1', {}, 'Vision setup'),
           h('p', {}, 'Check what this machine needs to run Ma’s live camera demo.')),
@@ -582,7 +579,7 @@
 
     viewStrategy() {
       const lab = root.MCLab;
-      return h('div', {}, this.homeLink(), h('div', {class: 'head-row'}, h('h1', {}, 'James · Strategy Race'), chip(this.served() ? 'Ready (Python)' : 'Replays only', this.served() ? 'live' : 'neutral')),
+      return h('div', {}, h('div', {class: 'head-row'}, h('h1', {}, 'James · Strategy Race'), chip(this.served() ? 'Ready (Python)' : 'Replays only', this.served() ? 'live' : 'neutral')),
         h('p', {class: 'muted'}, 'Runs strategy_search through strategy_jobs.StrategyJobs (mock missions in Python, no ROS). The optimiser seed drives breeding; the development and validation timing seeds choose the scenario variants.'),
         h('div', {class: 'chips'}, h('a', {class: 'btn primary', href: '#/all', style: 'text-decoration:none'}, 'Open race lanes (role and task timeline)'),
           h('a', {class: 'btn', href: '#/opt', style: 'text-decoration:none'}, 'Race results and promotion')),

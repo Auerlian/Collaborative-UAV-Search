@@ -954,8 +954,7 @@
     const u = model.fleet.get(uavId); const base = `#/s/${enc(sim.key)}`;
     return h('div', {class: 'chips', style: 'margin-top:10px'}, u.task ? h('a', {class: 'btn small', href: `${base}/tasks/${enc(u.task)}`, style: 'text-decoration:none'}, 'Open task') : null,
       h('a', {class: 'btn small', href: `${base}/uav/${enc(uavId)}/camera`, style: 'text-decoration:none'}, 'Camera'),
-      h('a', {class: 'btn small', href: `${base}/uav/${enc(uavId)}/history`, style: 'text-decoration:none'}, 'History'),
-      h('a', {class: 'btn small', href: `${base}/fleet`, style: 'text-decoration:none'}, 'Back to fleet'));
+      h('a', {class: 'btn small', href: `${base}/uav/${enc(uavId)}/history`, style: 'text-decoration:none'}, 'History'));
   }
   function uavSourceDetail(sim, time, uav) {
     const pose = D.poseAt(sim, uav, time); const s = pose.sample;
