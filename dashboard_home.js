@@ -39,6 +39,27 @@
   };
   const art = (id) => h('img', {class: 'art', src: `dashboard_assets/${id}.webp`, alt: ART[id]});
 
+  // Line icons for the demo pop-ups (24×24, drawn in currentColor).
+  const ICON_PATHS = {
+    cube: 'M12 2l9 5v10l-9 5-9-5V7zM12 12l9-5M12 12v10M12 12L3 7',
+    layers: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5',
+    target: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+    eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+    window: 'M3 5h18v14H3zM3 9h18',
+    loop: 'M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3M18 3v4h-4M6 21v-4h4',
+    folder: 'M3 6h6l2 2h10v11H3z',
+    drone: 'M5 5h4M15 5h4M7 5v3M17 5v3M8 10h8v5H8zM7 8l1 2M17 8l-1 2',
+    clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
+    warn: 'M12 3l10 18H2zM12 10v5M12 18v.5',
+    pad: 'M6 8h12a4 4 0 0 1 4 4v1a3 3 0 0 1-5.5 1.7L15 13H9l-1.5 1.7A3 3 0 0 1 2 13v-1a4 4 0 0 1 4-4zM7 10.5v3M5.5 12h3M16 11h.01M18 13h.01',
+    list: 'M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01',
+  };
+  const ico = (name) => { const box = document.createElement('span'); box.className = 'icon';
+    box.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICON_PATHS[name] || ''}"/></svg>`;
+    return box; };
+  // 'W A S D / Q E / R F' -> key caps with slashes between groups.
+  const keycaps = (text) => text.split(' ').filter(Boolean).map((k) => (k === '/' ? h('span', {class: 'or'}, '/') : h('kbd', {}, k)));
+
   const Home = {
     status: null, error: null, logs: {}, preview: null, timer: null, busy: false, messages: {}, setups: [], grid: null, gridTimer: null, gridNote: '',
     plans: null,

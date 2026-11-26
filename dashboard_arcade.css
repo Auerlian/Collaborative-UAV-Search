@@ -128,6 +128,14 @@ body.home-mode { background: #fdfdfd; }
   .home .dev { grid-template-columns: minmax(0, 1fr); }
 }
 
+.keys { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); margin: 0; }
+.keys dt, .keys dd { margin: 0; padding: 6px 0; border-bottom: 1px solid #dde6f7; display: flex; align-items: center; }
+.keys dt { gap: 4px; padding-right: 18px; flex-wrap: wrap; }
+.keys dd { font-size: 14.5px; color: #2b303a; }
+.keys dt:last-of-type, .keys dd:last-of-type { border-bottom: 0; }
+kbd { display: inline-grid; place-items: center; min-width: 28px; height: 28px; padding: 0 7px; border: 1px solid #c9d1de; border-bottom-width: 3px;
+  border-radius: 7px; background: #fff; font: 700 13px/1 system-ui, sans-serif; color: #1c1f26; }
+.or { color: var(--muted); font-weight: 700; padding: 0 1px; }
 
 /* ---------- Demo pages ---------- */
 .briefing { display: grid; grid-template-columns: auto 1fr auto; gap: 16px; align-items: center; padding: 16px 18px; margin-bottom: 16px;
