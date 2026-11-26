@@ -66,6 +66,7 @@
     form: {world: {seed_mode: 'random', seed: 0, width: 20, depth: 15, min_room: 3, max_room: 9, detail: 'full', target_difficulty: 'easy',
       min_targets: 3, no_furniture: false, colour_rooms: false, use_for_simulator: false},
     dataset: {mode: 'objects', count: 3, scan: 50, plan_only: true, names: 'Sofa'},
+    vision: {scene: null}, search: {scene: null},
     slam: {loops: 1, gazebo_gui: false}, px4: {px4_dir: '', gazebo_gui: true, slow_machine: null}, goal: {x: 2, y: 2, z: 1},
     combined: {seed_mode: 'random', seed: 0, drones: 3, gazebo_gui: true, slow_machine: null, rooms: 'all', detector: true, search: 'targets', target_difficulty: 'easy', min_targets: 3}, view: {world_file: 'world.sdf'}},
 
@@ -380,6 +381,90 @@
     },
     keyTable(rows) { return h('table', {}, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('th', {scope: 'row', class: 'mono'}, k), h('td', {}, v))))); },
 
+    // ---------- Demo pop-ups (#/home/<demo>) ----------
+    // "View Demo" opens a pop-up over the launch screen: what the demo shows, the few options that matter,
+    // how to drive it and one Run button. The full page (#/demo/<demo>) keeps logs, results and every option.
+    demoSetups() {
+      const f = this.form;
+      const sceneOf = (name) => f[name].scene || (this.status && this.status[name] && this.status[name].scene) || 'generated';
+      const ma52 = (name) => !!(this.status && this.status[name] && this.status[name].scene === 'ma52');
+      const environment = (name) => ({label: 'Environment', icon: 'cube', type: 'seg', get: () => sceneOf(name), set: (v) => { f[name].scene = v; },
+        choices: [['generated', 'Generated building'], ['ma52', 'MA52 scene', !ma52(name) && !f[name].scene]],
+        note: ma52(name) ? null : 'MA52 is not provisioned here, so the generated building is used.'});
+      const gazebo = (group) => ({label: 'Gazebo window', icon: 'window', type: 'seg', get: () => !!f[group].gazebo_gui, set: (v) => { f[group].gazebo_gui = v; },
+        choices: [[false, 'Hidden'], [true, 'Shown']]});
+      const redraw = () => { if (this.preview) this.previewWorld(); };   // keep the shown layout in step with the options (same seed)
+      const size = () => { const w = Number(f.world.width); return w <= 14 ? 'small' : w >= 28 ? 'large' : 'medium'; };
+      const SIZES = {small: [14, 10], medium: [20, 15], large: [28, 20]};
+      return {
+        world: {
+          about: 'Generate a random building with rooms, doors, furniture and hidden targets: the world every other demo flies in. Preview the layout here, then write it as a Gazebo world.',
+          options: [
+            {label: 'Building size', icon: 'cube', type: 'seg', get: size, set: (v) => { [f.world.width, f.world.depth] = SIZES[v]; redraw(); },
+              choices: [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']]},
+            {label: 'Detail', icon: 'layers', type: 'seg', get: () => f.world.detail, set: (v) => { f.world.detail = v; redraw(); }, choices: [['basic', 'Basic'], ['decorated', 'Decorated'], ['full', 'Full']]},
+            {label: 'Target difficulty', icon: 'target', type: 'seg', get: () => f.world.target_difficulty, set: (v) => { f.world.target_difficulty = v; redraw(); },
+              choices: [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']]},
+            {label: 'Hidden targets', icon: 'target', type: 'stepper', get: () => Number(f.world.min_targets), set: (v) => { f.world.min_targets = v; redraw(); }, min: 1, max: 8}],
+          howto: {title: 'How it works', steps: [['Preview', 'Draws the layout in this window. Nothing is written.'], ['Generate', 'Writes the world file and reports its seed.'],
+            ['Explore', 'Open it in Gazebo or capture a dataset from the full page.']]},
+          run: 'Generate World', start: () => this.act('world', 'generate', this.worldOptions(f.world)),
+        },
+        vision: {
+          about: 'Fly one drone by hand through the building while Ma\'s YOLO detector draws a box round every hidden target it sees, live in the camera window.',
+          options: [environment('vision')],
+          howto: {title: 'How to fly the drone', intro: 'When the camera window opens, click it, then:', keys: KEYS_MA52},
+          run: 'Run Demo', start: () => this.act('vision', 'start', f.vision.scene ? {scene: f.vision.scene} : {}),
+        },
+        search: {
+          about: 'Fan\'s planner searches a room by itself: it picks the next viewpoint, sweeps the floor with the camera and marks each cell searched until the room is covered.',
+          options: [environment('search')],
+          howto: {title: 'How to control the drone', intro: 'Wait for MANUAL READY, click the camera window, then:', keys: KEYS_SEARCH,
+            note: 'Keep the camera window focused while it searches: clicking any other window pauses the search.'},
+          run: 'Run Demo', start: () => this.act('search', 'start', f.search.scene ? {scene: f.search.scene} : {}),
+        },
+        slam: {
+          about: 'One drone flies a scripted route through three rooms while Ahmad\'s LiDAR SLAM builds the map in RViz from scratch, with no ground truth.',
+          options: [{label: 'Route loops', icon: 'loop', type: 'stepper', get: () => Number(f.slam.loops), set: (v) => { f.slam.loops = v; }, min: 0, max: 5,
+            show: (v) => (v === 0 ? 'Until stopped' : String(v)), note: 'About 2.5 minutes of simulated time per loop.'}, gazebo('slam')],
+          howto: {title: 'What you will see', steps: [['Start', 'Gazebo, the SLAM stack and RViz come up with the drone in room 1.'],
+            ['Fly', 'The drone flies room 1 → 2 → 3 → 1 on its own.'], ['Map', 'In RViz the point cloud, OctoMap and estimated path grow as it flies.']]},
+          run: 'Run Demo', start: () => this.act('slam', 'start', {loops: Number(f.slam.loops), gazebo_gui: !!f.slam.gazebo_gui}),
+        },
+        px4: {
+          about: 'One PX4 drone in the test room. SLAM maps the room and Abdal\'s 3D-VFH navigator flies the drone to any point you click on the map.',
+          options: [gazebo('px4'),
+            {label: 'LiDAR', icon: 'layers', type: 'seg', get: () => f.px4.slow_machine, set: (v) => { f.px4.slow_machine = v; },
+              choices: [[null, 'Auto'], [true, 'Light'], [false, 'Full']], note: 'Light (256×16 at 5 Hz) keeps a machine without a GPU in real time.'},
+            {label: 'PX4 folder', icon: 'folder', type: 'text', get: () => f.px4.px4_dir, set: (v) => { f.px4.px4_dir = v; }, placeholder: 'Blank: PX4-Autopilot next to this repository'}],
+          howto: {title: 'How to fly it', steps: [['Start', 'PX4, the DDS agent, SLAM and RViz come up.'], ['Wait', 'The grid map fills in as the lidar sees the room.'],
+            ['Click', 'Click a white cell on the full page\'s map: the drone plans a route and flies it.']]},
+          run: 'Start navigation demo', start: () => this.act('px4', 'start', {px4_dir: f.px4.px4_dir, gazebo_gui: !!f.px4.gazebo_gui, ...this.slowOption('px4')}),
+          after: ['Open waypoint map', '#/demo/px4'],
+        },
+        combined: {
+          about: 'Three drones map the building, share its risks and search for hidden targets.',
+          art: 'hero', options: [], run: 'Launch Mission', start: () => this.launchFinal(),
+          after: ['Watch live', '#/live'],
+          howto: {title: 'What to expect', steps: [['Map the building', 'The drones build a shared map as they explore.'],
+            ['Share the work', 'Mission Control assigns goals and slows the fleet in risky areas.'],
+            ['Find the targets', 'Watch the camera detections and replay the mission afterwards.']]},
+        },
+        coordination: {
+          about: 'Watch how three drones share the risk map and take turns at narrow passages.',
+          href: '#/demo/coordination', options: [], run: 'Open replay',
+          howto: {title: 'What to look for', steps: [['Shared risk map', 'See the mapped areas that affect flight speed.'],
+            ['Passage waits', 'Jump to a recorded moment when one drone waits for another.']]},
+        },
+      };
+    },
+    modalState(id, setup) {
+      if (setup.python) return {running: false, ready: this.served(), state: this.served() ? {label: 'Ready (Python)', tone: 'live'} : {label: 'Needs the server', tone: 'neutral'}, missing: []};
+      const s = this.status && this.status[id]; const launch = s && s.launch;
+      const running = !!(launch && ['starting', 'running', 'stopping'].includes(launch.state));
+      return {running, stopping: !!(launch && launch.state === 'stopping'), ready: !!(s && s.ready), state: this.stateOf(id), launch,
+        missing: s ? s.checks.filter((c) => !c.ok).map((c) => c.name) : []};
+    },
     // ---------- Home: the launch screen ----------
     // One hero card launches the final mission with three choices (mission, target difficulty, hidden targets);
     // the six developers' demos sit under it. Advanced options stay on the Final Mission page (#/demo/combined).
