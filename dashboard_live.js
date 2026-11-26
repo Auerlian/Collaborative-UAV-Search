@@ -939,14 +939,34 @@
 
     // ---------- 4. James's risk zones ----------
     // Exploration mission: the risk zones mission control builds from the drones' own map (exploration.ExploreMap.risk)
+    guidedMapBounds(map, state) {
+      let left = Infinity; let bottom = Infinity; let right = -Infinity; let top = -Infinity;
+      const include = (x, y, size = 0) => {
+        left = Math.min(left, x); bottom = Math.min(bottom, y);
+        right = Math.max(right, x + size); top = Math.max(top, y + size);
+      };
+      const ny = map.shape[1];
+      for (let i = 0; i < map.codes.length; i++) {
+        if (map.codes[i] > '0') include(map.origin[0] + Math.floor(i / ny) * map.res,
+          map.origin[1] + i % ny * map.res, map.res);
+      }
+      for (const drone of Object.values(state.drones || {})) {
+        if (drone.nav) include(drone.nav[0], drone.nav[1]);
+      }
+      return Number.isFinite(left) ? [left - 1, bottom - 1, right + 1, top + 1] : null;
+    },
     drawRiskMap() {
       const c = this.canvasFor('risk'); const e = this.explored; const s = this.state || {};
       const panel = c.panel;
       panel.sub.textContent = 'Built from the drones\u2019 map: where to fly slower, lower or higher';
       if (!e || !e.shape || !e.risk) { this.showEmpty(panel, 'Waiting for the drones\u2019 map…'); return; }
       this.showEmpty(panel, '');
-      const T = (!this.guided && this.topDown(c)) || this.topDownOf(c, [e.origin[0], e.origin[1], e.origin[0] + e.shape[0] * e.res, e.origin[1] + e.shape[1] * e.res]);
-      const ctx = c.ctx; const [nx, ny] = e.shape; const cell = Math.max(1, e.res * T.s);
+      const [nx, ny] = e.shape;
+      const bounds = [e.origin[0], e.origin[1], e.origin[0] + nx * e.res, e.origin[1] + ny * e.res];
+      const T = this.guided
+        ? this.topDownOf(c, this.guidedMapBounds(e, s) || bounds)
+        : this.topDown(c) || this.topDownOf(c, bounds);
+      const ctx = c.ctx; const cell = Math.max(1, e.res * T.s);
       const base = {1: '#2b4277', 2: '#2b4277', 3: '#2b4277', 4: '#e6ebf7'};
       for (let i = 0; i < nx; i++) {
         for (let j = 0; j < ny; j++) {
