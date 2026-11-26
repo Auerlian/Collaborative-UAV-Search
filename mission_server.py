@@ -63,7 +63,7 @@ def mission_names(missions: Path) -> dict:
 DRONE_NAME = re.compile(r"drone\d{1,2}")
 MILLIS = re.compile(r"\d{1,12}")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-         ".svg": "image/svg+xml",
+         ".svg": "image/svg+xml", ".webp": "image/webp",
          ".json": "application/json", ".jsonl": "application/x-ndjson",
          ".xyz32": "application/octet-stream", ".png": "image/png", ".jpg": "image/jpeg", ".css": "text/css; charset=utf-8"}
 # The only files the page may load from the checkout.
@@ -78,6 +78,13 @@ STATIC = {
     "/dashboard_lab.js": "dashboard_lab.js",
     "/dashboard_live.js": "dashboard_live.js",
     "/dashboard_arcade.css": "dashboard_arcade.css",
+    "/dashboard_assets/hero.webp": "dashboard_assets/hero.webp",
+    "/dashboard_assets/world.webp": "dashboard_assets/world.webp",
+    "/dashboard_assets/vision.webp": "dashboard_assets/vision.webp",
+    "/dashboard_assets/search.webp": "dashboard_assets/search.webp",
+    "/dashboard_assets/slam.webp": "dashboard_assets/slam.webp",
+    "/dashboard_assets/px4.webp": "dashboard_assets/px4.webp",
+    "/dashboard_assets/coordination.webp": "dashboard_assets/coordination.webp",
     "/dashboard_assets/uob-logo.svg": "dashboard_assets/uob-logo.svg",
     "/viewer_fixtures/recovery-demo.jsonl": "viewer_fixtures/recovery-demo.jsonl",
     "/viewer_fixtures/clearance-race-demo.json": "viewer_fixtures/clearance-race-demo.json",
