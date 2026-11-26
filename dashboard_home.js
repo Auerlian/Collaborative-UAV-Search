@@ -462,16 +462,39 @@
     viewVision() {
       const s = this.status && this.status.vision;
       const scope = s && s.model_scope;
-      const generated = s && s.scene === 'generated';
-      return this.page('vision', generated
-          ? 'MA52 is not provisioned, so this flies the generated world (runtime_project/world.sdf) with the chameleon detector: one drone, manual flight and live detection.'
-          : 'Runs mission_planner_handoff/run_ma52.sh: MA52 scene, one drone, manual flight and live detection.',
-        [generated ? 'Gazebo with the generated world and one drone.' : 'Gazebo with the MA52 indoor scene and one drone.', 'The native camera window with bounding boxes, class labels and confidence.', 'Saved images under mission_planner_handoff/raw_photo/session_*/ (Space).'],
-        [h('section', {class: 'panel'}, h('h2', {}, 'Detector scope'), scope ? kv([['Classes', Object.entries(scope.classes).map(([k, v]) => `${k}: ${v}`).join(', ')], ['Recorded in', scope.source], ['Limit', scope.note]]) : h('p', {class: 'muted'}, 'Reading…')),
-          h('section', {class: 'panel'}, h('h2', {}, 'Start and fly'), this.controls('vision', 'start', {}, generated ? 'Start the generated world with detection' : 'Start MA52 with detection'),
-            h('p', {class: 'small'}, 'Wait for the camera window, click it, then use these keys:'), this.keyTable(KEYS_MA52),
-            h('p', {class: 'small muted'}, 'Stop lands the drone through the launcher\'s Ctrl+C path and closes Gazebo. Allow up to a minute for the landing confirmation.')),
-          this.launchPanel('vision')]);
+      const missing = s ? s.checks.filter((check) => !check.ok) : [];
+      const scene = this.form.vision?.scene || (s && s.scene);
+      const running = s && s.launch && ['starting', 'running', 'stopping'].includes(s.launch.state);
+      const blocked = this.served() && s && !s.ready;
+      const status = !this.served() ? 'Mission Control server required'
+        : running ? this.stateOf('vision').label
+        : blocked ? 'Setup required'
+        : s ? 'Ready to run'
+        : this.error ? 'Could not check setup' : 'Checking setup…';
+      const disclosure = (id, title, ...body) => h('details', {class: 'vision-requirements-details',
+        id, open: document.getElementById(id)?.open}, h('summary', {id: `${id}-summary`}, title), ...body);
+      return h('div', {class: 'vision-requirements'},
+        h('a', {class: 'vision-back', href: '#/home/vision'}, '← Back to Vision demo'),
+        h('header', {},
+          h('h1', {}, 'Vision setup'),
+          h('p', {}, 'Check what this machine needs to run Ma’s live camera demo.')),
+        h('div', {class: 'vision-requirements-grid'},
+          h('section', {class: 'vision-setup-card', 'aria-labelledby': 'vision-setup-status'},
+            h('h2', {id: 'vision-setup-status', class: blocked ? 'vision-blocked' : null}, status),
+            !this.served() ? h('p', {}, 'Start Mission Control with ', h('code', {}, 'python3 mission_server.py --open'), '.') : null,
+            blocked && missing.length ? h('ul', {class: 'vision-blockers'},
+              missing.map((check) => h('li', {}, check.name.replaceAll('`', '')))) : null,
+            scene ? h('p', {class: 'vision-environment'}, 'Environment · ', scene === 'generated' ? 'Generated building' : 'MA52 scene') : null,
+            this.controls('vision', 'start', scene ? {scene} : {}, 'Run Demo', !!(s && s.ready)),
+            !s?.launch && this.message ? h('p', {role: 'status'}, this.message) : null),
+          h('div', {class: 'vision-setup-art'}, art('vision'))),
+        h('div', {class: 'vision-requirements-more'},
+          s ? disclosure('vision-system-checks', 'System checks and installation', this.checks('vision')) : null,
+          disclosure('vision-flight-controls', 'Keyboard controls', this.keyTable(KEYS_MA52)),
+          scope ? disclosure('vision-detector-details', 'Detector details', kv([
+            ['Classes', Object.entries(scope.classes || {}).map(([k, v]) => `${k}: ${v}`).join(', ')],
+            ['Recorded in', scope.source], ['Limit', scope.note]])) : null,
+          s?.launch ? disclosure('vision-run-details', 'Run details and logs', this.launchPanel('vision')) : null));
     },
 
     viewSearch() {

@@ -351,3 +351,29 @@ body.live-mode main { padding: 0; max-width: none; }
   .coord-demo .mc-body { grid-template-columns: minmax(0, 1fr); }
   .coord-demo .views { grid-row: 1; grid-template-rows: 350px; }
 }
+
+/* Vision setup uses the same quiet surfaces and coral action as its launch dialog. */
+body:has(.vision-requirements) { background: #fdfdfd; }
+.vision-requirements { max-width: 1000px; margin: 0 auto; color: var(--ink); }
+.vision-back { display: inline-block; margin-bottom: 16px; color: var(--muted); font-weight: 650; }
+.vision-requirements header { margin-bottom: 22px; }
+.vision-requirements h1 { margin: 0 0 6px; font-size: clamp(32px, 4vw, 48px); letter-spacing: -.04em; }
+.vision-requirements header p, .vision-environment { margin: 0; color: var(--muted); }
+.vision-requirements-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; }
+.vision-setup-card, .vision-setup-art, .vision-requirements-details { border: 1px solid #dedcda; border-radius: 14px; background: #fff; }
+.vision-setup-card { padding: 20px; }
+.vision-setup-card h2 { margin: 0 0 12px; font-size: 22px; }
+.vision-setup-card .vision-blocked { color: #775300; }
+.vision-blockers { margin: 0 0 16px; padding-left: 20px; line-height: 1.65; }
+.vision-setup-card .chips { margin-top: 16px; }
+.vision-setup-art { display: grid; align-items: center; overflow: hidden; background: #efeeec; }
+.vision-setup-art .art { height: auto; object-fit: contain; }
+.vision-requirements-more { display: grid; gap: 8px; margin-top: 16px; }
+.vision-requirements-details { min-width: 0; padding: 12px 16px; overflow-wrap: anywhere; }
+.vision-requirements-details summary { cursor: pointer; font-weight: 700; }
+.vision-requirements-details[open] summary { margin-bottom: 12px; }
+.vision-requirements-details .panel { margin: 0; box-shadow: none; }
+@media (max-width: 620px) {
+  .vision-requirements-grid { grid-template-columns: minmax(0, 1fr); }
+  .vision-setup-art { max-width: 350px; }
+}
