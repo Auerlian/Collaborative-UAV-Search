@@ -90,6 +90,8 @@
       ${DRONE(30, 90, 1.2)}${DRONE(102, 76, 1.2)}${DRONE(170, 82, 1.2)}</svg>`,
   };
   const art = (id) => { const box = document.createElement('div'); box.className = 'art'; box.innerHTML = ART[id] || ''; return box; };
+  const universityLogo = () => h('div', {class: 'uni'},
+    h('img', {src: 'dashboard_assets/uob-logo.svg', alt: 'University of Birmingham'}));
 
   const Home = {
     status: null, error: null, logs: {}, preview: null, timer: null, busy: false, messages: {}, setups: [], grid: null, gridTimer: null, gridNote: '',
@@ -396,7 +398,7 @@
         h('div', {class: 'dev-copy'}, h('div', {class: 'dev-name'}, b.owner), h('h3', {}, b.title), h('p', {}, b.short),
           h('a', {class: 'view-demo', href: `#/demo/${b.id}`}, h('span', {class: 'tri', 'aria-hidden': 'true'}), 'View Demo')));
       return h('div', {class: 'home'},
-        h('header', {class: 'home-head'}, h('h1', {}, 'Collaborative UAV Search'),
+        h('header', {class: 'home-head'}, universityLogo(), h('h1', {}, 'Collaborative UAV Search'),
           h('p', {}, 'Six developers. Three drones. One collaborative mission.', h('br'), 'Explore our individual systems or launch the full simulation.')),
         hero,
         h('nav', {class: 'devs', 'aria-label': 'Developer demos'}, BUTTONS.filter((b) => b.id !== 'combined').map(card)));
