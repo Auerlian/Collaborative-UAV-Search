@@ -29,11 +29,11 @@
   const pageInfo = (id) => BUTTONS.find((b) => b.id === id) || EXTRA_PAGES.find((b) => b.id === id);
 
   const ART = {
-    hero: 'Three drones map and search a building for a hidden white figure',
-    world: 'A generated test building on a blueprint with a dataset snapshot',
+    hero: 'Three drones map and search a building for hidden white figures',
+    world: 'An overhead view of a generated four-room test building',
     vision: 'A drone camera highlights a white figure with a detection box',
     search: 'A room search route across searched and unsearched grid cells',
-    slam: 'A drone builds a point cloud with LiDAR',
+    slam: 'A pale blue LiDAR point cloud showing the shape of an indoor corridor',
     px4: 'A drone follows a route around obstacles between two waypoints',
     coordination: 'Three drones coordinate their turns at a doorway',
   };
@@ -329,9 +329,8 @@
       const hero = h('section', {class: 'hero'},
         h('div', {class: 'hero-art'}, art('hero')),
         h('div', {class: 'hero-copy'},
-          h('div', {class: 'eyebrow'}, 'Complete system demonstration'),
-          h('h2', {}, 'Search the Building'),
-          h('p', {}, 'Run the full collaborative mission with three UAVs. The drones map an unknown building with SLAM, search it with their cameras, identify the hidden targets and coordinate in real time.'),
+          h('h2', {}, 'Final Mission', h('br'), 'Meccha Chameleon Hide & Seek'),
+          h('p', {}, 'Map an unknown building, coordinate three UAVs and locate hidden targets.'),
           h('div', {class: 'options'},
             seg('Mission', '⚑', 'search', [['targets', 'Find targets'], ['full', 'Full search']]),
             seg('Difficulty', '◈', 'target_difficulty', [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']]),
@@ -343,11 +342,13 @@
           note ? h('p', {class: 'hero-note', role: 'status'}, note) : null));
       const card = (b) => h('article', {class: 'dev'},
         h('div', {class: 'dev-art'}, art(b.id)),
-        h('div', {class: 'dev-copy'}, h('div', {class: 'dev-name'}, b.owner), h('h3', {}, b.title), h('p', {}, b.short),
-          h('a', {class: 'view-demo', href: `#/demo/${b.id}`}, h('span', {class: 'tri', 'aria-hidden': 'true'}), 'View Demo')));
+        h('div', {class: 'dev-copy'}, h('h3', {}, b.title), h('div', {class: 'dev-name'}, b.owner),
+          h('a', {class: 'view-demo', href: `#/demo/${b.id}`}, h('span', {class: 'tri', 'aria-hidden': 'true'}), 'View demo')));
       return h('div', {class: 'home'},
-        h('header', {class: 'home-head'}, universityLogo(), h('h1', {}, 'Collaborative UAV Search'),
-          h('p', {}, 'Six developers. Three drones. One collaborative mission.', h('br'), 'Explore our individual systems or launch the full simulation.')),
+        h('header', {class: 'home-head'},
+          h('h1', {}, h('span', {}, 'Multi-Agent UAV'), h('span', {class: 'accent'}, 'Collaborative Searching')),
+          h('div', {class: 'home-badge'}, universityLogo(),
+            h('div', {class: 'group'}, h('strong', {}, 'Group 4'), h('span', {}, '· Intelligent Robotics')))),
         hero,
         h('nav', {class: 'devs', 'aria-label': 'Developer demos'}, BUTTONS.filter((b) => b.id !== 'combined').map(card)));
     },
