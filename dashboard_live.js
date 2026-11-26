@@ -40,8 +40,8 @@
   const droneInk = (world, name) => INK[droneIndex(world, name)];
   const passageWait = (text) => /^(drone\d+): waiting for (drone\d+) to clear a passage too narrow to pass in$/.exec(text);
   const measure = (value, unit) => Number.isFinite(value) ? `${value.toFixed(2)} ${unit}` : '—';
-  const heading = (title, subtitle) => h('header', {class: 'replay-heading'},
-    h('a', {class: 'mc-btn replay-back', href: '#/home'}, '← Back to Home'),
+  const heading = (title, subtitle, {home = false} = {}) => h('header', {class: `replay-heading${home ? ' replay-heading-home' : ''}`},
+    home ? null : h('a', {class: 'mc-btn replay-back', href: '#/home'}, '← Back to Home'),
     h('div', {class: 'replay-heading-title'}, title, h('div', {}, subtitle)),
     h('div', {class: 'replay-brand'}, h('img', {src: 'dashboard_assets/uob-logo.svg', alt: 'University of Birmingham'}),
       h('div', {}, h('strong', {}, 'Group 4'), h('span', {}, 'Intelligent Robotics'), h('span', {}, 'Final Project'))));

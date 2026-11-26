@@ -38,8 +38,6 @@
     coordination: 'Three drones coordinate their turns at a doorway',
   };
   const art = (id) => h('img', {class: 'art', src: `dashboard_assets/${id}.webp`, alt: ART[id]});
-  const universityLogo = () => h('div', {class: 'uni'},
-    h('img', {src: 'dashboard_assets/uob-logo.svg', alt: 'University of Birmingham'}));
 
   const Home = {
     status: null, error: null, logs: {}, preview: null, timer: null, busy: false, messages: {}, setups: [], grid: null, gridTimer: null, gridNote: '',
@@ -370,10 +368,7 @@
         h('div', {class: 'dev-copy'}, h('h3', {}, b.title), h('div', {class: 'dev-name'}, b.owner),
           h('a', {class: 'view-demo', href: `#/demo/${b.id}`}, h('span', {class: 'tri', 'aria-hidden': 'true'}), 'View demo')));
       return h('div', {class: 'home'},
-        h('header', {class: 'home-head'},
-          h('h1', {}, h('span', {}, 'Multi-Agent UAV'), h('span', {class: 'accent'}, 'Collaborative Searching')),
-          h('div', {class: 'home-badge'}, universityLogo(),
-            h('div', {class: 'group'}, h('strong', {}, 'Group 4'), h('span', {}, '· Intelligent Robotics')))),
+        root.MCLive.heading(h('h1', {}, 'Multi-Agent UAV'), 'Collaborative Searching', {home: true}),
         hero,
         h('nav', {class: 'devs', 'aria-label': 'Developer demos'}, BUTTONS.filter((b) => b.id !== 'combined').map(card)));
     },

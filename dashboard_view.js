@@ -95,13 +95,16 @@
         return {view: 'area', sim: parts[1], area: parts[2] || 'overview', id: parts[3] || null};
       }
       if (parts[0] === 'opt') return {view: 'optimisation'};
-      if (parts[0] === 'demo' && parts[1]) return {view: 'demo', demo: parts[1], tab: parts[1] === 'coordination' ? parts[2] : undefined};
+      if (parts[0] === 'demo' && parts[1]) return {view: 'demo', demo: parts[1]};
       if (parts[0] === 'all') return {view: 'all'};
       if (parts[0] === 'live') return {view: 'live', run: parts[1] || null};
       return {view: 'home'};
     },
     onRoute() {
       const previous = this.state.route;
+      if (['#/demo/coordination/optimiser', '#/home/coordination-optimiser'].includes(location.hash)) {
+        history.replaceState(null, '', '#/demo/coordination');
+      }
       this.state.route = this.parse(location.hash);
       this.toggleSwitcher(false);
       this.drawer(false, true);
@@ -110,7 +113,7 @@
       if (this.state.route.view === 'area') this.state.lastArea = this.state.route.area;
       if (['home', 'demo'].includes(this.state.route.view) && root.MCHome) root.MCHome.refresh();
       const route = this.state.route;
-      const guided = route.demo === 'coordination' && route.tab !== 'optimiser';
+      const guided = route.demo === 'coordination';
       if (!guided && root.MCLive && (route.view !== 'live' || root.MCLive.guided)) root.MCLive.unmount();
       this.render();
       const changed = JSON.stringify(previous) !== JSON.stringify(this.state.route);
@@ -389,6 +392,7 @@
       // The launch screen, the demo pages and live Mission Control have no navigation sidebar; the simulation
       // analysis pages (reached from Fleet Coordination) keep it.
       document.body.classList.toggle('simple', ['home', 'demo', 'live'].includes(route.view));
+      document.body.classList.toggle('demo-mode', route.view === 'demo');
       document.body.classList.toggle('home-mode', route.view === 'home');
       let crumbs = [['Home', '#/home'], ['All simulations', '#/all']];
       let content;
@@ -417,6 +421,12 @@
       }
       $('crumbs').replaceChildren(...crumbs.flatMap(([label, href], i) => [i ? h('span', {'aria-hidden': 'true'}, '/') : null,
         href && i < crumbs.length - 1 ? h('a', {href}, label) : h('span', {'aria-current': i === crumbs.length - 1 ? 'page' : null}, label)]).filter(Boolean));
+      if (!['home', 'live'].includes(route.view) && route.demo !== 'coordination') {
+        const title = content.querySelector('h1') || h('h1', {}, 'Mission Control');
+        const banner = root.MCLive.heading(title, 'Collaborative Searching');
+        banner.classList.add('page-heading');
+        content = h('div', {}, banner, content);
+      }
       view.replaceChildren(content);
       if (focusId && $(focusId) && document.activeElement !== $(focusId)) $(focusId).focus({preventScroll: true});
       window.scrollTo(0, scroll);

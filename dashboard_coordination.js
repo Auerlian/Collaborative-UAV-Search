@@ -370,14 +370,10 @@
     },
 
     // ---------- page ----------
-    view(home) {
-      const optimiser = root.MCApp.state.route.tab === 'optimiser';
-      const tabs = h('nav', {class: 'coord-tabs', 'aria-label': 'Fleet Coordination views'},
-        h('a', {class: 'mc-btn', href: '#/demo/coordination', 'aria-current': optimiser ? null : 'page'}, 'Final simulation replay'),
-        h('a', {class: 'mc-btn', href: '#/demo/coordination/optimiser', 'aria-current': optimiser ? 'page' : null}, 'Optimiser'));
+    view() {
       return h('div', {class: 'coord-demo'},
         root.MCLive.heading(h('h1', {}, 'Fleet Coordination'), 'Coordinating Three Drones'),
-        tabs, optimiser ? this.viewOptimiser(home) : root.MCLive.mountCoordination());
+        root.MCLive.mountCoordination());
     },
     viewOptimiser(home) {
       this.home = home;

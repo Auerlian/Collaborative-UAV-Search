@@ -529,3 +529,8 @@ body:has(.coord-demo) { background: #faf9f8; }
   }
   .mc:not(.guided-replay) .views.focus .cams .view-body { flex: none; overflow: visible; }
 }
+
+body.demo-mode .topbar { display: none; }
+.page-heading, .home > .replay-heading { margin-bottom: 16px; }
+.replay-heading-home .replay-heading-title { padding-left: 0; border: 0; }
+.coord-demo > .replay-heading { margin-bottom: 12px; }

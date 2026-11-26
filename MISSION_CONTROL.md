@@ -88,7 +88,7 @@ frames) `/api/live/frames` and `/api/live/index`; `GET /api/live/runs` lists rec
 
 ## Fleet Coordination demo
 
-James's home-screen card opens the **Final simulation replay** tab. It looks for a
+James's home-screen card opens a Fleet Coordination preview with an **Open replay** button. The replay looks for a
 recorded three-drone exploration mission with a shared risk snapshot and a logged
 narrow-passage wait. The replay opens paused at the first matching wait. The
 chapter buttons jump to recorded waits, and the drone cards show recorded jobs,
@@ -96,8 +96,7 @@ risk zones and commanded speed limits. The risk map uses navigation poses.
 
 If there is no matching recording, the page links to final mission setup.
 Record an exploration run with three drones and a logged passage wait to
-populate the demo. The **Optimiser** tab keeps the Python strategy experiments
-and their saved runs.
+populate the demo. Saved Python experiments are kept for use by the Final Mission’s fleet-plan settings.
 
 ## Demo pages
 Each developer card (and Advanced settings) opens a page with the demo's prerequisites, its
