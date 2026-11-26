@@ -185,6 +185,18 @@ kbd { display: inline-grid; place-items: center; min-width: 28px; height: 28px; 
 .m-status .dot.warn { background: #e7a21a; } .m-status .dot.run, .m-status .dot.live { background: #2fbf5b; } .m-status .dot.bad { background: var(--red); }
 .m-full { margin-left: auto; font-size: 14.5px; font-weight: 700; color: #3a3f4a; text-underline-offset: 3px; white-space: nowrap; }
 .m-full:hover { color: var(--ink); }
+@media (max-width: 920px) {
+  .modal-scrim { place-items: start center; padding: 12px; }
+  .modal { grid-template-columns: 1fr; gap: 18px; padding: 26px 20px 22px; border-radius: 22px; }
+}
+@media (max-width: 520px) {
+  .keys { grid-template-columns: minmax(0, 1fr); }
+  .keys dt { border-bottom: 0; padding: 8px 0 2px; }
+  .keys dd { padding: 0 0 8px; }
+  .m-note { margin-left: 0; }
+  .m-second { justify-content: center; padding: 12px; }
+  .m-run { font-size: 20px; }
+}
 @media (prefers-reduced-motion: reduce) { .modal-scrim.enter, .modal-scrim.enter .modal { animation: none; } }
 
 /* ---------- Demo pages ---------- */
@@ -447,6 +459,14 @@ body.live-mode main { padding: 0; max-width: none; }
 .launch-dialog-footer .m-status { font-weight: 700; overflow-wrap: anywhere; }
 .launch-dialog-footer .m-run { flex: none; border-radius: 10px; font-size: 16px; padding: 11px 18px; box-shadow: none; }
 .launch-dialog-footer .tri { border-left-width: 9px; border-top-width: 6px; border-bottom-width: 6px; }
+@media (max-width: 920px) {
+  .modal.launch-dialog { max-height: calc(100dvh - 24px); }
+}
+@media (max-width: 640px) {
+  .launch-dialog-head { padding: 16px 55px 12px 16px; }
+  .launch-dialog-body { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-inline: 16px; }
+  .launch-dialog-footer { padding-inline: 16px; }
+}
 
 /* Vision setup uses the same quiet surfaces and coral action as its launch dialog. */
 body:has(.vision-requirements) { background: #fdfdfd; }
@@ -479,6 +499,10 @@ body:has(.vision-requirements) { background: #fdfdfd; }
 .launch-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .launch-dialog-actions .m-second { border-width: 1px; border-radius: 10px; padding: 8px 12px; }
 .launch-dialog-footer > div { min-width: 0; }
+@media (max-width: 520px) {
+  .launch-dialog-footer { flex-wrap: wrap; }
+  .launch-dialog-actions { margin-left: auto; }
+}
 
 .demo-setup-primary { display: grid; gap: 12px; margin-top: 16px; }
 .demo-setup-primary .panel { background: #fff; border-color: #dedcda; border-radius: 14px; box-shadow: none; }
