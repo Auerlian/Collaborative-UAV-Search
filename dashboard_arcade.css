@@ -554,6 +554,10 @@ body.demo-mode .topbar { display: none; }
 .world-map-card > p { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
 .world-map-viewport { min-height: 300px; height: clamp(300px, 60vh, 740px); display: grid; place-items: center; background: #1b2847; border-radius: 10px; color: #fff; padding: 10px; }
 .world-map-viewport svg { display: block; width: 100%; height: 100%; max-height: 100%; background: transparent !important; }
+.world-map-viewport .world-3d { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; cursor: grab; touch-action: none; }
+.world-map-viewport .world-3d:active { cursor: grabbing; }
+.world-3d-controls { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.world-3d-controls .mc-btn { flex-shrink: 0; }
 .world-map-viewport > p { margin: 0; text-align: center; }
 .world-map-key { display: flex; flex-wrap: wrap; gap: 8px 16px; padding-top: 8px; font-size: 13px; }
 .world-map-key span::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; background: #e6ebf7; border: 1px solid #a3acc0; }

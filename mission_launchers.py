@@ -24,6 +24,8 @@ from threading import Lock, Thread
 import time
 import xml.etree.ElementTree as ET
 
+import furniture_catalogue
+
 ROOT = Path(__file__).resolve().parent
 PLANNER = ROOT / "mission_planner_handoff"
 ROS_SETUP = Path("/opt/ros/jazzy/setup.bash")
@@ -418,7 +420,7 @@ def _world_file(value, runs: Path) -> Path:
 
 
 def world_layout(filename: str, runs: Path) -> dict:
-    """Top-down geometry from a saved Gazebo file, without starting the simulator."""
+    """Geometry from a saved generated Gazebo world, without starting the simulator."""
     path = _world_file(filename, runs)
     if path.resolve().parent != path.parent.resolve() or path.stat().st_size > 16 * 1024 * 1024:
         raise LaunchError("The world file is outside the viewer directory or too large")
@@ -466,11 +468,39 @@ def world_layout(filename: str, runs: Path) -> dict:
         if frame.get("name", "").startswith("drone_spawn_"):
             x, y, *_ = position(frame)
             spawns.append({"x": x, "y": y})
+    fuel_models = {item.uri: item for item in vars(furniture_catalogue).values()
+                   if isinstance(item, furniture_catalogue.Model) and item.path is None}
+    geometry = []
+    for model in models:
+        name = model.get("name", "")
+        if name == "ceiling":  # same cutaway as looking down through Gazebo's ceiling
+            continue
+        visual_boxes = [node for node in model.findall("link/visual")
+                        if node.find("geometry/box/size") is not None]
+        kind = ("floor" if name == "floor" or re.fullmatch(r"room_\d+_floor", name)
+                else "wall" if name.startswith("wall_")
+                else "target" if name.startswith("target_") else "prop")
+        nodes = visual_boxes or model.findall("link/collision")
+        for node in nodes:
+            size = node.findtext("geometry/box/size")
+            if size is None:
+                continue
+            colour = node.findtext("material/diffuse")
+            geometry.append({"pose": position(model), "local": position(node),
+                             "size": list(map(float, size.split())), "kind": kind,
+                             "colour": list(map(float, colour.split()[:3])) if colour else None})
+    for node in world.findall("include"):
+        asset = fuel_models.get(node.findtext("uri"))
+        if asset:
+            geometry.append({"pose": position(node),
+                             "local": [*asset.centre, asset.base + asset.size[2] / 2, 0, 0, 0],
+                             "size": asset.size, "kind": "prop", "colour": None})
+
     files = ["world.sdf"] if (ROOT / "world.sdf").is_file() else []
     files.extend(sorted(p.name for p in (runs / "worlds").glob("world-seed*.sdf")
                         if re.fullmatch(r"world-seed\d{1,10}\.sdf", p.name)))
     return {"file": path.name, "files": files, "bounds": [cx - width / 2, cy - depth / 2, cx + width / 2, cy + depth / 2],
-            "rooms": rooms, "walls": walls, "targets": targets, "spawns": spawns}
+            "rooms": rooms, "walls": walls, "targets": targets, "spawns": spawns, "geometry": geometry}
 
 
 def world_checks(action: str, options: dict) -> list:

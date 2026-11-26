@@ -74,8 +74,11 @@
           const generated = entry?.launch.action === 'generate' && entry.result?.world_file;
           if (generated && this.worldLayoutLaunch !== entry.launch.id) {
             this.worldLayoutLaunch = entry.launch.id;
-            this.worldView = 'saved';
-            await this.loadWorldLayout(generated.split('/').pop(), true);
+            this.worldView = '3d';
+            this.worldCamera = null;
+            const file = generated.split('/').pop();
+            await this.loadWorldLayout(file, true);
+            this.messages.world = this.worldLayout ? `Generated ${file}.` : `Could not load ${file}.`;
           } else {
             await this.loadWorldLayout(this.worldLayoutFile || 'world.sdf');
           }
@@ -89,8 +92,12 @@
     },
     rerender() {
       const active = document.activeElement;
+      if (this.worldOrbiting) return;
       if (active && active.closest && active.closest('#view form') && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName)) return; // Do not disturb typing.
       root.MCApp.render();
+      if (active?.classList.contains('world-3d')) {
+        document.querySelector('.world-3d')?.focus({preventScroll: true});
+      }
     },
 
     async post(path, body) {
@@ -106,6 +113,9 @@
       try {
         const launch = await this.post(`/api/demos/${demo}/start`, {action, options});
         this.message = `Started: ${launch.steps.map((s) => s.name).join(', ')}. Logs in ${launch.logs}.`;
+        if (demo === 'world' && action === 'generate' && root.MCApp.state.route.modal === 'world') {
+          location.hash = '#/demo/world';
+        }
       } catch (error) { this.message = `Not started: ${error.message}`; }
       this.busy = false;
       this.refresh();
@@ -471,22 +481,28 @@
         record ? kv([['Action', entry.launch.action], ['Seed', record.seed !== undefined ? `${record.seed} (${record.seed_mode})` : '—'], ['World file', record.world_file || (result && result.world_file)],
           ['Rooms / doors', result && result.rooms !== undefined ? `${result.rooms} rooms, ${result.doors} doors` : '—'], ['Dataset folder', record.output], ['Images saved', result && result.images !== undefined ? result.images : '—'],
           ['Used seeds file', record.used_seeds]]) : h('p', {class: 'muted'}, 'Generate a world or capture a dataset to see the resolved seed and output locations.'));
-      const previewing = this.worldView === 'preview';
+      const view = this.worldView || '3d';
+      const previewing = view === 'preview';
+      const in3D = view === '3d';
       const layout = previewing ? this.preview : this.worldLayout;
       const switchView = (view) => { this.worldView = view; root.MCApp.render(); };
       const savedFile = this.worldLayoutFile || 'world.sdf';
       const chooseFile = h('select', {id: 'world-layout-file', 'aria-label': 'Saved world file',
         onchange: async (event) => {
-          switchView('saved');
-          await this.loadWorldLayout(event.target.value, true);
+          const file = event.target.value;
+          this.worldCamera = null;
+          if (previewing) this.worldView = '3d';
+          const loading = this.loadWorldLayout(file, true);
+          root.MCApp.render();
+          await loading;
           root.MCApp.render();
         }}, (this.worldLayout?.files || [savedFile]).map((file) => new Option(file, file, false, file === savedFile)));
       const tab = (view, label, disabled) => h('button', {class: 'mc-btn', type: 'button',
-        'aria-pressed': String(previewing === (view === 'preview')), disabled, onclick: () => switchView(view)}, label);
+        'aria-pressed': String((this.worldView || '3d') === view), disabled, onclick: () => switchView(view)}, label);
       return h('div', {class: 'world-viewer'},
         h('h1', {}, 'World & Dataset'),
         h('div', {class: 'world-viewer-toolbar'},
-          h('div', {class: 'chips', role: 'group', 'aria-label': 'Layout source'}, tab('saved', 'Gazebo layout'), tab('preview', 'Generator preview', !this.preview)),
+          h('div', {class: 'chips', role: 'group', 'aria-label': 'Layout source'}, tab('3d', '3D view'), tab('saved', 'Top-down layout'), tab('preview', 'Generator preview', !this.preview)),
           h('button', {class: 'mc-btn', type: 'button', id: 'world-preview-layout', disabled: !this.served(), onclick: () => this.previewWorld()}, 'Preview layout'),
           h('button', {class: 'mc-btn primary', type: 'button', id: 'world-generate', disabled: !this.served() || running || this.busy,
             onclick: () => this.act('world', 'generate', this.worldOptions(w))}, 'Generate world'),
@@ -494,10 +510,13 @@
             onclick: () => this.act('world', 'view', {world_file: savedFile})}, 'Open in Gazebo')),
         h('div', {class: 'world-viewer-grid'},
           h('section', {class: 'world-viewer-card world-map-card'},
-            h('h2', {}, previewing ? 'Generator preview' : 'Gazebo layout'),
-            h('p', {}, previewing ? 'Top-down preview · unsaved' : `Top-down geometry from ${savedFile}`),
-            h('div', {class: 'world-map-viewport'}, layout ? (previewing ? this.previewSvg(layout, true) : this.savedWorldSvg(layout))
+            h('h2', {}, previewing ? 'Generator preview' : in3D ? 'Gazebo world · 3D' : 'Gazebo layout'),
+            h('p', {}, previewing ? 'Top-down preview · unsaved' : `${in3D ? '3D cutaway' : 'Top-down geometry'} from ${savedFile}`),
+            h('div', {class: 'world-map-viewport'}, layout ? (previewing ? this.previewSvg(layout, true) : in3D ? this.worldScene(layout) : this.savedWorldSvg(layout))
               : h('p', {role: 'status'}, this.worldLayoutError || (this.served() ? 'Loading the saved world…' : 'Start Mission Control to view a saved world.'))),
+            layout && in3D ? h('div', {class: 'world-3d-controls'},
+              h('span', {}, 'Drag or use arrow keys to orbit. Use + and − to zoom. Mesh assets use simplified shapes.'),
+              h('button', {class: 'mc-btn', type: 'button', onclick: () => { this.worldCamera = null; root.MCApp.render(); }}, 'Reset view')) : null,
             layout ? h('div', {class: 'world-map-key'}, h('span', {class: 'world-key-wall'}, 'Walls'),
               h('span', {class: 'world-key-target'}, 'Targets'), h('span', {class: 'world-key-spawn'}, 'Drone starts')) : null),
           h('div', {class: 'world-viewer-sidebar'},
@@ -513,6 +532,11 @@
             this.setupDisclosure('world-layout-outputs', 'Saved outputs', outputs),
             this.setupDisclosure('world-layout-checks', 'System checks and installation', this.checks('world')),
             this.setupDisclosure('world-layout-logs', 'Run details and logs', this.launchPanel('world')))));
+    },
+
+    worldScene(layout) {
+      this.worldCamera ||= {yaw: -.65, pitch: .95, zoom: 1};
+      return root.MCWorldScene.canvas(layout, this.worldCamera, (orbiting) => { this.worldOrbiting = orbiting; });
     },
 
     savedWorldSvg(layout) {

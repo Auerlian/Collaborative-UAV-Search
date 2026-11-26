@@ -74,6 +74,7 @@ STATIC = {
     "/dashboard_map.js": "dashboard_map.js",
     "/dashboard_view.js": "dashboard_view.js",
     "/dashboard_home.js": "dashboard_home.js",
+    "/dashboard_world.js": "dashboard_world.js",
     "/dashboard_coordination.js": "dashboard_coordination.js",
     "/dashboard_lab.js": "dashboard_lab.js",
     "/dashboard_live.js": "dashboard_live.js",

@@ -100,9 +100,11 @@ populate the demo. Saved Python experiments are kept for use by the Final Missio
 
 ## World & Dataset viewer
 
-Alex's page opens the saved Gazebo floor plan and lets you choose generated
-`world-seed<N>.sdf` files. The layout is read from the file’s floor, wall
-collisions, target positions and spawn frames. **Open in Gazebo** starts the
+Alex's page opens a 3D cutaway of the saved Gazebo world. **Generate world**
+selects the new SDF and opens it in 3D. Drag to orbit, or focus the view and
+use the arrow keys and +/−. Furniture and target meshes are shown as bounding
+shapes. Choose **Top-down layout** to see the floor plan, or use the file picker
+to inspect another saved world. **Open in Gazebo** starts the
 native viewer with the selected file. **Preview layout** draws the generator’s
 proposed rooms and furniture before writing a world. World settings, dataset
 capture and launcher logs are alongside the map.
