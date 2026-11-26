@@ -22,6 +22,7 @@ import signal
 import subprocess
 from threading import Lock, Thread
 import time
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
 PLANNER = ROOT / "mission_planner_handoff"
@@ -330,6 +331,8 @@ def world_preview(options: dict) -> dict:
     settings = world_settings(options)
     seed, how = resolve_generated_world_seed(options, settings, gw)
     rooms, types, walls, doors, furniture, targets, spawns, _decor, notes = gw.generate(seed, settings, False)
+    if flag(options, "no_furniture"):
+        furniture = [[] for _ in rooms]
     return {
         "seed": seed, "seed_mode": how, "settings": asdict(settings),
         "rooms": [{"x": r.x, "y": r.y, "w": r.w, "h": r.h, "type": t} for r, t in zip(rooms, types)],
@@ -412,6 +415,62 @@ def _world_file(value, runs: Path) -> Path:
     if not path.is_file():
         raise LaunchError(f"{path.name} does not exist yet. Generate a world first.")
     return path
+
+
+def world_layout(filename: str, runs: Path) -> dict:
+    """Top-down geometry from a saved Gazebo file, without starting the simulator."""
+    path = _world_file(filename, runs)
+    if path.resolve().parent != path.parent.resolve() or path.stat().st_size > 16 * 1024 * 1024:
+        raise LaunchError("The world file is outside the viewer directory or too large")
+    try:
+        world = ET.parse(path).getroot().find("world")
+    except ET.ParseError as error:
+        raise LaunchError("The saved Gazebo world is incomplete or invalid") from error
+    if world is None:
+        raise LaunchError("The SDF file contains no Gazebo world")
+
+    def position(node):
+        return [float(value) for value in (node.findtext("pose") or "0 0 0 0 0 0").split()]
+
+    def boxes(nodes):
+        for node in nodes:
+            size = node.findtext("geometry/box/size")
+            if size:
+                x, y, z, *_ = position(node)
+                width, depth, height = map(float, size.split())
+                yield x, y, z, width, depth, height
+
+    models = world.findall("model")
+    floor = next((model for model in models if model.get("name") == "floor"), None)
+    footprint = next(boxes(floor.findall("link/collision")), None) if floor is not None else None
+    if footprint is None:
+        raise LaunchError("The saved world has no generated floor footprint")
+    cx, cy, _, width, depth, _ = footprint
+    rooms, walls, targets, spawns = [], [], [], []
+    for model in models:
+        name = model.get("name", "")
+        room = re.fullmatch(r"room_(\d+)_floor", name)
+        if room:
+            rect = next(boxes(model.findall("link/visual")), None)
+            if rect:
+                x, y, _, w, h, _ = rect
+                rooms.append({"x": x - w / 2, "y": y - h / 2, "w": w, "h": h, "type": f"Room {int(room[1]) + 1}"})
+        elif name.startswith("wall_"):
+            for x, y, z, w, h, height in boxes(model.findall("link/collision")):
+                if z - height / 2 < .25:  # exclude lintels, so door gaps remain open
+                    walls.append([x - w / 2, y - h / 2, x + w / 2, y + h / 2])
+        elif name.startswith("target_"):
+            x, y, *_ = position(model)
+            targets.append({"x": x, "y": y})
+    for frame in world.findall("frame"):
+        if frame.get("name", "").startswith("drone_spawn_"):
+            x, y, *_ = position(frame)
+            spawns.append({"x": x, "y": y})
+    files = ["world.sdf"] if (ROOT / "world.sdf").is_file() else []
+    files.extend(sorted(p.name for p in (runs / "worlds").glob("world-seed*.sdf")
+                        if re.fullmatch(r"world-seed\d{1,10}\.sdf", p.name)))
+    return {"file": path.name, "files": files, "bounds": [cx - width / 2, cy - depth / 2, cx + width / 2, cy + depth / 2],
+            "rooms": rooms, "walls": walls, "targets": targets, "spawns": spawns}
 
 
 def world_checks(action: str, options: dict) -> list:

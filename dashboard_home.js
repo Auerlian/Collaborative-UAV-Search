@@ -69,6 +69,17 @@
           const log = await fetch(`/api/demos/${key}/log`, {cache: 'no-store'});
           this.logs[key] = log.ok ? await log.json() : null;
         }
+        if (route.view === 'demo' && demo === 'world') {
+          const entry = this.logs.world;
+          const generated = entry?.launch.action === 'generate' && entry.result?.world_file;
+          if (generated && this.worldLayoutLaunch !== entry.launch.id) {
+            this.worldLayoutLaunch = entry.launch.id;
+            this.worldView = 'saved';
+            await this.loadWorldLayout(generated.split('/').pop(), true);
+          } else {
+            await this.loadWorldLayout(this.worldLayoutFile || 'world.sdf');
+          }
+        }
         if (demo === 'combined') { const r = await fetch('/api/combined', {cache: 'no-store'}); this.setups = r.ok ? await r.json() : []; }
         if (demo === 'combined' || route.view === 'home') await this.loadPlans();
         if (demo === 'px4') this.pollGrid(); else { clearInterval(this.gridTimer); this.gridTimer = null; }
@@ -177,8 +188,25 @@
         this.preview = await this.post('/api/world/preview', {options: this.worldOptions(this.form.world)});
         this.message = `Preview of seed ${this.preview.seed} (${this.preview.seed_mode}). Generate with this seed to write the same world.`;
         this.form.world.seed_mode = 'explicit'; this.form.world.seed = this.preview.seed;
+        this.worldView = 'preview';
       } catch (error) { this.message = `Preview failed: ${error.message}`; }
       root.MCApp.render();
+    },
+    async loadWorldLayout(file, force = false) {
+      if (!this.served() || (!force && this.worldLayoutFile === file)) return;
+      const request = {};
+      this.worldLayoutRequest = request;
+      this.worldLayoutFile = file;
+      this.worldLayout = null;
+      this.worldLayoutError = '';
+      try {
+        const response = await fetch(`/api/world/layout?file=${encodeURIComponent(file)}`, {cache: 'no-store'});
+        const layout = await response.json();
+        if (!response.ok) throw new Error(layout.error || `HTTP ${response.status}`);
+        if (this.worldLayoutRequest === request) this.worldLayout = layout;
+      } catch (error) {
+        if (this.worldLayoutRequest === request) this.worldLayoutError = error.message;
+      }
     },
     worldOptions(f) {
       const out = {seed_mode: f.seed_mode};
@@ -425,9 +453,7 @@
         h('div', {class: 'chips'}, this.field('world', 'no_furniture', 'No furniture (no Fuel download)', {type: 'checkbox'}),
           this.field('world', 'colour_rooms', 'Tint rooms by type', {type: 'checkbox'}),
           this.field('world', 'use_for_simulator', 'Write to world.sdf for start.py', {type: 'checkbox'})),
-        h('div', {class: 'chips'}, h('button', {class: 'btn', type: 'button', disabled: !this.served(), onclick: () => this.previewWorld()}, 'Preview'),
-          h('button', {class: 'btn primary', type: 'button', disabled: !this.served() || running || this.busy, onclick: () => this.act('world', 'generate', this.worldOptions(w))}, 'Generate world'),
-          h('button', {class: 'btn', type: 'button', disabled: !this.served() || running, onclick: () => this.act('world', 'view', {world_file: result && result.world_file ? result.world_file.split('/').pop() : 'world.sdf'})}, 'Open in Gazebo'),
+        h('div', {class: 'chips'},
           h('button', {class: 'btn', type: 'button', disabled: !this.served() || running, onclick: () => this.act('world', 'control_panel', {})}, 'Open native control panel'),
           h('button', {class: 'btn', type: 'button', disabled: !running, onclick: () => this.stop('world')}, 'Stop')));
       const datasetForm = h('form', {class: 'panel', onsubmit: (e) => e.preventDefault()}, h('h2', {}, 'Small dataset'),
@@ -445,15 +471,82 @@
         record ? kv([['Action', entry.launch.action], ['Seed', record.seed !== undefined ? `${record.seed} (${record.seed_mode})` : '—'], ['World file', record.world_file || (result && result.world_file)],
           ['Rooms / doors', result && result.rooms !== undefined ? `${result.rooms} rooms, ${result.doors} doors` : '—'], ['Dataset folder', record.output], ['Images saved', result && result.images !== undefined ? result.images : '—'],
           ['Used seeds file', record.used_seeds]]) : h('p', {class: 'muted'}, 'Generate a world or capture a dataset to see the resolved seed and output locations.'));
-      return this.page('world', 'Preview a building, generate it for Gazebo, or capture a small dataset.',
-        ['A top-down preview of the rooms, doors, furniture, targets and drone start points.', 'The resolved seed and the .sdf path after Generate.',
-          'Gazebo with the world (Open in Gazebo) or the native Tk control panel.', 'The dataset folder and how many images it holds; plan-only prints the shot plan.'],
-        [form, this.previewBlock(), datasetForm, outputs, this.launchPanel('world')]);
+      const previewing = this.worldView === 'preview';
+      const layout = previewing ? this.preview : this.worldLayout;
+      const switchView = (view) => { this.worldView = view; root.MCApp.render(); };
+      const savedFile = this.worldLayoutFile || 'world.sdf';
+      const chooseFile = h('select', {id: 'world-layout-file', 'aria-label': 'Saved world file',
+        onchange: async (event) => {
+          switchView('saved');
+          await this.loadWorldLayout(event.target.value, true);
+          root.MCApp.render();
+        }}, (this.worldLayout?.files || [savedFile]).map((file) => new Option(file, file, false, file === savedFile)));
+      const tab = (view, label, disabled) => h('button', {class: 'mc-btn', type: 'button',
+        'aria-pressed': String(previewing === (view === 'preview')), disabled, onclick: () => switchView(view)}, label);
+      return h('div', {class: 'world-viewer'},
+        h('h1', {}, 'World & Dataset'),
+        h('div', {class: 'world-viewer-toolbar'},
+          h('div', {class: 'chips', role: 'group', 'aria-label': 'Layout source'}, tab('saved', 'Gazebo layout'), tab('preview', 'Generator preview', !this.preview)),
+          h('button', {class: 'mc-btn', type: 'button', id: 'world-preview-layout', disabled: !this.served(), onclick: () => this.previewWorld()}, 'Preview layout'),
+          h('button', {class: 'mc-btn primary', type: 'button', id: 'world-generate', disabled: !this.served() || running || this.busy,
+            onclick: () => this.act('world', 'generate', this.worldOptions(w))}, 'Generate world'),
+          h('button', {class: 'mc-btn', type: 'button', id: 'world-open-gazebo', disabled: !this.served() || running || (!this.worldLayout && this.worldLayoutError),
+            onclick: () => this.act('world', 'view', {world_file: savedFile})}, 'Open in Gazebo')),
+        h('div', {class: 'world-viewer-grid'},
+          h('section', {class: 'world-viewer-card world-map-card'},
+            h('h2', {}, previewing ? 'Generator preview' : 'Gazebo layout'),
+            h('p', {}, previewing ? 'Top-down preview · unsaved' : `Top-down geometry from ${savedFile}`),
+            h('div', {class: 'world-map-viewport'}, layout ? (previewing ? this.previewSvg(layout, true) : this.savedWorldSvg(layout))
+              : h('p', {role: 'status'}, this.worldLayoutError || (this.served() ? 'Loading the saved world…' : 'Start Mission Control to view a saved world.'))),
+            layout ? h('div', {class: 'world-map-key'}, h('span', {class: 'world-key-wall'}, 'Walls'),
+              h('span', {class: 'world-key-target'}, 'Targets'), h('span', {class: 'world-key-spawn'}, 'Drone starts')) : null),
+          h('div', {class: 'world-viewer-sidebar'},
+            h('section', {class: 'world-viewer-card'}, h('h2', {}, 'World details'),
+              h('label', {class: 'field'}, 'Saved Gazebo world', chooseFile),
+              layout ? kv([previewing ? ['Seed', layout.seed] : ['Source', layout.file],
+                previewing || layout.rooms.length ? ['Rooms', layout.rooms.length] : null,
+                previewing ? ['Doors', layout.doors.length] : null,
+                ['Targets', layout.targets.length], ['Drone starts', layout.spawns.length]]) : null,
+              this.message && (previewing || !this.message.startsWith('Preview of seed')) ? h('p', {role: 'status'}, this.message) : null),
+            this.setupDisclosure('world-layout-settings', 'World settings', form),
+            this.setupDisclosure('world-layout-dataset', 'Dataset capture', datasetForm),
+            this.setupDisclosure('world-layout-outputs', 'Saved outputs', outputs),
+            this.setupDisclosure('world-layout-checks', 'System checks and installation', this.checks('world')),
+            this.setupDisclosure('world-layout-logs', 'Run details and logs', this.launchPanel('world')))));
     },
 
-    previewBlock() {
-      const p = this.preview;
-      if (!p) return h('section', {class: 'panel'}, h('h2', {}, 'Preview'), h('p', {class: 'muted'}, 'Press Preview to draw the layout from generate_world.py.'));
+    savedWorldSvg(layout) {
+      const [left, bottom, right, top] = layout.bounds;
+      const width = right - left; const height = top - bottom;
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', `${left - .5} ${-top - .5} ${width + 1} ${height + 1}`);
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', `Gazebo floor plan for ${layout.file}`);
+      const add = (tag, attrs, text) => {
+        const node = document.createElementNS(ns, tag);
+        for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+        if (text) node.textContent = text;
+        svg.append(node);
+      };
+      add('rect', {x: left, y: -top, width, height, fill: '#263653'});
+      for (const room of layout.rooms) {
+        add('rect', {x: room.x, y: -room.y - room.h, width: room.w, height: room.h, fill: '#314769'});
+        add('text', {x: room.x + room.w / 2, y: -room.y - room.h / 2, fill: '#fff',
+          'text-anchor': 'middle', 'font-size': '.33'}, room.type);
+      }
+      for (const [x0, y0, x1, y1] of layout.walls) {
+        add('rect', {x: x0, y: -y1, width: x1 - x0, height: y1 - y0, fill: '#e6ebf7'});
+      }
+      for (const target of layout.targets) add('circle', {cx: target.x, cy: -target.y, r: '.18', fill: '#ef6a60'});
+      layout.spawns.forEach((spawn, i) => {
+        add('rect', {x: spawn.x - .15, y: -spawn.y - .15, width: '.3', height: '.3', rx: '.05', fill: '#8bbaf2'});
+        add('text', {x: spawn.x + .28, y: -spawn.y + .14, fill: '#e6ebf7', 'font-size': '.33'}, `D${i + 1}`);
+      });
+      return svg;
+    },
+
+    previewSvg(p, themed = false) {
       const xs = p.rooms.flatMap((r) => [r.x, r.x + r.w]); const ys = p.rooms.flatMap((r) => [r.y, r.y + r.h]);
       const minX = Math.min(...xs); const maxX = Math.max(...xs); const minY = Math.min(...ys); const maxY = Math.max(...ys);
       const sc = 600 / Math.max(1, maxX - minX); const H = (maxY - minY) * sc + 20;
@@ -463,18 +556,16 @@
       svg.setAttribute('aria-label', `Preview of seed ${p.seed}: ${p.rooms.length} rooms, ${p.doors.length} doors, ${p.targets.length} targets`);
       svg.style.width = '100%'; svg.style.background = '#fff';
       const add = (tag, attrs, textValue) => { const n = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (textValue) n.textContent = textValue; svg.append(n); return n; };
-      for (const r of p.rooms) add('rect', {x: X(r.x), y: Y(r.y + r.h), width: r.w * sc, height: r.h * sc, fill: r.type === 'corridor' ? '#f4f4f4' : '#fff', stroke: '#111', 'stroke-width': 2});
+      for (const r of p.rooms) add('rect', {x: X(r.x), y: Y(r.y + r.h), width: r.w * sc, height: r.h * sc, fill: themed ? '#314769' : r.type === 'corridor' ? '#f4f4f4' : '#fff', stroke: themed ? '#e6ebf7' : '#111', 'stroke-width': 2});
       for (const d of p.doors) {
         const [x1, y1, x2, y2] = d.axis === 'x' ? [d.coord, d.centre - 0.45, d.coord, d.centre + 0.45] : [d.centre - 0.45, d.coord, d.centre + 0.45, d.coord];
-        add('line', {x1: X(x1), y1: Y(y1), x2: X(x2), y2: Y(y2), stroke: '#fff', 'stroke-width': 5});
+        add('line', {x1: X(x1), y1: Y(y1), x2: X(x2), y2: Y(y2), stroke: themed ? '#314769' : '#fff', 'stroke-width': 5});
       }
-      for (const items of p.furniture) for (const f of items) add('rect', {x: X(f.rect[0]), y: Y(f.rect[3]), width: (f.rect[2] - f.rect[0]) * sc, height: (f.rect[3] - f.rect[1]) * sc, fill: '#ddd'});
-      for (const r of p.rooms) add('text', {x: X(r.x + r.w / 2), y: Y(r.y + r.h / 2), 'text-anchor': 'middle', 'font-size': 11, fill: '#333', 'paint-order': 'stroke', stroke: '#fff', 'stroke-width': 3}, r.type);
-      for (const t of p.targets) add('circle', {cx: X(t.x), cy: Y(t.y), r: 5, fill: '#c22d1a'});
-      p.spawns.forEach((s, i) => { add('rect', {x: X(s.x) - 5, y: Y(s.y) - 5, width: 10, height: 10, fill: '#111'}); add('text', {x: X(s.x) + 8, y: Y(s.y) + 4, 'font-size': 11}, `drone_${i}`); });
-      return h('section', {class: 'panel'}, h('h2', {}, `Preview · seed ${p.seed}`), svg,
-        h('p', {class: 'small muted'}, `${p.rooms.length} rooms, ${p.doors.length} doors, ${p.targets.length} targets (red), ${p.spawns.length} drone starts (black). Grey boxes are furniture footprints. Drawn from generate_world.generate; nothing written.`),
-        p.notes.length ? h('ul', {}, p.notes.map((n) => h('li', {class: 'small'}, n))) : null);
+      for (const items of p.furniture) for (const f of items) add('rect', {x: X(f.rect[0]), y: Y(f.rect[3]), width: (f.rect[2] - f.rect[0]) * sc, height: (f.rect[3] - f.rect[1]) * sc, fill: themed ? '#91a0be' : '#ddd'});
+      for (const r of p.rooms) add('text', {x: X(r.x + r.w / 2), y: Y(r.y + r.h / 2), 'text-anchor': 'middle', 'font-size': 11, fill: themed ? '#fff' : '#333', 'paint-order': 'stroke', stroke: themed ? '#314769' : '#fff', 'stroke-width': 3}, r.type);
+      for (const t of p.targets) add('circle', {cx: X(t.x), cy: Y(t.y), r: 5, fill: themed ? '#ef6a60' : '#c22d1a'});
+      p.spawns.forEach((s, i) => { add('rect', {x: X(s.x) - 5, y: Y(s.y) - 5, width: 10, height: 10, fill: themed ? '#8bbaf2' : '#111'}); add('text', {x: X(s.x) + 8, y: Y(s.y) + 4, 'font-size': 11}, `drone_${i}`); });
+      return svg;
     },
 
     viewVision() {

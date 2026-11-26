@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from mission_achievements import achievements, mission_results
-from mission_launchers import DEMOS, LaunchError, LaunchManager, px4_grid_path, world_preview
+from mission_launchers import DEMOS, LaunchError, LaunchManager, px4_grid_path, world_layout, world_preview
 from strategy_jobs import StrategyJobs
 from fleet_jobs import FleetJobs, parse_config as parse_fleet_config
 from strategy_race import GENES, SCENARIOS, parse_settings
@@ -204,6 +204,9 @@ class Handler(BaseHTTPRequestHandler):
                 if key is None:
                     raise FileNotFoundError(path)
                 self.reply(200, self.server.launches.log(key, None))
+            elif path == "/api/world/layout":
+                filename = parse_qs(urlsplit(self.path).query).get("file", ["world.sdf"])[0]
+                self.reply(200, world_layout(filename, self.server.launches.runs))
             elif path == "/api/combined":
                 self.reply(200, self.server.list_setups())
             elif path == "/api/achievements":

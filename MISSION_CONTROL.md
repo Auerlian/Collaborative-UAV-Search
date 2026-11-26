@@ -98,6 +98,15 @@ If there is no matching recording, the page links to final mission setup.
 Record an exploration run with three drones and a logged passage wait to
 populate the demo. Saved Python experiments are kept for use by the Final Mission’s fleet-plan settings.
 
+## World & Dataset viewer
+
+Alex's page opens the saved Gazebo floor plan and lets you choose generated
+`world-seed<N>.sdf` files. The layout is read from the file’s floor, wall
+collisions, target positions and spawn frames. **Open in Gazebo** starts the
+native viewer with the selected file. **Preview layout** draws the generator’s
+proposed rooms and furniture before writing a world. World settings, dataset
+capture and launcher logs are alongside the map.
+
 ## Demo pages
 Each developer card (and Advanced settings) opens a page with the demo's prerequisites, its
 options, Start and Stop buttons, its state (ready, needs setup, starting, running, stopping, finished, stopped or
