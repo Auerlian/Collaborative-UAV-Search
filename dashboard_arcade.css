@@ -12,8 +12,16 @@
 body { background: var(--page); }
 .btn.primary { background: var(--red); border-color: var(--red); }
 
-/* ---------- No sidebar on the launch screen, the demo pages and Mission Control ---------- */
-body.simple #sidebar, body.simple #menu-toggle, body.simple .crumbs, body.simple .data-title { display: none !important; }
+/* ---------- No navigation sidebar anywhere ---------- */
+/* The sidebar's elements stay in the page (hidden) because dashboard_view.js still fills them; the simulation
+ * analysis pages use the tab row (.area-tabs) under the breadcrumbs instead. */
+#sidebar, #menu-toggle, .scrim { display: none !important; }
+.area-tabs { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 0 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.area-tabs .areas { display: flex; flex-wrap: wrap; gap: 4px; }
+.area-tabs .areas + .areas { padding-left: 14px; border-left: 1px solid var(--line); }
+.area-tabs .areas a { padding: 6px 11px; gap: 7px; font-size: 14px; }
+.area-tabs .areas svg { width: 16px; height: 16px; }
+body.simple .area-tabs, body.simple .crumbs, body.simple .data-title { display: none !important; }
 body.simple .topbar { justify-content: space-between; }
 body.home-mode .topbar { display: none; }
 body.simple main { max-width: 1600px; width: 100%; margin: 0 auto; padding-bottom: 16px; }

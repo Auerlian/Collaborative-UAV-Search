@@ -251,7 +251,7 @@
 </style>
 <link rel="stylesheet" href="dashboard_arcade.css">
 </head>
-<body>
+<body class="simple home-mode">
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <button id="menu-toggle" class="btn narrow-only" type="button" aria-controls="sidebar" aria-expanded="false">
@@ -277,13 +277,11 @@
         <span id="sim-switch-label">Select a simulation</span><span aria-hidden="true">▾</span></button>
       <div id="sim-menu" class="menu" role="menu" hidden></div>
     </div>
-    <ul class="areas" id="area-links"></ul>
-    <hr>
-    <ul class="areas" id="experiment-links"></ul>
   </nav>
   <main id="main" tabindex="-1">
     <div id="banners" aria-live="polite"></div>
     <nav id="crumbs" class="crumbs" aria-label="Breadcrumb"></nav>
+    <nav class="area-tabs" aria-label="Simulation views"><ul class="areas" id="area-links"></ul><ul class="areas" id="experiment-links"></ul></nav>
     <div id="view"></div>
   </main>
 </div>
