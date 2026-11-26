@@ -117,8 +117,10 @@
       const guided = route.demo === 'coordination';
       if (!guided && root.MCLive && (route.view !== 'live' || root.MCLive.guided)) root.MCLive.unmount();
       this.render();
-      const changed = JSON.stringify(previous) !== JSON.stringify(this.state.route);
+      const overHome = previous && previous.view === 'home' && this.state.route.view === 'home';   // opening or closing a pop-up
+      const changed = JSON.stringify(previous) !== JSON.stringify(this.state.route) && !overHome;
       if (changed) { const heading = $('view').querySelector('h1'); if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({preventScroll: true}); } window.scrollTo(0, 0); }
+      if (this.state.route.view === 'home' && root.MCHome && (overHome || this.state.route.modal)) root.MCHome.focusModal();
     },
 
     currentSim() {

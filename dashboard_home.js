@@ -465,6 +465,117 @@
       return {running, stopping: !!(launch && launch.state === 'stopping'), ready: !!(s && s.ready), state: this.stateOf(id), launch,
         missing: s ? s.checks.filter((c) => !c.ok).map((c) => c.name) : []};
     },
+    demoModal(id) {
+      const b = pageInfo(id);
+      const setup = b && this.demoSetups()[id];
+      if (!setup) return null;
+      const st = this.modalState(id, setup);
+      const rerender = () => root.MCApp.render();
+      const control = (o, i) => {
+        const key = `m-${id}-${i}`;
+        let input;
+        if (o.type === 'seg') {
+          input = h('div', {class: 'seg', role: 'radiogroup', 'aria-label': o.label}, o.choices.map(([value, text, disabled], j) => h('button', {type: 'button', role: 'radio',
+            id: `${key}-${j}`, 'aria-checked': String(o.get() === value), class: o.get() === value ? 'on' : '', disabled: st.running || !!disabled,
+            onclick: () => { o.set(value); rerender(); }}, text)));
+        } else if (o.type === 'stepper') {
+          const v = o.get();
+          input = h('div', {class: 'stepper'},
+            h('button', {type: 'button', id: `${key}-less`, 'aria-label': `Less: ${o.label}`, disabled: st.running || v <= o.min, onclick: () => { o.set(v - 1); rerender(); }}, '−'),
+            h('output', {'aria-live': 'polite'}, o.show ? o.show(v) : String(v)),
+            h('button', {type: 'button', id: `${key}-more`, 'aria-label': `More: ${o.label}`, disabled: st.running || v >= o.max, onclick: () => { o.set(v + 1); rerender(); }}, '+'));
+        } else if (o.type === 'text') {
+          const box = h('input', {type: 'text', id: key, value: o.get() || '', placeholder: o.placeholder || '', disabled: st.running, 'aria-label': o.label,
+            oninput: () => o.set(box.value)});
+          input = box;
+        } else input = h('span', {class: 'm-info'}, o.value());
+        return h('div', {class: `m-opt${o.type === 'text' ? ' wide' : ''}`},
+          h('div', {class: 'm-opt-row'}, h('span', {class: 'm-ico', 'aria-hidden': 'true'}, ico(o.icon)), h('span', {class: 'm-label'}, o.label), input),
+          o.note ? h('p', {class: 'm-note'}, o.note) : null);
+      };
+      const p = id === 'world' && this.preview;
+      const artBox = h('div', {class: `m-art${p ? ' preview' : ''}`}, p ? this.previewSvg(p) : art(setup.art || id));
+      const message = id === 'world' && p && /^Preview of seed/.test(this.messages[id] || '') ? '' : id === 'combined' ? this.messages.home : this.messages[id];   // the caption says it
+      const runBtn = setup.href
+        ? h('a', {class: 'm-run', href: setup.href}, h('span', {class: 'tri', 'aria-hidden': 'true'}), setup.run)
+        : st.running
+        ? h('button', {class: 'm-run stop', type: 'button', id: `m-${id}-stop`, disabled: st.stopping, onclick: () => this.stop(id)}, h('span', {class: 'sq', 'aria-hidden': 'true'}), st.stopping ? 'Stopping…' : 'Stop Demo')
+        : h('button', {class: 'm-run', type: 'button', id: `m-${id}-run`, disabled: !this.served() || this.busy || !st.ready, onclick: () => setup.start()},
+          h('span', {class: 'tri', 'aria-hidden': 'true'}), this.busy ? 'Starting…' : setup.run);
+      const extra = id === 'world'
+        ? h('button', {class: 'm-second', type: 'button', id: 'm-world-preview', disabled: !this.served(),
+          onclick: () => { if (this.preview) { this.form.world.seed_mode = 'random'; } this.previewWorld(); }}, this.preview ? 'New layout' : 'Preview layout')
+        : st.running && setup.after ? h('a', {class: 'm-second', href: setup.after[1]}, setup.after[0]) : null;
+      const previous = document.getElementById(`launch-dialog-${id}-body`);
+      const guideOpen = previous?.querySelector('details')?.open;
+      const scrollTop = previous?.scrollTop || 0;
+      const howto = setup.howto;
+      const quickStart = {
+        vision: 'Focus the camera window, press T to take off, then use WASD to move. Look for a box around the white target.',
+        search: 'Wait for MANUAL READY. Focus the camera window, press T, wait for a steady hover, then press H to search. Keep the camera window focused.',
+      }[id];
+      const fullDemo = `#/demo/${id}`;
+      const blocked = !setup.href && !st.ready && !st.running;
+      const readiness = setup.href ? 'Final simulation replay'
+        : !this.served() ? 'Mission Control server required'
+        : st.stopping ? 'Stopping…'
+        : st.running ? `${st.state.label}. ${message || ''}`.trim()
+        : blocked ? (st.missing.length ? 'Setup required' : this.error ? 'Could not check setup' : 'Checking setup…')
+        : message || 'Ready to run';
+      const body = h('div', {class: 'launch-dialog-body', id: `launch-dialog-${id}-body`},
+        h('div', {}, artBox, p ? h('p', {class: 'm-caption'},
+          `Seed ${p.seed} · ${p.rooms.length} rooms · ${p.doors.length} doors · ${p.targets.length} targets. Generate writes this layout.`) : null),
+        h('div', {class: 'launch-dialog-settings'},
+          setup.options.length ? h('form', {class: 'm-options', onsubmit: (event) => event.preventDefault()}, setup.options.map(control)) : null,
+          quickStart ? h('p', {class: 'launch-quickstart'}, quickStart) : null,
+          h('details', {class: 'launch-guide', open: guideOpen},
+            h('summary', {id: `launch-dialog-${id}-guide`}, howto.keys ? 'Keyboard controls' : howto.title),
+            howto.intro ? h('p', {class: 'm-intro'}, howto.intro) : null,
+            howto.keys ? h('dl', {class: 'keys'}, howto.keys.map(([key, text]) => [h('dt', {}, keycaps(key)), h('dd', {}, text)]))
+              : h('ol', {class: 'm-steps'}, howto.steps.map(([title, text]) => h('li', {}, h('b', {}, title), h('span', {}, text)))),
+            howto.note ? h('p', {class: 'm-intro'}, howto.note) : null)));
+      const close = () => this.closeModal();
+      const dialog = h('section', {class: 'modal launch-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'modal-title',
+        tabindex: '-1', id: 'demo-modal', onkeydown: (event) => this.trapFocus(event)},
+        h('header', {class: 'launch-dialog-head'},
+          h('button', {class: 'm-close', type: 'button', id: 'm-close', 'aria-label': 'Close', onclick: close}, '×'),
+          h('h2', {id: 'modal-title'}, b.title),
+          h('p', {}, id === 'vision' ? 'Fly a drone and watch Ma’s YOLO detector mark hidden targets in the camera feed.' : setup.about)),
+        body,
+        h('footer', {class: 'launch-dialog-footer'},
+          h('div', {},
+            h('p', {class: `m-status${blocked ? ' warn' : ''}`, role: 'status'}, readiness),
+            setup.href ? null : h('a', {class: 'm-full', id: `launch-dialog-${id}-settings`, href: fullDemo},
+              blocked && st.missing.length ? 'View requirements' : 'Advanced settings')),
+          h('div', {class: 'launch-dialog-actions'}, extra, runBtn)));
+      if (scrollTop) requestAnimationFrame(() => { body.scrollTop = scrollTop; });
+      const scrim = h('div', {class: `modal-scrim${this.modalShown === id ? '' : ' enter'}`, onclick: (event) => { if (event.target === scrim) close(); }}, dialog);
+      this.modalShown = id;
+      return scrim;
+    },
+    closeModal() {
+      this.modalShown = null;
+      root.MCApp.go('#/home');
+    },
+    focusModal() {
+      const route = root.MCApp.state.route;
+      if (route.modal) { this.modalOpener = route.modal; requestAnimationFrame(() => { const d = document.getElementById('demo-modal'); if (d && !d.contains(document.activeElement)) d.focus(); }); return; }
+      this.modalShown = null;
+      const opener = this.modalOpener === 'combined' ? document.getElementById('review-final-mission')
+        : this.modalOpener && document.querySelector(`.view-demo[data-demo="${this.modalOpener}"]`);
+      if (opener) opener.focus({preventScroll: true});
+      this.modalOpener = null;
+    },
+    trapFocus(event) {
+      if (event.key === 'Escape') { event.preventDefault(); this.closeModal(); return; }
+      if (event.key !== 'Tab') return;
+      const items = [...event.currentTarget.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), summary')];
+      if (!items.length) return;
+      const first = items[0]; const last = items[items.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === event.currentTarget)) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    },
+
     // ---------- Home: the launch screen ----------
     // One hero card launches the final mission with three choices (mission, target difficulty, hidden targets);
     // the six developers' demos sit under it. Advanced options stay on the Final Mission page (#/demo/combined).
@@ -489,7 +600,6 @@
           onclick: () => this.launchFinal()}, h('span', {class: 'tri', 'aria-hidden': 'true'}), this.busy ? 'Launching…' : 'Launch Mission');
       const note = !this.served() ? 'Start python3 mission_server.py --open to launch missions from this page.'
         : stopping ? 'The last mission is shutting down…'
-        : s && !s.ready && !live ? 'Something the mission needs is missing: open Advanced settings to see the pre-flight checks.'
         : this.messages.home || '';
       const hero = h('section', {class: 'hero'},
         h('div', {class: 'hero-art'}, art('hero')),
@@ -503,16 +613,19 @@
           h('div', {class: 'launch-row'}, launchBtn,
             live ? h('button', {class: 'link-btn', type: 'button', onclick: () => this.stop('combined')}, 'Stop mission') : null,
             h('a', {class: 'link-btn', href: '#/live'}, 'Replays'),
+            h('a', {class: 'link-btn', id: 'review-final-mission', href: '#/home/combined'}, 'Review mission'),
             h('a', {class: 'link-btn', href: '#/demo/combined'}, 'Advanced settings')),
           note ? h('p', {class: 'hero-note', role: 'status'}, note) : null));
       const card = (b) => h('article', {class: 'dev'},
         h('div', {class: 'dev-art'}, art(b.id)),
         h('div', {class: 'dev-copy'}, h('h3', {}, b.title), h('div', {class: 'dev-name'}, b.owner),
-          h('a', {class: 'view-demo', href: `#/demo/${b.id}`}, h('span', {class: 'tri', 'aria-hidden': 'true'}), 'View demo')));
+          h('a', {class: 'view-demo', id: `view-demo-${b.id}`, href: `#/home/${b.id}`, 'data-demo': b.id}, h('span', {class: 'tri', 'aria-hidden': 'true'}), 'View demo')));
+      const modal = root.MCApp.state.route.modal;
       return h('div', {class: 'home'},
         root.MCLive.heading(h('h1', {}, 'Multi-Agent UAV'), 'Collaborative Searching', {home: true}),
         hero,
-        h('nav', {class: 'devs', 'aria-label': 'Developer demos'}, BUTTONS.filter((b) => b.id !== 'combined').map(card)));
+        h('nav', {class: 'devs', 'aria-label': 'Developer demos'}, BUTTONS.filter((b) => b.id !== 'combined').map(card)),
+        modal ? this.demoModal(modal) : null);
     },
     async launchFinal() {
       const c = this.form.combined;
