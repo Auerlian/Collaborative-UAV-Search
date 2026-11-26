@@ -417,6 +417,37 @@ body.live-mode main { padding: 0; max-width: none; }
   .coord-demo .views { grid-row: 1; grid-template-rows: 350px; }
 }
 
+/* Demo launch dialogs. Only the middle row scrolls. */
+.modal.launch-dialog {
+  width: min(960px, 100%); max-height: calc(100dvh - 48px); padding: 0;
+  display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); gap: 0;
+  background: #fff; border-radius: 20px; overflow: hidden;
+}
+.launch-dialog-head { padding: 22px 64px 16px 24px; }
+.launch-dialog-head h2 { margin: 0 0 6px; font-size: clamp(27px, 3vw, 38px); letter-spacing: -.035em; }
+.launch-dialog-head p { margin: 0; color: var(--muted); }
+.launch-dialog-body {
+  min-height: 0; overflow: auto; display: grid; align-items: start;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; padding: 0 24px 20px;
+}
+.launch-dialog-body .m-art { aspect-ratio: auto; border-radius: 12px; box-shadow: none; background: #efeeec; }
+.launch-dialog-body .art { height: auto; object-fit: contain; }
+.launch-dialog-settings { min-width: 0; }
+.launch-dialog-settings .m-opt, .launch-guide { border: 1px solid #dedcda; border-radius: 12px; }
+.launch-quickstart { margin: 14px 0; color: var(--ink); line-height: 1.55; }
+.launch-quickstart kbd { font-weight: 700; }
+.launch-guide { padding: 10px 14px; }
+.launch-guide summary { cursor: pointer; font-weight: 700; }
+.launch-guide[open] summary { margin-bottom: 8px; }
+.launch-guide .keys dt, .launch-guide .keys dd { border-color: #eceae8; }
+.launch-dialog-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px 16px;
+  padding: 12px 24px; border-top: 1px solid #dedcda; background: #fff;
+}
+.launch-dialog-footer .m-status { font-weight: 700; overflow-wrap: anywhere; }
+.launch-dialog-footer .m-run { flex: none; border-radius: 10px; font-size: 16px; padding: 11px 18px; box-shadow: none; }
+.launch-dialog-footer .tri { border-left-width: 9px; border-top-width: 6px; border-bottom-width: 6px; }
+
 /* Vision setup uses the same quiet surfaces and coral action as its launch dialog. */
 body:has(.vision-requirements) { background: #fdfdfd; }
 .vision-requirements { max-width: 1000px; margin: 0 auto; color: var(--ink); }
@@ -443,11 +474,21 @@ body:has(.vision-requirements) { background: #fdfdfd; }
   .vision-setup-art { max-width: 350px; }
 }
 
+.launch-guide { margin-top: 12px; }
+.launch-guide .m-steps li::before { background: var(--red-tint); color: var(--red-dark); }
+.launch-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.launch-dialog-actions .m-second { border-width: 1px; border-radius: 10px; padding: 8px 12px; }
+.launch-dialog-footer > div { min-width: 0; }
+
 .demo-setup-primary { display: grid; gap: 12px; margin-top: 16px; }
 .demo-setup-primary .panel { background: #fff; border-color: #dedcda; border-radius: 14px; box-shadow: none; }
 .demo-setup .vision-setup-card > details { padding: 8px 0 0; border: 0; }
 .demo-setup .vision-setup-art .art { max-height: 235px; }
 .demo-setup-primary .panel > .vision-requirements-details { margin-top: 12px; }
+
+.launch-dialog-actions a.m-run { text-decoration: none; }
+.launch-dialog-settings:has(.launch-guide:only-child) .launch-guide { margin-top: 0; }
+.demo-setup-primary .chips > .chips { margin: 0; }
 
 /* Replay design shared by the final mission and Fleet Coordination. */
 .replay-heading {
