@@ -164,6 +164,7 @@
         if (run) this.loadRecording(run); else this.poll();
       }
       this.el.classList.toggle('guided-replay', !!this.guided);
+      this.el.classList.toggle('recorded-replay', !!run);
       if (!this.raf) this.raf = requestAnimationFrame((t) => this.frame(t));
       if (!this.guided) this.listRecordings();
       return this.el;
@@ -1074,7 +1075,7 @@
       for (const name of names) {
         const tile = this.camTile(name); const d = (s.drones || {})[name] || {};
         tile.el.classList.toggle('selected', this.selected === name);
-        tile.tag.textContent = `${droneName(name)}${d.room_label ? ` · ${titleCase(d.room_label)}` : ''}`;
+        tile.tag.textContent = `${droneName(name)}${!this.run && d.room_label ? ` · ${titleCase(d.room_label)}` : ''}`;
         const det = (s.detections || {})[name];
         boxes += det && det.boxes ? det.boxes.length : 0;
         this.drawCameraBoxes(tile.img, tile.canvas, det);

@@ -507,3 +507,25 @@ body:has(.coord-demo) { background: #faf9f8; }
   .mc:not(.guided-replay) .views.focus .view-panel.side { display: none; }
   .mc:not(.guided-replay) .views.focus .view-panel.big { grid-column: 1; grid-row: 1; }
 }
+
+/* Keep the camera stack independent of the smaller map previews in focus mode. */
+.recorded-replay .strip-id, .recorded-replay .targets-card { display: none; }
+@media (min-width: 1100px) {
+  .mc:not(.guided-replay) .views.focus {
+    grid-template-columns: minmax(0, 1fr) minmax(155px, .32fr) minmax(205px, .41fr);
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+  }
+  .mc:not(.guided-replay) .views.focus .view-panel.big { grid-row: 1 / span 3; }
+  .mc:not(.guided-replay) .views.focus .view-panel.cams { grid-column: 3; grid-row: 1 / span 3; }
+}
+@media (max-width: 1099px) {
+  .mc:not(.guided-replay) .views.focus {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(280px, 60vh) auto;
+  }
+  .mc:not(.guided-replay) .views.focus .view-panel.big { grid-column: 1; grid-row: 1; }
+  .mc:not(.guided-replay) .views.focus .view-panel.side:not(.cams) { display: none; }
+  .mc:not(.guided-replay) .views.focus .view-panel.cams {
+    display: flex; grid-column: 1; grid-row: 2; min-height: 0;
+  }
+  .mc:not(.guided-replay) .views.focus .cams .view-body { flex: none; overflow: visible; }
+}
