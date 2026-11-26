@@ -98,6 +98,7 @@
       if (parts[0] === 'demo' && parts[1]) return {view: 'demo', demo: parts[1]};
       if (parts[0] === 'all') return {view: 'all'};
       if (parts[0] === 'live') return {view: 'live', run: parts[1] || null};
+      if (parts[0] === 'home' && parts[1]) return {view: 'home', modal: parts[1]};   // a demo's pop-up over the launch screen
       return {view: 'home'};
     },
     onRoute() {
@@ -394,6 +395,7 @@
       document.body.classList.toggle('simple', ['home', 'demo', 'live'].includes(route.view));
       document.body.classList.toggle('demo-mode', route.view === 'demo');
       document.body.classList.toggle('home-mode', route.view === 'home');
+      document.body.classList.toggle('modal-open', route.view === 'home' && !!route.modal);
       let crumbs = [['Home', '#/home'], ['All simulations', '#/all']];
       let content;
       const sim = this.currentSim();

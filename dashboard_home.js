@@ -49,8 +49,8 @@
     combined: {seed_mode: 'random', seed: 0, drones: 3, gazebo_gui: true, slow_machine: null, rooms: 'all', detector: true, search: 'targets', target_difficulty: 'easy', min_targets: 3}, view: {world_file: 'world.sdf'}},
 
     served() { return root.MCLab && root.MCLab.served; },
-    get message() { const r = root.MCApp.state.route; return this.messages[r.demo || 'home'] || ''; },
-    set message(value) { const r = root.MCApp.state.route; this.messages[r.demo || 'home'] = value; },
+    get message() { const r = root.MCApp.state.route; return this.messages[r.demo || r.modal || 'home'] || ''; },
+    set message(value) { const r = root.MCApp.state.route; this.messages[r.demo || r.modal || 'home'] = value; },
     token() { return root.MCLab && root.MCLab.token; },
 
     async refresh() {
@@ -61,7 +61,7 @@
         const response = await fetch('/api/demos', {cache: 'no-store'});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         this.status = await response.json(); this.error = null;
-        const demo = route.view === 'demo' ? route.demo : null;
+        const demo = route.view === 'demo' ? route.demo : route.view === 'home' ? route.modal || null : null;
         for (const key of demo === 'px4' ? ['px4', 'px4-goal'] : demo ? [demo] : []) {
           const name = key === 'px4-goal' ? 'px4' : key;
           if (!this.status[name]) continue;
@@ -85,7 +85,7 @@
         }
         if (demo === 'combined') { const r = await fetch('/api/combined', {cache: 'no-store'}); this.setups = r.ok ? await r.json() : []; }
         if (demo === 'combined' || route.view === 'home') await this.loadPlans();
-        if (demo === 'px4') this.pollGrid(); else { clearInterval(this.gridTimer); this.gridTimer = null; }
+        if (route.view === 'demo' && demo === 'px4') this.pollGrid(); else { clearInterval(this.gridTimer); this.gridTimer = null; }
       } catch (error) { this.error = error.message; }
       if (['home', 'demo'].includes(root.MCApp.state.route.view)) this.rerender();
       this.timer = setTimeout(() => this.refresh(), POLL_MS);
