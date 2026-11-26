@@ -29,9 +29,9 @@
   const pageInfo = (id) => BUTTONS.find((b) => b.id === id) || EXTRA_PAGES.find((b) => b.id === id);
 
   const ART = {
-    hero: 'Three drones map and search a building for a hidden chameleon',
+    hero: 'Three drones map and search a building for a hidden white figure',
     world: 'A generated test building on a blueprint with a dataset snapshot',
-    vision: 'A drone camera highlights a chameleon with a detection box',
+    vision: 'A drone camera highlights a white figure with a detection box',
     search: 'A room search route across searched and unsearched grid cells',
     slam: 'A drone builds a point cloud with LiDAR',
     px4: 'A drone follows a route around obstacles between two waypoints',
