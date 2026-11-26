@@ -331,3 +331,23 @@ body.live-mode main { padding: 0; max-width: none; }
 .toast.bad { background: var(--red); }
 @keyframes toast { 0% { transform: translateX(120%); opacity: 0; } 10%, 80% { transform: none; opacity: 1; } 100% { transform: translateX(120%); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .toast, .live-badge.live i { animation: none; } }
+
+/* James's focused final-simulation replay */
+.coord-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.coord-tabs [aria-current="page"] { border-color: var(--red); color: var(--red-dark); background: var(--red-tint); }
+.coord-intro { margin-bottom: 14px; }
+.coord-intro h1 { margin: 0 0 6px; }
+.coord-intro p { max-width: 70ch; margin: 8px 0; }
+.coord-intro .mc-btn + .mc-btn { margin-left: 8px; }
+.coord-demo .mc { height: auto; overflow: visible; padding: 0; }
+.coord-demo .mc-top, .coord-demo .strip-actions, .coord-demo .targets-card,
+.coord-demo .view-panel:not(.risk), .coord-demo .view-panel.risk .view-head button { display: none; }
+.coord-demo .mc-strip { flex-wrap: wrap; }
+.coord-demo .strip-stats, .coord-demo .transport-bar { flex-wrap: wrap; }
+.coord-demo .mc-body { grid-template-columns: minmax(215px, 1fr) minmax(0, 3fr); }
+.coord-demo .views { grid-template: "risk" minmax(360px, 60vh) / minmax(0, 1fr); }
+.coord-demo .log-card { min-height: 180px; }
+@media (max-width: 760px) {
+  .coord-demo .mc-body { grid-template-columns: minmax(0, 1fr); }
+  .coord-demo .views { grid-row: 1; grid-template-rows: 350px; }
+}

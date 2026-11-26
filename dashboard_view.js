@@ -95,7 +95,7 @@
         return {view: 'area', sim: parts[1], area: parts[2] || 'overview', id: parts[3] || null};
       }
       if (parts[0] === 'opt') return {view: 'optimisation'};
-      if (parts[0] === 'demo' && parts[1]) return {view: 'demo', demo: parts[1]};
+      if (parts[0] === 'demo' && parts[1]) return {view: 'demo', demo: parts[1], tab: parts[1] === 'coordination' ? parts[2] : undefined};
       if (parts[0] === 'all') return {view: 'all'};
       if (parts[0] === 'live') return {view: 'live', run: parts[1] || null};
       return {view: 'home'};
@@ -109,7 +109,9 @@
       if (sim && this.state.route.view === 'uav') this.state.selection = {datasetKey: this.state.dataset.key, simKey: sim.key, uav: this.state.route.uav};
       if (this.state.route.view === 'area') this.state.lastArea = this.state.route.area;
       if (['home', 'demo'].includes(this.state.route.view) && root.MCHome) root.MCHome.refresh();
-      if (this.state.route.view !== 'live' && root.MCLive) root.MCLive.unmount();
+      const route = this.state.route;
+      const guided = route.demo === 'coordination' && route.tab !== 'optimiser';
+      if (!guided && root.MCLive && (route.view !== 'live' || root.MCLive.guided)) root.MCLive.unmount();
       this.render();
       const changed = JSON.stringify(previous) !== JSON.stringify(this.state.route);
       if (changed) { const heading = $('view').querySelector('h1'); if (heading) { heading.setAttribute('tabindex', '-1'); heading.focus({preventScroll: true}); } window.scrollTo(0, 0); }

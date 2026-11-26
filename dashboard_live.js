@@ -60,10 +60,95 @@
     pollTimer: null, raf: null, dirty: true, focus: null, trails: {}, camKeys: {}, counts: null,
     orbit: {yaw: -0.8, pitch: 0.95, auto: true, drag: null}, recordings: [], recordingsAt: 0, selected: undefined, freeCells: null,
 
+    // A recorded passage wait is evidence of coordination; avoid substituting a
+    // fixture, a known-floor-plan run or an optimiser replay for the final sim.
+    mountCoordination() {
+      if (this.mounted && !this.guided) this.unmount();
+      const p = this.guidedParts || (this.guidedParts = {
+        status: h('p', {role: 'status'}),
+        chapters: h('div', {class: 'chips', 'aria-label': 'Recorded passage waits'}),
+      });
+      if (!this.guided) {
+        this.guided = true;
+        this.guidedRecording = null;
+        this.loadCoordination(p);
+      }
+      const record = this.guidedRecording;
+      const replay = record ? this.mount(record.run) : null;
+      return h('div', {},
+        h('section', {class: 'coord-intro'},
+          h('h1', {}, 'Coordinating Three Drones'),
+          h('p', {}, 'Follow James’s final-simulation replay. The three drones use one shared risk map. At a narrow passage, the fleet lets one drone through while another waits.'),
+          p.status, p.chapters,
+          h('a', {class: 'mc-btn', href: '#/home'}, '← Home'),
+          record
+            ? h('a', {class: 'mc-btn', href: `#/live/${encodeURIComponent(record.run)}`}, 'Open full final-mission replay')
+            : h('a', {class: 'mc-btn', href: '#/demo/combined'}, 'Final mission setup')),
+        replay);
+    },
+    async loadCoordination(parts) {
+      const request = new AbortController();
+      if (this.guidedRequest) this.guidedRequest.abort();
+      this.guidedRequest = request;
+      parts.status.textContent = 'Checking saved final missions…';
+      parts.chapters.replaceChildren();
+      const read = async (path) => {
+        const response = await fetch(path, {signal: request.signal, cache: 'no-store'});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response;
+      };
+      try {
+        const runs = await (await read('/api/live/runs')).json();
+        for (const {run} of runs) {
+          const q = `?run=${encodeURIComponent(run)}`;
+          const [index, log] = await Promise.all(['/index', '/log'].map(async (path) => (await read('/api/live' + path + q)).json()));
+          const waits = (log.notes || []).filter((n) => Number.isFinite(n.t) &&
+            /^drone\d+: waiting for drone\d+ to clear a passage too narrow to pass in$/.test(n.note));
+          if (!index.explore?.length || !waits.length) continue;
+          const frames = this.parseFrames(await (await read('/api/live/frames' + q)).text());
+          const chapters = waits.flatMap((note) => {
+            const frame = frames.find((f) => f.mission_t >= note.t && f.mission_t <= note.t + 1 &&
+              f.mode === 'explore' && Object.keys(f.drones || {}).length === 3);
+            if (!frame || !index.explore.some((ms) => ms <= Math.round(frame.sim_t * 1000))) return [];
+            const [, waits, leads] = note.note.match(/^(drone\d+): waiting for (drone\d+)/);
+            if (!frame.drones[waits]?.nav || !frame.drones[leads]?.nav) return [];
+            return [{t: frame.sim_t, missionTime: note.t, waits, leads}];
+          });
+          if (!chapters.length) continue;
+          if (request.signal.aborted) return;
+          const firstMs = this.atOrBefore(index.explore, Math.round(chapters[0].t * 1000));
+          const risk = await (await read(`/api/live/explore${q}&ms=${firstMs}`)).json();
+          if (!risk.shape || !risk.risk) continue;
+          if (request.signal.aborted) return;
+          this.guidedRecording = {run, index, frames, chapters, risk, firstMs};
+          parts.status.textContent = 'Recorded final simulation · select a passage wait to see who goes first.';
+          parts.chapters.replaceChildren(...chapters.map((chapter) =>
+            h('button', {class: 'mc-btn', type: 'button', onclick: () => this.jumpToPassage(chapter)},
+              `${Math.round(chapter.missionTime)} s · ${droneName(chapter.waits)} waits for ${droneName(chapter.leads)}`)));
+          root.MCApp.render();
+          return;
+        }
+        parts.status.textContent = 'No saved three-drone exploration replay contains both a risk map and a recorded passage wait. Record a final mission with those events to populate this demo.';
+      } catch (error) {
+        if (!request.signal.aborted) parts.status.textContent = `Could not check final-mission recordings (${error.message}).`;
+      }
+    },
+    jumpToPassage(chapter) {
+      if (!this.frames.length) return;
+      this.playing = false;
+      this.selected = chapter.waits;
+      this.seek(chapter.t, true);
+    },
+    parseFrames(text) {
+      return text.split('\n').filter((line) => line.trim()).map((line) => {
+        try { return JSON.parse(line); } catch (error) { return null; }
+      }).filter((frame) => frame && Number.isFinite(frame.sim_t));
+    },
+
     // ---------- Lifecycle ----------
     mount(run) {
       if (!this.el) this.build();
-      document.body.classList.add('live-mode');
+      if (!this.guided) document.body.classList.add('live-mode');
       const fresh = run !== this.run || !this.mounted;
       this.mounted = true;
       if (fresh) {
@@ -71,10 +156,13 @@
         if (run) this.loadRecording(run); else this.poll();
       }
       if (!this.raf) this.raf = requestAnimationFrame((t) => this.frame(t));
-      this.listRecordings();
+      if (!this.guided) this.listRecordings();
       return this.el;
     },
     unmount() {
+      this.guidedRequest?.abort();
+      this.guided = false;
+      this.guidedRecording = null;
       document.body.classList.remove('live-mode');
       clearTimeout(this.pollTimer); this.pollTimer = null;
       if (this.raf) cancelAnimationFrame(this.raf); this.raf = null;
@@ -86,6 +174,8 @@
         frames: [], index: null, playing: false, trails: {}, camKeys: {}, counts: null, freeCells: null, explored: null, exploreKey: null});
       this.octoCache.clear();
       this.parts.transport.hidden = !run;
+      this.parts.droneList.replaceChildren();
+      this.parts.droneCards = {};
       this.fullLogData = null;
       if (this.logOpen) this.openLog(true);
       this.dirty = true;
@@ -135,16 +225,28 @@
     async loadRecording(run) {
       const q = `?run=${encodeURIComponent(run)}`;
       try {
-        const [frames, index] = await Promise.all([fetch(`/api/live/frames${q}`), fetch(`/api/live/index${q}`)]);
-        if (!frames.ok) throw new Error(frames.status === 404 ? 'This mission has no live recording.' : `HTTP ${frames.status}`);
-        const text = await frames.text();
-        this.frames = text.split('\n').filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter(Boolean);
-        this.index = index.ok ? await index.json() : {cams: {}, octomap: []};
-        await this.loadWorld(q);
+        const guided = this.guidedRecording;
+        if (guided && guided.run === run) {
+          this.frames = guided.frames;
+          this.index = guided.index;
+        } else {
+          const [frames, index] = await Promise.all([fetch(`/api/live/frames${q}`), fetch(`/api/live/index${q}`)]);
+          if (!frames.ok) throw new Error(frames.status === 404 ? 'This mission has no live recording.' : `HTTP ${frames.status}`);
+          this.frames = this.parseFrames(await frames.text());
+          this.index = index.ok ? await index.json() : {cams: {}, octomap: []};
+        }
+        if (!guided) await this.loadWorld(q);
+        if (!this.mounted || this.run !== run || !!this.guided !== !!guided) return;
         if (!this.frames.length) throw new Error('The recording is empty.');
         this.t0 = this.frames[0].sim_t; this.t1 = this.frames[this.frames.length - 1].sim_t;
         this.source = {run, live: false};
-        this.seek(this.t0); this.playing = true; this.lastTick = 0;
+        if (guided) {
+          this.world = {drones: Object.keys(this.frames[this.frameIndex(guided.chapters[0].t)].drones), regions: [], boxes: []};
+          this.explored = guided.risk;
+          this.exploreKey = guided.firstMs;
+          this.jumpToPassage(guided.chapters[0]);
+        }
+        else { this.seek(this.t0); this.playing = true; this.lastTick = 0; }
       } catch (error) { this.error = error.message; }
       this.dirty = true;
     },
@@ -170,11 +272,17 @@
       for (const [drone, list] of Object.entries((this.index && this.index.cams) || {})) {
         const at = this.atOrBefore(list, ms); if (at !== null) cams[drone] = at;
       }
-      this.updateCams(cams, (d, at) => `/api/live/cam/${d}?${q}&ms=${at}`);
+      if (!this.guided) this.updateCams(cams, (d, at) => `/api/live/cam/${d}?${q}&ms=${at}`);
       const ex = this.atOrBefore((this.index && this.index.explore) || [], ms);
-      if (ex !== null && ex !== this.exploreKey) this.fetchExplore(ex);
+      if (this.guided && (ex === null || ex > ms)) {
+        this.exploreKey = null;
+        this.explored = null;
+      } else if (ex !== null && ex !== this.exploreKey) {
+        if (this.guided && ex < this.exploreKey) this.explored = null;
+        this.fetchExplore(ex);
+      }
       const snap = this.atOrBefore((this.index && this.index.octomap) || [], ms);
-      if (snap !== null && snap !== this.octoKey) this.fetchSnapshot(snap);
+      if (!this.guided && snap !== null && snap !== this.octoKey) this.fetchSnapshot(snap);
       this.dirty = true;
     },
     atOrBefore(list, ms) {
@@ -444,7 +552,8 @@
       p.notice.hidden = !note;
       if (note) p.notice.replaceChildren(h('div', {}, h('strong', {}, note[0]), h('span', {}, ` ${note[1]}`)));
       this.renderStats(); this.renderDrones(); this.renderTargets(); this.renderLog();
-      this.drawMap(); this.drawOctomap(); this.drawGrid(); this.drawRisk(); this.drawCams();
+      this.drawRisk();
+      if (!this.guided) { this.drawMap(); this.drawOctomap(); this.drawGrid(); this.drawCams(); }
       if (this.run && this.frames.length) {
         p.seek.min = String(this.t0); p.seek.max = String(this.t1); p.seek.value = String(this.t);
         p.play.textContent = this.playing ? '❚❚ Pause' : (this.t >= this.t1 ? '⟲ Replay' : '▶ Play');
@@ -647,7 +756,7 @@
     drones(c, T, opts = {}) {
       const ctx = c.ctx; const s = this.state; if (!s) return;
       for (const [name, d] of Object.entries(s.drones || {})) {
-        const p = d.truth || d.nav; if (!p) continue;
+        const p = opts.navigation ? d.nav : d.truth || d.nav; if (!p) continue;
         const color = colorOf(this.world, name); const x = T.x(p[0]); const y = T.y(p[1]); const r = Math.max(5 * c.ratio, 0.28 * T.s);
         if (opts.trail && this.trails[name]) {
           ctx.strokeStyle = color; ctx.globalAlpha = 0.45; ctx.lineWidth = 1.5 * c.ratio; ctx.beginPath();
@@ -836,7 +945,7 @@
       panel.sub.textContent = 'Built from the drones\u2019 map: where to fly slower, lower or higher';
       if (!e || !e.shape || !e.risk) { this.showEmpty(panel, 'Waiting for the drones\u2019 map…'); return; }
       this.showEmpty(panel, '');
-      const T = this.topDown(c) || this.topDownOf(c, [e.origin[0], e.origin[1], e.origin[0] + e.shape[0] * e.res, e.origin[1] + e.shape[1] * e.res]);
+      const T = (!this.guided && this.topDown(c)) || this.topDownOf(c, [e.origin[0], e.origin[1], e.origin[0] + e.shape[0] * e.res, e.origin[1] + e.shape[1] * e.res]);
       const ctx = c.ctx; const [nx, ny] = e.shape; const cell = Math.max(1, e.res * T.s);
       const base = {1: '#2b4277', 2: '#2b4277', 3: '#2b4277', 4: '#e6ebf7'};
       for (let i = 0; i < nx; i++) {
@@ -851,7 +960,7 @@
         const px = T.x(x); const py = T.y(y); const k = 7 * c.ratio;
         ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3 * c.ratio; ctx.beginPath(); ctx.moveTo(px - k, py - k); ctx.lineTo(px + k, py + k); ctx.moveTo(px + k, py - k); ctx.lineTo(px - k, py + k); ctx.stroke();
       }
-      this.drones(c, T, {});
+      this.drones(c, T, {navigation: this.guided});
       const r = s.risk || {};
       this.legend(panel, [[RISK_FILL[3], 'High: doorways, crash sites'], [RISK_FILL[2], 'Medium: tight, cluttered, map edge'],
         [RISK_FILL[1], 'Low: furniture below, hanging objects']], ['Zones', String(r.zones ?? '—')]);
