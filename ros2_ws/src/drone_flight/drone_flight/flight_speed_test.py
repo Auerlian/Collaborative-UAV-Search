@@ -884,11 +884,12 @@ class DroneFlight(Node):
             has_core = {'slam_backend', 'octomap_server'}.issubset(active_names)
             has_frontends = all(
                 f'drone{i}_keyframe_processor' in active_names
-                and ('kiss_icp_node', f'drone{i}') in active_pairs
+                and ('fastlio_mapping', f'drone{i}') in active_pairs
                 for i in range(1, n_drones + 1)
             )
             has_points_sub = all(
                 self.count_subscribers(f'/drone{i}/points') >= 2
+                and self.count_subscribers(f'/drone{i}/imu') >= 1
                 for i in range(1, n_drones + 1)
             )
             has_octomap_pub = self.count_publishers('/occupied_cells_vis_array') > 0

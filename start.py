@@ -124,12 +124,14 @@ def bridge_topics(count, base_idx=0, world_name='team_room'):
         idx = base_idx + offset
         ns = f'/drone_{idx}'
         cam_prefix = f'/world/{world_name}/model/drone_{idx}/link/camera_link/sensor/camera'
+        imu_topic = f'/world/{world_name}/model/drone_{idx}/link/base_link/sensor/imu_sensor/imu'
         for topic, ros_type, gz_type, direction in [
             (f'{ns}/gazebo/command/twist', 'geometry_msgs/msg/Twist', 'Twist', ']'),
             (f'{ns}/enable', 'std_msgs/msg/Bool', 'Boolean', ']'),
             (f'{ns}/odom', 'nav_msgs/msg/Odometry', 'Odometry', '['),
             (f'{ns}/scan', 'sensor_msgs/msg/LaserScan', 'LaserScan', '['),
             (f'{ns}/scan/points', 'sensor_msgs/msg/PointCloud2', 'PointCloudPacked', '['),
+            (imu_topic, 'sensor_msgs/msg/Imu', 'IMU', '['),
             (f'{cam_prefix}/image', 'sensor_msgs/msg/Image', 'Image', '['),
             (f'{cam_prefix}/camera_info', 'sensor_msgs/msg/CameraInfo', 'CameraInfo', '['),
         ]:
@@ -138,6 +140,7 @@ def bridge_topics(count, base_idx=0, world_name='team_room'):
             '-r', f'{ns}/gazebo/command/twist:={ns}/cmd_vel',
             '-r', f'{ns}/odom:=/evaluation/drone_{idx}/ground_truth',
             '-r', f'{ns}/scan/points:=/drone{offset + 1}/points',
+            '-r', f'{imu_topic}:=/drone{offset + 1}/imu',
             '-r', f'{cam_prefix}/image:={ns}/image',
             '-r', f'{cam_prefix}/camera_info:={ns}/camera_info',
         ]
