@@ -66,9 +66,6 @@ void Preprocess::process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, Po
     case NS:
       time_unit_scale = 1.e-6f;
       break;
-    case SIM_LIDAR:
-      sim_handler(msg);
-      break;
     default:
       time_unit_scale = 1.f;
       break;
@@ -87,6 +84,9 @@ void Preprocess::process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, Po
     // case MID360:
     //   mid360_handler(msg);
     //   break;
+    case SIM_LIDAR:
+      sim_handler(msg);
+      break;
 
     default:
       default_handler(msg);
