@@ -2,7 +2,7 @@
 
 Automatically checks for required Python libraries (open3d, gtsam, scipy, numpy)
 and installs any missing ones via pip before starting:
-  - 3x KISS-ICP LiDAR odometry nodes (namespaced under /drone1, /drone2, /drone3)
+  - 3x FAST-LIO2 LiDAR-Inertial odometry nodes (namespaced under /drone1, /drone2, /drone3)
   - 3x Keyframe + Scan Context processor nodes (drone_frontend / keyframe_processor)
   - 1x Central GTSAM Pose-Graph + Loop-Closure backend (slam_backend / slam_backend_node)
   - 1x Central OctoMap 3D occupancy server (octomap_server / octomap_server_node)
@@ -34,7 +34,6 @@ REQUIRED_PYTHON_LIBS = {
 
 # Map ROS 2 package name -> apt package templates
 REQUIRED_APT_ROS_PACKAGES = {
-    'kiss_icp': ['ros-{distro}-kiss-icp'],
     'octomap_server': [
         'ros-{distro}-octomap-server',
         'ros-{distro}-octomap-msgs',
@@ -100,7 +99,7 @@ def _ensure_dependencies(frontend_pkg: str, backend_pkg: str, auto_install: bool
         subprocess.check_call(['sudo', 'apt-get', 'install', '-y', *missing_apt])
 
     # 3. Verify workspace packages are built
-    for ws_pkg in ('drone_measurements', frontend_pkg, backend_pkg):
+    for ws_pkg in ('drone_measurements', 'fast_lio', frontend_pkg, backend_pkg):
         try:
             get_package_share_directory(ws_pkg)
         except PackageNotFoundError as exc:
@@ -129,9 +128,6 @@ def _launch_setup(context):
     ]
     map_frame = LaunchConfiguration('map_frame').perform(context)
     use_sim_time = _as_bool(context, 'use_sim_time')
-    deskew = _as_bool(context, 'deskew')
-    max_range = float(LaunchConfiguration('max_range').perform(context))
-    min_range = float(LaunchConfiguration('min_range').perform(context))
     octomap_res = float(LaunchConfiguration('octomap_resolution').perform(context))
     octomap_max_range = float(LaunchConfiguration('octomap_max_range').perform(context))
 
@@ -139,39 +135,37 @@ def _launch_setup(context):
     drone2_spawn = _parse_xyzyaw(context, 'drone2_spawn')
     drone3_spawn = _parse_xyzyaw(context, 'drone3_spawn')
 
+    fastlio_config = os.path.join(
+        get_package_share_directory('fast_lio'),
+        'config',
+        'sim_drone.yaml',
+    )
+
     sim_time_param = {'use_sim_time': use_sim_time}
     actions = []
 
-    # Per-drone front-end: KISS-ICP + KeyframeProcessor
+    # Per-drone front-end: FAST-LIO2 + KeyframeProcessor
     for drone_name in drone_names:
         actions.append(
             Node(
-                package='kiss_icp',
-                executable='kiss_icp_node',
+                package='fast_lio',
+                executable='fastlio_mapping',
                 namespace=drone_name,
-                name='kiss_icp_node',
+                name='fastlio_mapping',
                 output='screen',
-                remappings=[
-                    ('pointcloud_topic', f'/{drone_name}/points'),
-                ],
                 parameters=[
+                    fastlio_config,
                     sim_time_param,
                     {
+                        'common.lid_topic': f'/{drone_name}/points',
+                        'common.imu_topic': f'/{drone_name}/imu',
+                        'odom_frame': f'{drone_name}/odom',
                         'base_frame': f'{drone_name}/base_link',
-                        'lidar_odom_frame': f'{drone_name}/odom',
-                        'publish_odom_tf': True,
-                        'invert_odom_tf': False,
-                        'publish_debug_clouds': False,
-                        'max_range': max_range,
-                        'min_range': min_range,
-                        'deskew': deskew,
-                        'data.max_range': max_range,
-                        'data.min_range': min_range,
-                        'data.deskew': deskew,
-                        'max_points_per_voxel': 20,
-                        'initial_threshold': 2.0,
-                        'min_motion_th': 0.1,
                     },
+                ],
+                remappings=[
+                    ('Odometry', f'/{drone_name}/kiss/odometry'),
+                    ('/Odometry', f'/{drone_name}/kiss/odometry'),
                 ],
             )
         )
@@ -275,10 +269,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('map_frame', default_value='map'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
-        DeclareLaunchArgument('deskew', default_value='false'),
-        DeclareLaunchArgument('max_range', default_value='40.0'),
-        DeclareLaunchArgument('min_range', default_value='0.5'),
-        DeclareLaunchArgument('octomap_resolution', default_value='0.20'),
+        DeclareLaunchArgument('octomap_resolution', default_value='0.25'),
         DeclareLaunchArgument('octomap_max_range', default_value='20.0'),
         DeclareLaunchArgument('rviz', default_value='false'),
         OpaqueFunction(function=_launch_setup),

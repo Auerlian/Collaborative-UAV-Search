@@ -70,7 +70,7 @@ class KeyframeProcessor(Node):
             accumulated_rotation = 0.0
         
         
-        if accumulated_distance >= 1 or (accumulated_rotation >= 60.0 and accumulated_distance >=0.2) or keyframe:
+        if accumulated_distance >= 0.25 or (accumulated_rotation >= 60.0 and accumulated_distance >=0.2) or keyframe:
             self.get_logger().info(f"Keyframe detected. Accumulated distance: {accumulated_distance:.2f} m, Accumulated rotation: {accumulated_rotation:.2f}°")
             
             self.previous_pose = message.pose.pose

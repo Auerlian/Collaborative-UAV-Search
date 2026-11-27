@@ -85,8 +85,7 @@ class SlamBackendNode(Node):
         prior_sigmas = np.array([1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4], dtype=float)
         self.prior_noise = gtsam.noiseModel.Diagonal.Sigmas(prior_sigmas)
 
-        odom_sigmas = np.array([0.02, 0.02, 0.05, 0.05, 0.05, 0.05], dtype=float)
-        self.odom_noise = gtsam.noiseModel.Diagonal.Sigmas(odom_sigmas)
+        self.odom_sigmas = np.array([0.02, 0.02, 0.02, 0.02, 0.02, 0.05], dtype=float)
 
         loop_sigmas = np.array([0.05, 0.05, 0.1, 0.1, 0.1, 0.1], dtype=float)
         base_loop_noise = gtsam.noiseModel.Diagonal.Sigmas(loop_sigmas)
@@ -155,7 +154,11 @@ class SlamBackendNode(Node):
             T_prev = matrix_to_gtsam(kf_prev.T_odom)
             T_curr = matrix_to_gtsam(kf_curr.T_odom)
             T_relative = T_prev.between(T_curr)
-            new_factor.add(gtsam.BetweenFactorPose3(kf_prev.gtsam_key, kf_curr.gtsam_key, T_relative, self.odom_noise))
+            step_dist = float(np.linalg.norm(T_relative.translation()))
+            edge_noise = gtsam.noiseModel.Diagonal.Sigmas(
+                self.odom_sigmas * np.sqrt(max(step_dist, 0.1))
+            )
+            new_factor.add(gtsam.BetweenFactorPose3(kf_prev.gtsam_key, kf_curr.gtsam_key, T_relative, edge_noise))
             # new_values.insert(kf_curr.gtsam_key, T_curr)
             T_map_prev = self.current_estimate.atPose3(kf_prev.gtsam_key)
             T_map_curr_guess = T_map_prev.compose(T_relative)
@@ -222,14 +225,14 @@ class SlamBackendNode(Node):
         return best_distance, best_shift
 
     def loop_closure(self, robot_id: str, keyframe_id: int, new_factor: gtsam.NonlinearFactorGraph, new_values: gtsam.Values) -> bool:
-        if self.count_since_last_loop_closure < 4:
+        if self.count_since_last_loop_closure < 10:
             self.count_since_last_loop_closure += 1
-            return False  # Skip loop closure for the first 4 keyframes
+            return False  # Skip loop closure for the first 10 keyframes
         candidates = [
             kf
             for other_robot, robot_keyframes in self.keyframes.items()
             for kf in robot_keyframes.values()
-            if other_robot != robot_id or kf.kf_id < (keyframe_id - 19)
+            if other_robot != robot_id or kf.kf_id < (keyframe_id - 76)
         ]
         if not candidates:
             return False
@@ -248,7 +251,7 @@ class SlamBackendNode(Node):
             matches.append((distance, shift))
         index = int(np.argmin([distance for distance, _ in matches]))
         distance, best_shift = matches[index]
-        if distance < 0.2:
+        if distance < 0.15:
             candidate_kf = candidates[int(top_5_indices[index])]
             candidate_points = candidate_kf.points
             current_points = self.keyframes[robot_id][keyframe_id].points
@@ -259,6 +262,9 @@ class SlamBackendNode(Node):
             source_pcd.points = o3d.utility.Vector3dVector(current_points)
             target_pcd = o3d.geometry.PointCloud()
             target_pcd.points = o3d.utility.Vector3dVector(candidate_points)
+            target_pcd.estimate_normals(
+                search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.6, max_nn=30)
+            )
             yaw = best_shift * (2.0 * np.pi / current_sc.shape[1])
             trans_init = np.eye(4)
             trans_init[:3, :3] = R.from_euler('z', yaw).as_matrix()
@@ -273,19 +279,29 @@ class SlamBackendNode(Node):
                 o3d.pipelines.registration.TransformationEstimationPointToPoint()
             )
             reg_p2p = o3d.pipelines.registration.registration_icp(
-                source_pcd, target_pcd, 0.4, reg_coarse.transformation,
-                o3d.pipelines.registration.TransformationEstimationPointToPoint()
+                source_pcd, target_pcd, 0.2, reg_coarse.transformation,
+                o3d.pipelines.registration.TransformationEstimationPointToPlane()
             )
-
             est_dist = np.linalg.norm(
                 current_pose.translation() - candidate_pose.translation()
             )
-            if reg_p2p.fitness > 0.75 and reg_p2p.inlier_rmse < 0.10 and est_dist < 5.0:
+            if reg_p2p.fitness > 0.8 and reg_p2p.inlier_rmse < 0.08 and est_dist < 5.0:
                 T_relative = reg_p2p.transformation
+                T_icp = matrix_to_gtsam(T_relative)
+                T_expected = candidate_pose.between(current_pose)
+                delta = T_expected.between(T_icp)
+                trans_err = float(np.linalg.norm(delta.translation()))
+                rot_err = float(np.linalg.norm(R.from_matrix(delta.rotation().matrix()).as_rotvec()))
+                if trans_err > 1.5 or rot_err > np.deg2rad(15.0):
+                    self.get_logger().warn(
+                        f"Rejected inconsistent loop {keyframe_id} -> {candidate_kf.kf_id}: "
+                        f"trans_err={trans_err:.2f}m, rot_err={np.rad2deg(rot_err):.1f}deg"
+                    )
+                    return False
                 new_factor.add(gtsam.BetweenFactorPose3(
                     candidate_kf.gtsam_key,
                     self.keyframes[robot_id][keyframe_id].gtsam_key,
-                    matrix_to_gtsam(T_relative),
+                    T_icp,
                     self.loop_noise
                 ))
                 self.count_since_last_loop_closure = 0  # Reset the counter after a successful loop closure
