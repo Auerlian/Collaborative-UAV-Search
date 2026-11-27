@@ -1,78 +1,43 @@
 <?xml version='1.0' encoding='UTF-8'?>
+<!-- generate_world.py v0.15: seed=7 width=20.0 depth=15.0 min_room=3.0 max_room=9.0 split_chance=0.5 corridor_chance=0.5 grid=0.5 cupboard_area=10.5 extra_door_chance=0.2 min_targets=3 extra_target_chance=0.1 group_chance=0.0 detail=full target_difficulty=easy -->
 <sdf version="1.9">
-  <world name="team_room">
+  <world name="generated_world">
     <physics name="4ms" type="ignored">
       <max_step_size>0.004</max_step_size>
       <real_time_factor>1.0</real_time_factor>
     </physics>
     <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics" />
     <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster" />
-    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
-    <plugin filename="gz-sim-air-pressure-system" name="gz::sim::systems::AirPressure"/>
-    <plugin filename="gz-sim-magnetometer-system" name="gz::sim::systems::Magnetometer">
-      <use_units_gauss>false</use_units_gauss>
-      <use_earth_frame_ned>false</use_earth_frame_ned>
-    </plugin>
-    <plugin filename="gz-sim-navsat-system" name="gz::sim::systems::NavSat"/>
-    <plugin filename="gz-sim-contact-system" name="gz::sim::systems::Contact"/>
     <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands" />
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
     </plugin>
-    <!--
-      TEMPORARY: simulated GPS origin so PX4's EKF can start and arm.
-      TODO: remove once SLAM provides the position estimate (external vision,
-      GPS fusion disabled with EKF2_GPS_CTRL).
-    -->
-    <spherical_coordinates>
-      <surface_model>EARTH_WGS84</surface_model>
-      <world_frame_orientation>ENU</world_frame_orientation>
-      <latitude_deg>47.397971057728974</latitude_deg>
-      <longitude_deg>8.546163739800146</longitude_deg>
-      <elevation>0</elevation>
-    </spherical_coordinates>
     <scene>
       <ambient>0.7 0.7 0.7 1</ambient>
       <background>0.8 0.85 0.9 1</background>
     </scene>
     <light name="sun" type="directional">
-      <pose>0 0 12 0 0 0</pose>
+      <pose>0 0 8 0 0 0</pose>
       <direction>-0.4 0.2 -0.9</direction>
       <diffuse>0.9 0.9 0.9 1</diffuse>
     </light>
-
-    <!-- Floor (16m x 12m arena) -->
     <model name="floor">
       <static>true</static>
-      <pose>8.000 6.000 -0.050 0 0 0</pose>
       <link name="link">
-        <collision name="c">
-          <geometry><box><size>18.000 14.000 0.100</size></box></geometry>
-        </collision>
-        <visual name="v">
-          <geometry><box><size>18.000 14.000 0.100</size></box></geometry>
-          <material><ambient>0.800 0.800 0.800 1</ambient><diffuse>0.800 0.800 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- One-sided Ceiling (5.0m high: invisible from above via backface culling, solid to gpu_lidar from below) -->
-    <model name="ceiling">
-      <static>true</static>
-      <pose>8.000 6.000 5.000 0 0 0</pose>
-      <link name="link">
-        <collision name="c">
-          <pose>0 0 0.050 0 0 0</pose>
-          <geometry><box><size>16.150 12.150 0.100</size></box></geometry>
-        </collision>
-        <visual name="v">
-          <pose>0 0 0 3.14159265 0 0</pose>
-          <cast_shadows>false</cast_shadows>
+        <collision name="c0">
+          <pose>0.000 0.000 -0.050 0 0 0</pose>
           <geometry>
-            <plane>
-              <normal>0 0 1</normal>
-              <size>16.150 12.150</size>
-            </plane>
+            <box>
+              <size>20.100 15.100 0.100</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>0.000 0.000 -0.050 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>20.100 15.100 0.100</size>
+            </box>
           </geometry>
           <material>
             <ambient>0.800 0.800 0.800 1</ambient>
@@ -81,460 +46,4222 @@
         </visual>
       </link>
     </model>
-
-    <!-- Outer Perimeter Walls (5.0m tall) -->
+    <model name="room_0_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.5000 -5.2500 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 4.5000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.550 0.520 0.500 1</ambient>
+            <diffuse>0.550 0.520 0.500 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_0_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.5000 -7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-7.5000 -3.0520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-9.9480 -5.2500 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 4.5000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-5.0520 -7.0132 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.9735 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-5.0520 -6.0265 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>-5.0520 -4.2632 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.5265 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_0_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.0106 -5.1761 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.6709 1.4550 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.250 0.220 0.200 1</ambient>
+            <diffuse>0.250 0.220 0.200 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-7.0106 -5.1761 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.4709 1.2550 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.900 0.880 0.820 1</ambient>
+            <diffuse>0.900 0.880 0.820 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_0_poster_0">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-9.9430 -6.6180 1.5558 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0060 0.5990 0.6063</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.080 0.080 0.080 1</ambient>
+            <diffuse>0.080 0.080 0.080 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-9.9385 -6.6180 1.5558 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0030 0.5590 0.5663</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.150 0.400 0.700 1</ambient>
+            <diffuse>0.150 0.400 0.700 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-9.9360 -6.4483 1.6920 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0020 0.1545 0.2227</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.980 0.960 0.900 1</ambient>
+            <diffuse>0.980 0.960 0.900 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-9.9360 -6.7592 1.5425 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0020 0.1985 0.1317</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.100 0.550 0.450 1</ambient>
+            <diffuse>0.100 0.550 0.450 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_0_poster_1">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-9.0052 -7.4430 1.6045 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.5431 0.0060 0.6204</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.080 0.080 0.080 1</ambient>
+            <diffuse>0.080 0.080 0.080 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-9.0052 -7.4385 1.6045 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.5031 0.0030 0.5804</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.550 0.200 0.450 1</ambient>
+            <diffuse>0.550 0.200 0.450 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-9.0185 -7.4360 1.6458 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0773 0.0020 0.3059</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.100 0.550 0.450 1</ambient>
+            <diffuse>0.100 0.550 0.450 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_0_poster_2">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-5.0570 -4.3896 1.5501 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0060 0.5763 0.4477</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.970 0.970 0.950 1</ambient>
+            <diffuse>0.970 0.970 0.950 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-5.0615 -4.3896 1.5501 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0030 0.5363 0.4077</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.100 0.550 0.450 1</ambient>
+            <diffuse>0.100 0.550 0.450 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-5.0640 -4.2737 1.4287 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0020 0.1626 0.0946</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.980 0.960 0.900 1</ambient>
+            <diffuse>0.980 0.960 0.900 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-5.0640 -4.5435 1.5393 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0020 0.1501 0.1688</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.950 0.500 0.400 1</ambient>
+            <diffuse>0.950 0.500 0.400 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_1_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.5000 -0.7500 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 4.5000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.420 0.300 0.200 1</ambient>
+            <diffuse>0.420 0.300 0.200 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_1_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.5000 -2.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.740 0.640 1</ambient>
+            <diffuse>0.860 0.740 0.640 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-7.5000 1.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.740 0.640 1</ambient>
+            <diffuse>0.860 0.740 0.640 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-9.9480 -0.7500 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 4.5000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.740 0.640 1</ambient>
+            <diffuse>0.860 0.740 0.640 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-5.0520 -2.7785 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.4430 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.740 0.640 1</ambient>
+            <diffuse>0.860 0.740 0.640 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-5.0520 -2.0570 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.740 0.640 1</ambient>
+            <diffuse>0.860 0.740 0.640 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>-5.0520 -0.0285 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.0570 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.740 0.640 1</ambient>
+            <diffuse>0.860 0.740 0.640 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_1_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.3979 -1.0622 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.4614 1.3216 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.200 0.300 0.500 1</ambient>
+            <diffuse>0.200 0.300 0.500 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-7.3979 -1.0622 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.2614 1.1216 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.900 0.880 0.820 1</ambient>
+            <diffuse>0.900 0.880 0.820 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_2_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.5000 3.0000 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 3.0000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.580 0.520 0.460 1</ambient>
+            <diffuse>0.580 0.520 0.460 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_2_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.5000 1.5520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.950 0.940 0.880 1</ambient>
+            <diffuse>0.950 0.940 0.880 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-8.4083 4.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>3.1835 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.950 0.940 0.880 1</ambient>
+            <diffuse>0.950 0.940 0.880 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-6.3165 4.4480 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.0000 0.0040 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.950 0.940 0.880 1</ambient>
+            <diffuse>0.950 0.940 0.880 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-5.4083 4.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.8165 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.950 0.940 0.880 1</ambient>
+            <diffuse>0.950 0.940 0.880 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-9.9480 3.0000 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.0000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.950 0.940 0.880 1</ambient>
+            <diffuse>0.950 0.940 0.880 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>-5.0520 3.0000 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.0000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.950 0.940 0.880 1</ambient>
+            <diffuse>0.950 0.940 0.880 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_2_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-5.6418 2.7504 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.9808 0.5934 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.500 0.350 0.550 1</ambient>
+            <diffuse>0.500 0.350 0.550 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-5.6418 2.7504 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.7829 0.3956 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.620 0.200 0.180 1</ambient>
+            <diffuse>0.620 0.200 0.180 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_3_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-7.5000 6.0000 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 3.0000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.420 0.300 0.200 1</ambient>
+            <diffuse>0.420 0.300 0.200 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_3_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-8.4083 4.5520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>3.1835 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.760 0.860 1</ambient>
+            <diffuse>0.800 0.760 0.860 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-6.3165 4.5520 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.0000 0.0040 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.760 0.860 1</ambient>
+            <diffuse>0.800 0.760 0.860 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-5.4083 4.5520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.8165 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.760 0.860 1</ambient>
+            <diffuse>0.800 0.760 0.860 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-7.5000 7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.760 0.860 1</ambient>
+            <diffuse>0.800 0.760 0.860 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-9.9480 6.0000 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.0000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.760 0.860 1</ambient>
+            <diffuse>0.800 0.760 0.860 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>-5.0520 5.0087 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0173 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.760 0.860 1</ambient>
+            <diffuse>0.800 0.760 0.860 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v6">
+          <pose>-5.0520 6.0173 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.760 0.860 1</ambient>
+            <diffuse>0.800 0.760 0.860 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v7">
+          <pose>-5.0520 7.0087 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.9827 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.760 0.860 1</ambient>
+            <diffuse>0.800 0.760 0.860 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_4_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-4.0000 0.0000 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.0000 15.0000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.680 0.520 0.360 1</ambient>
+            <diffuse>0.680 0.520 0.360 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_4_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-4.0000 -7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-4.0000 7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-4.9480 -7.0132 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.9735 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-4.9480 -6.0265 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-4.9480 -4.0417 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.9695 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>-4.9480 -2.0570 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v6">
+          <pose>-4.9480 1.9802 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 7.0743 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v7">
+          <pose>-4.9480 6.0173 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v8">
+          <pose>-4.9480 7.0087 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.9827 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v9">
+          <pose>-3.0520 -6.4702 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.0596 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v10">
+          <pose>-3.0520 -4.9404 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v11">
+          <pose>-3.0520 -1.6258 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 5.6291 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v12">
+          <pose>-3.0520 1.6888 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v13">
+          <pose>-3.0520 4.8444 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 5.3112 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_4_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-4.1260 -0.4563 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.7000 7.6368 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.500 0.350 0.550 1</ambient>
+            <diffuse>0.500 0.350 0.550 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-4.1260 -0.4563 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.5000 7.4368 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.250 0.220 0.200 1</ambient>
+            <diffuse>0.250 0.220 0.200 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_5_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.5000 -5.7500 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 3.5000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.620 0.460 1</ambient>
+            <diffuse>0.740 0.620 0.460 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_5_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.5000 -7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.930 0.880 0.760 1</ambient>
+            <diffuse>0.930 0.880 0.760 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-0.5000 -4.0520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.930 0.880 0.760 1</ambient>
+            <diffuse>0.930 0.880 0.760 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-2.9480 -6.4702 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.0596 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.930 0.880 0.760 1</ambient>
+            <diffuse>0.930 0.880 0.760 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-2.9480 -4.9404 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.930 0.880 0.760 1</ambient>
+            <diffuse>0.930 0.880 0.760 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-2.9480 -4.2202 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.4404 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.930 0.880 0.760 1</ambient>
+            <diffuse>0.930 0.880 0.760 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>1.9480 -5.7500 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.5000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.930 0.880 0.760 1</ambient>
+            <diffuse>0.930 0.880 0.760 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_5_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.9335 -5.4325 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.7846 0.9643 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.550 0.250 1</ambient>
+            <diffuse>0.800 0.550 0.250 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-0.9335 -5.4325 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.5846 0.7643 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.500 0.350 0.550 1</ambient>
+            <diffuse>0.500 0.350 0.550 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_6_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.5000 -2.2500 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 3.5000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.550 0.520 0.500 1</ambient>
+            <diffuse>0.550 0.520 0.500 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_6_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.5000 -3.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-0.5000 -0.5520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-2.9480 -2.2500 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.5000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>1.9480 -2.9187 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.1627 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>1.9480 -1.3373 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>1.9480 -0.6687 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.3373 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.820 0.720 1</ambient>
+            <diffuse>0.740 0.820 0.720 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_6_poster_0">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-2.9430 -0.7733 1.4422 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0060 0.4418 0.7696</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.300 0.180 1</ambient>
+            <diffuse>0.450 0.300 0.180 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-2.9385 -0.7733 1.4422 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0030 0.4018 0.7296</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.200 0.200 0.450 1</ambient>
+            <diffuse>0.200 0.200 0.450 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-2.9360 -0.7366 1.2904 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0020 0.1865 0.3409</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.950 0.700 0.150 1</ambient>
+            <diffuse>0.950 0.700 0.150 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-2.9360 -0.7382 1.5424 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0020 0.1306 0.2368</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.980 0.960 0.900 1</ambient>
+            <diffuse>0.980 0.960 0.900 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-2.9360 -0.6150 1.2453 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0020 0.0481 0.3042</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.150 0.400 0.700 1</ambient>
+            <diffuse>0.150 0.400 0.700 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_7_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.5000 1.7500 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 4.5000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.660 0.700 0.740 1</ambient>
+            <diffuse>0.660 0.700 0.740 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_7_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.5000 -0.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-2.2549 3.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.4903 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>-1.0097 3.9480 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.0000 0.0040 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>0.7451 3.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.5097 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-2.9480 0.3444 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.6888 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>-2.9480 1.6888 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v6">
+          <pose>-2.9480 3.0944 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.8112 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v7">
+          <pose>1.9480 0.8562 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.7125 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v8">
+          <pose>1.9480 2.7125 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v9">
+          <pose>1.9480 3.6062 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.7875 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.960 0.920 0.740 1</ambient>
+            <diffuse>0.960 0.920 0.740 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_7_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>0.4315 0.9151 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.8790 0.5746 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.550 0.250 1</ambient>
+            <diffuse>0.800 0.550 0.250 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>0.4315 0.9151 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.6875 0.3831 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.620 0.200 0.180 1</ambient>
+            <diffuse>0.620 0.200 0.180 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_8_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.5000 5.7500 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 3.5000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.660 0.700 0.740 1</ambient>
+            <diffuse>0.660 0.700 0.740 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_8_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-2.2549 4.0520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.4903 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.780 0.880 0.900 1</ambient>
+            <diffuse>0.780 0.880 0.900 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-1.0097 4.0520 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.0000 0.0040 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.780 0.880 0.900 1</ambient>
+            <diffuse>0.780 0.880 0.900 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>0.7451 4.0520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.5097 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.780 0.880 0.900 1</ambient>
+            <diffuse>0.780 0.880 0.900 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>-0.5000 7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>5.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.780 0.880 0.900 1</ambient>
+            <diffuse>0.780 0.880 0.900 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>-2.9480 5.7500 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.5000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.780 0.880 0.900 1</ambient>
+            <diffuse>0.780 0.880 0.900 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>1.9480 5.7500 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.5000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.780 0.880 0.900 1</ambient>
+            <diffuse>0.780 0.880 0.900 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_8_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>-0.0236 5.8227 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.5387 0.7114 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.300 0.450 0.350 1</ambient>
+            <diffuse>0.300 0.450 0.350 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>-0.0236 5.8227 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.3591 0.5318 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.250 0.220 0.200 1</ambient>
+            <diffuse>0.250 0.220 0.200 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_9_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>3.0000 0.0000 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.0000 15.0000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.680 0.520 0.360 1</ambient>
+            <diffuse>0.680 0.520 0.360 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_9_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>3.0000 -7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>3.0000 7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>2.0520 -4.6687 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 5.6627 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>2.0520 -1.3373 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>2.0520 0.6876 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.0498 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>2.0520 2.7125 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v6">
+          <pose>2.0520 5.3562 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 4.2875 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v7">
+          <pose>3.9480 -6.9741 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0518 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v8">
+          <pose>3.9480 -5.9482 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v9">
+          <pose>3.9480 -3.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 3.0003 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v10">
+          <pose>3.9480 -1.9478 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v11">
+          <pose>3.9480 1.2042 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 5.3041 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v12">
+          <pose>3.9480 4.3563 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v13">
+          <pose>3.9480 6.1781 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.6437 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.740 0.720 0.680 1</ambient>
+            <diffuse>0.740 0.720 0.680 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_9_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>3.1094 0.3190 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.7000 8.6654 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.550 0.250 1</ambient>
+            <diffuse>0.800 0.550 0.250 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>3.1094 0.3190 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.5000 8.4654 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.900 0.880 0.820 1</ambient>
+            <diffuse>0.900 0.880 0.820 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_10_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>7.0000 -5.2500 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>6.0000 4.5000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.680 0.520 0.360 1</ambient>
+            <diffuse>0.680 0.520 0.360 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_10_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>7.0000 -7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>6.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.520 0.650 1</ambient>
+            <diffuse>0.450 0.520 0.650 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>5.4719 -3.0520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.9438 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.520 0.650 1</ambient>
+            <diffuse>0.450 0.520 0.650 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>7.4438 -3.0520 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.0000 0.0040 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.520 0.650 1</ambient>
+            <diffuse>0.450 0.520 0.650 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>8.9719 -3.0520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.0562 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.520 0.650 1</ambient>
+            <diffuse>0.450 0.520 0.650 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>4.0520 -6.9741 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0518 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.520 0.650 1</ambient>
+            <diffuse>0.450 0.520 0.650 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>4.0520 -5.9482 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.520 0.650 1</ambient>
+            <diffuse>0.450 0.520 0.650 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v6">
+          <pose>4.0520 -4.2241 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.4482 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.520 0.650 1</ambient>
+            <diffuse>0.450 0.520 0.650 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v7">
+          <pose>9.9480 -5.2500 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 4.5000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.450 0.520 0.650 1</ambient>
+            <diffuse>0.450 0.520 0.650 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_11_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>7.0000 -2.0000 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>6.0000 2.0000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.550 0.400 0.260 1</ambient>
+            <diffuse>0.550 0.400 0.260 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_11_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>5.4719 -2.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.9438 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>7.4438 -2.9480 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.0000 0.0040 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>8.9719 -2.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.0562 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>5.1437 -1.0520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.2874 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>6.7874 -1.0520 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.0000 0.0040 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>8.6437 -1.0520 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.7126 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v6">
+          <pose>4.0520 -2.7239 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.5522 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v7">
+          <pose>4.0520 -1.9478 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v8">
+          <pose>4.0520 -1.2239 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 0.4478 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v9">
+          <pose>9.9480 -2.0000 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.0000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.860 0.820 0.740 1</ambient>
+            <diffuse>0.860 0.820 0.740 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_12_floor">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>7.0000 3.2500 0.0020 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>6.0000 8.5000 0.0040</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.550 0.400 0.260 1</ambient>
+            <diffuse>0.550 0.400 0.260 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_12_paint">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>5.1437 -0.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.2874 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.820 0.680 1</ambient>
+            <diffuse>0.800 0.820 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>6.7874 -0.9480 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.0000 0.0040 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.820 0.680 1</ambient>
+            <diffuse>0.800 0.820 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v2">
+          <pose>8.6437 -0.9480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>2.7126 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.820 0.680 1</ambient>
+            <diffuse>0.800 0.820 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v3">
+          <pose>7.0000 7.4480 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>6.0000 0.0040 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.820 0.680 1</ambient>
+            <diffuse>0.800 0.820 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v4">
+          <pose>4.0520 1.4281 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 4.8563 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.820 0.680 1</ambient>
+            <diffuse>0.800 0.820 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v5">
+          <pose>4.0520 4.3563 2.3000 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 1.0000 0.4000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.820 0.680 1</ambient>
+            <diffuse>0.800 0.820 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v6">
+          <pose>4.0520 6.1781 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 2.6437 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.820 0.680 1</ambient>
+            <diffuse>0.800 0.820 0.680 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v7">
+          <pose>9.9480 3.2500 1.2500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>0.0040 8.5000 2.5000</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.800 0.820 0.680 1</ambient>
+            <diffuse>0.800 0.820 0.680 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="room_12_rug">
+      <static>true</static>
+      <link name="link">
+        <visual name="v0">
+          <pose>6.4321 2.7509 0.0070 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.5978 1.5585 0.0060</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.250 0.220 0.200 1</ambient>
+            <diffuse>0.250 0.220 0.200 1</diffuse>
+          </material>
+        </visual>
+        <visual name="v1">
+          <pose>6.4321 2.7509 0.0110 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <box>
+              <size>1.3978 1.3585 0.0020</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.200 0.300 0.500 1</ambient>
+            <diffuse>0.200 0.300 0.500 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_0">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>-5.000 -7.013 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 0.974 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-5.000 -7.013 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 0.974 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c1">
+          <pose>-5.000 -6.026 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v1">
+          <pose>-5.000 -6.026 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c2">
+          <pose>-5.000 -4.042 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 2.969 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v2">
+          <pose>-5.000 -4.042 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 2.969 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c3">
+          <pose>-5.000 -2.057 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v3">
+          <pose>-5.000 -2.057 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c4">
+          <pose>-5.000 1.980 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 7.074 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v4">
+          <pose>-5.000 1.980 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 7.074 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c5">
+          <pose>-5.000 6.017 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v5">
+          <pose>-5.000 6.017 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c6">
+          <pose>-5.000 7.009 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 0.983 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v6">
+          <pose>-5.000 7.009 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 0.983 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_1">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>-3.000 -6.470 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 2.060 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-3.000 -6.470 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 2.060 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c1">
+          <pose>-3.000 -4.940 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v1">
+          <pose>-3.000 -4.940 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c2">
+          <pose>-3.000 -1.626 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 5.629 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v2">
+          <pose>-3.000 -1.626 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 5.629 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c3">
+          <pose>-3.000 1.689 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v3">
+          <pose>-3.000 1.689 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c4">
+          <pose>-3.000 4.844 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 5.311 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v4">
+          <pose>-3.000 4.844 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 5.311 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_2">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>-7.500 1.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>5.000 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-7.500 1.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>5.000 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_3">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>-7.500 -3.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>5.000 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-7.500 -3.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>5.000 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_4">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>-8.408 4.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>3.183 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-8.408 4.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>3.183 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c1">
+          <pose>-6.317 4.500 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.000 0.100 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v1">
+          <pose>-6.317 4.500 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.000 0.100 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c2">
+          <pose>-5.408 4.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.817 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v2">
+          <pose>-5.408 4.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.817 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_5">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>2.000 -4.669 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 5.663 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>2.000 -4.669 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 5.663 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c1">
+          <pose>2.000 -1.337 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v1">
+          <pose>2.000 -1.337 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c2">
+          <pose>2.000 0.688 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 3.050 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v2">
+          <pose>2.000 0.688 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 3.050 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c3">
+          <pose>2.000 2.712 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v3">
+          <pose>2.000 2.712 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c4">
+          <pose>2.000 5.356 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 4.288 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v4">
+          <pose>2.000 5.356 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 4.288 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_6">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>4.000 -6.974 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.052 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>4.000 -6.974 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.052 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c1">
+          <pose>4.000 -5.948 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v1">
+          <pose>4.000 -5.948 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c2">
+          <pose>4.000 -3.948 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 3.000 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v2">
+          <pose>4.000 -3.948 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 3.000 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c3">
+          <pose>4.000 -1.948 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v3">
+          <pose>4.000 -1.948 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c4">
+          <pose>4.000 1.204 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 5.304 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v4">
+          <pose>4.000 1.204 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 5.304 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c5">
+          <pose>4.000 4.356 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v5">
+          <pose>4.000 4.356 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 1.000 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c6">
+          <pose>4.000 6.178 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 2.644 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v6">
+          <pose>4.000 6.178 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 2.644 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_7">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>-0.500 -4.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>5.000 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-0.500 -4.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>5.000 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_8">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>-0.500 -0.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>5.000 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-0.500 -0.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>5.000 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_9">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>-2.255 4.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.490 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-2.255 4.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.490 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c1">
+          <pose>-1.010 4.000 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.000 0.100 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v1">
+          <pose>-1.010 4.000 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.000 0.100 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c2">
+          <pose>0.745 4.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.510 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v2">
+          <pose>0.745 4.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.510 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_10">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>5.472 -3.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.944 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>5.472 -3.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.944 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c1">
+          <pose>7.444 -3.000 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.000 0.100 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v1">
+          <pose>7.444 -3.000 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.000 0.100 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c2">
+          <pose>8.972 -3.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.056 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v2">
+          <pose>8.972 -3.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.056 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <model name="wall_11">
+      <static>true</static>
+      <link name="link">
+        <collision name="c0">
+          <pose>5.144 -1.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.287 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>5.144 -1.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.287 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c1">
+          <pose>6.787 -1.000 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.000 0.100 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v1">
+          <pose>6.787 -1.000 2.300 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>1.000 0.100 0.400</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+        <collision name="c2">
+          <pose>8.644 -1.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.713 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v2">
+          <pose>8.644 -1.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.713 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.600 0.700 0.800 1</ambient>
+            <diffuse>0.600 0.700 0.800 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
     <model name="south_wall">
       <static>true</static>
-      <pose>8.000 0.000 2.500 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>16.150 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>16.150 0.150 5.000</size></box></geometry>
-          <material><ambient>0.700 0.700 0.750 1</ambient><diffuse>0.700 0.700 0.750 1</diffuse></material>
+        <collision name="c0">
+          <pose>0.000 -7.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>20.100 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>0.000 -7.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>20.100 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.700 0.700 0.750 1</ambient>
+            <diffuse>0.700 0.700 0.750 1</diffuse>
+          </material>
         </visual>
       </link>
     </model>
     <model name="north_wall">
       <static>true</static>
-      <pose>8.000 12.000 2.500 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>16.150 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>16.150 0.150 5.000</size></box></geometry>
-          <material><ambient>0.700 0.700 0.750 1</ambient><diffuse>0.700 0.700 0.750 1</diffuse></material>
+        <collision name="c0">
+          <pose>0.000 7.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>20.100 0.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>0.000 7.500 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>20.100 0.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.700 0.700 0.750 1</ambient>
+            <diffuse>0.700 0.700 0.750 1</diffuse>
+          </material>
         </visual>
       </link>
     </model>
     <model name="west_wall">
       <static>true</static>
-      <pose>0.000 6.000 2.500 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.150 12.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 12.150 5.000</size></box></geometry>
-          <material><ambient>0.700 0.700 0.750 1</ambient><diffuse>0.700 0.700 0.750 1</diffuse></material>
+        <collision name="c0">
+          <pose>-10.000 0.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 15.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>-10.000 0.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 15.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.700 0.700 0.750 1</ambient>
+            <diffuse>0.700 0.700 0.750 1</diffuse>
+          </material>
         </visual>
       </link>
     </model>
     <model name="east_wall">
       <static>true</static>
-      <pose>16.000 6.000 2.500 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.150 12.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 12.150 5.000</size></box></geometry>
-          <material><ambient>0.700 0.700 0.750 1</ambient><diffuse>0.700 0.700 0.750 1</diffuse></material>
+        <collision name="c0">
+          <pose>10.000 0.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 15.100 2.500</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="v0">
+          <pose>10.000 0.000 1.250 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.100 15.100 2.500</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.700 0.700 0.750 1</ambient>
+            <diffuse>0.700 0.700 0.750 1</diffuse>
+          </material>
         </visual>
       </link>
     </model>
-
-    <!-- Interior Room Dividers (5.0m tall, 2.4m-2.5m doorways) -->
-    <!-- Room A (SW) <-> Room C (South-Central) at x = 6.0 -->
-    <model name="wall_a_east_south">
+    <model name="ceiling">
       <static>true</static>
-      <pose>6.000 0.900 2.500 0 0 0</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.150 1.800 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 1.800 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
+        <collision name="c">
+          <pose>0 0 2.550 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>20.100 15.100 0.100</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="underside">
+          <pose>0 0 2.500 0 0 0</pose>
+          <cast_shadows>false</cast_shadows>
+          <geometry>
+            <plane>
+              <normal>0 0 -1</normal>
+              <size>20.100 15.100</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>0.900 0.900 0.900 1</ambient>
+            <diffuse>0.900 0.900 0.900 1</diffuse>
+          </material>
         </visual>
       </link>
     </model>
-    <model name="wall_a_east_north">
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Bed/1</uri>
+      <name>room_0_bed_0</name>
+      <pose>-8.745 -5.077 0.000 0 0.0000 1.5708</pose>
       <static>true</static>
-      <pose>6.000 5.100 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.150 1.800 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 1.800 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- Room A (SW) <-> Room B (NW) at y = 6.0 -->
-    <model name="wall_a_north_west">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Drawer/2</uri>
+      <name>room_0_drawer_1</name>
+      <pose>-6.821 -3.310 0.000 0 0.0000 0.0000</pose>
       <static>true</static>
-      <pose>0.900 6.000 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>1.800 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.800 0.150 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="wall_a_north_east">
+    </include>
+    <model name="room_0_wicker_basket_02_2">
       <static>true</static>
-      <pose>5.100 6.000 2.500 0 0 0</pose>
+      <pose>-5.485 -7.325 0.000 0 0.0000 0.0000</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>1.800 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.800 0.150 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/wicker_basket_02/wicker_basket_02.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.070 0.020 0.100 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.350 0.250 0.200</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="wall_ab_connector">
+    <model name="room_0_modern_ceiling_lamp_01_3">
       <static>true</static>
-      <pose>6.500 6.000 2.500 0 0 0</pose>
+      <pose>-7.499 -5.160 1.329 0 0.0000 1.5708</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>1.000 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.000 0.150 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-
-    <!-- Room B (NW) <-> Room D (NE) at x = 7.0 -->
-    <model name="wall_b_east_south">
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Sofa/3</uri>
+      <name>room_1_sofa_0</name>
+      <pose>-7.034 0.930 0.000 0 0.0000 4.7124</pose>
       <static>true</static>
-      <pose>7.000 6.900 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.150 1.800 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 1.800 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="wall_b_east_north">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/CoffeeTable/2</uri>
+      <name>room_1_coffeetable_1</name>
+      <pose>-6.949 -0.275 0.000 0 0.0000 0.0000</pose>
       <static>true</static>
-      <pose>7.000 11.100 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.150 1.800 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 1.800 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- Room C (South-Central) <-> Room D (NE) at y = 6.0 -->
-    <model name="wall_c_north_west">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Armchair/2</uri>
+      <name>room_1_armchair_2</name>
+      <pose>-5.450 0.353 0.000 0 0.0000 4.7124</pose>
       <static>true</static>
-      <pose>7.375 6.000 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.750 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.750 0.150 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="wall_c_north_east">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Armchair/2</uri>
+      <name>room_1_armchair_3</name>
+      <pose>-7.818 -2.550 0.000 0 0.0000 3.1416</pose>
       <static>true</static>
-      <pose>10.875 6.000 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>1.250 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.250 0.150 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- Room C (South-Central) <-> Room E (SE) at x = 11.5 -->
-    <model name="wall_c_east_south">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Bookshelf/4</uri>
+      <name>room_1_bookshelf_4</name>
+      <pose>-6.665 -2.930 0.000 0 0.0000 3.1416</pose>
       <static>true</static>
-      <pose>11.500 0.900 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.150 1.800 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 1.800 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="wall_c_east_north">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/LampAndStand/3</uri>
+      <name>room_1_lampandstand_5</name>
+      <pose>-9.228 -2.665 0.000 0 0.0000 0.0000</pose>
       <static>true</static>
-      <pose>11.500 5.100 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.150 1.800 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 1.800 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- Room D (NE) <-> Room E (SE) at y = 6.0, plus NE alcove divider -->
-    <model name="wall_e_north_west">
+    </include>
+    <model name="room_1_hanging_picture_frame_01_6">
       <static>true</static>
-      <pose>12.025 6.000 2.500 0 0 0</pose>
+      <pose>-6.816 1.450 1.414 0 0.0000 0.0000</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>1.050 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.050 0.150 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/hanging_picture_frame_01/hanging_picture_frame_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 -0.001 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.590 0.020 0.840</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="wall_e_north_east">
+    <model name="room_1_hanging_picture_frame_02_7">
       <static>true</static>
-      <pose>15.475 6.000 2.500 0 0 0</pose>
+      <pose>-9.955 0.326 1.669 0 0.0000 1.5708</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>1.050 0.150 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.050 0.150 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/hanging_picture_frame_02/hanging_picture_frame_02.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 -0.020 -0.029 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.750 0.030 0.500</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="wall_d_divider">
+    <model name="room_1_modern_ceiling_lamp_01_8">
       <static>true</static>
-      <pose>11.500 10.250 2.500 0 0 0</pose>
+      <pose>-7.772 -0.753 1.329 0 0.0000 0.0000</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.150 3.500 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.150 3.500 5.000</size></box></geometry>
-          <material><ambient>0.600 0.700 0.800 1</ambient><diffuse>0.600 0.700 0.800 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-
-    <!-- Room A Items (Spawn at 1.5, 2.0..4.0 kept clear) -->
-    <model name="pillar_a1">
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Toilet/2</uri>
+      <name>room_2_toilet_0</name>
+      <pose>-9.308 4.000 0.000 0 0.0000 4.7124</pose>
       <static>true</static>
-      <pose>4.200 1.500 2.000 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.500 0.500 4.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.500 0.500 4.000</size></box></geometry>
-          <material><ambient>0.550 0.550 0.600 1</ambient><diffuse>0.550 0.550 0.600 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="crate_a1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Bathtub/1</uri>
+      <name>room_2_bathtub_1</name>
+      <pose>-8.961 2.035 0.000 0 0.0000 3.1416</pose>
       <static>true</static>
-      <pose>4.600 4.600 0.600 0 0 0.25</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.900 0.900 1.200</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.900 0.900 1.200</size></box></geometry>
-          <material><ambient>0.800 0.300 0.200 1</ambient><diffuse>0.800 0.300 0.200 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="barrel_a1">
+    </include>
+    <model name="room_2_wicker_basket_02_2">
       <static>true</static>
-      <pose>1.200 0.900 0.550 0 0 0</pose>
+      <pose>-7.000 1.675 0.000 0 0.0000 0.0000</pose>
       <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.300</radius><length>1.100</length></cylinder></geometry></collision>
-        <visual name="v"><geometry><cylinder><radius>0.300</radius><length>1.100</length></cylinder></geometry>
-          <material><ambient>0.200 0.450 0.700 1</ambient><diffuse>0.200 0.450 0.700 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/wicker_basket_02/wicker_basket_02.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.070 0.020 0.100 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.350 0.250 0.200</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="barrel_a2">
+    <model name="room_2_ornate_mirror_01_3">
       <static>true</static>
-      <pose>1.900 0.900 0.450 0 0 0</pose>
+      <pose>-9.945 2.591 1.648 0 0.0000 1.5708</pose>
       <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.250</radius><length>0.900</length></cylinder></geometry></collision>
-        <visual name="v"><geometry><cylinder><radius>0.250</radius><length>0.900</length></cylinder></geometry>
-          <material><ambient>0.200 0.450 0.700 1</ambient><diffuse>0.200 0.450 0.700 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/ornate_mirror_01/ornate_mirror_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 -0.041 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.490 0.030 0.740</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-
-    <!-- Room B (NW) Items -->
-    <model name="shelf_b1">
+    <model name="room_2_modern_ceiling_lamp_01_4">
       <static>true</static>
-      <pose>1.200 10.500 1.500 0 0 0</pose>
+      <pose>-7.242 2.867 1.329 0 0.0000 1.5708</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>1.800 0.600 3.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.800 0.600 3.000</size></box></geometry>
-          <material><ambient>0.450 0.350 0.250 1</ambient><diffuse>0.450 0.350 0.250 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="shelf_b2">
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Bed/1</uri>
+      <name>room_3_bed_0</name>
+      <pose>-8.745 5.984 0.000 0 0.0000 1.5708</pose>
       <static>true</static>
-      <pose>4.500 11.200 1.250 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>2.000 0.500 2.500</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>2.000 0.500 2.500</size></box></geometry>
-          <material><ambient>0.450 0.350 0.250 1</ambient><diffuse>0.450 0.350 0.250 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="pillar_b1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/BedsideTable/2</uri>
+      <name>room_3_bedsidetable_1</name>
+      <pose>-6.286 7.150 0.000 0 0.0000 4.7124</pose>
       <static>true</static>
-      <pose>3.500 8.800 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.320</radius><length>5.000</length></cylinder></geometry></collision>
-        <visual name="v"><geometry><cylinder><radius>0.320</radius><length>5.000</length></cylinder></geometry>
-          <material><ambient>0.550 0.550 0.600 1</ambient><diffuse>0.550 0.550 0.600 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="table_b1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/BedsideTable/2</uri>
+      <name>room_3_bedsidetable_2</name>
+      <pose>-5.350 5.138 0.000 0 0.0000 3.1416</pose>
       <static>true</static>
-      <pose>1.500 8.000 0.450 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>1.200 0.800 0.900</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.200 0.800 0.900</size></box></geometry>
-          <material><ambient>0.750 0.550 0.300 1</ambient><diffuse>0.750 0.550 0.300 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="box_b1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Drawer/2</uri>
+      <name>room_3_drawer_3</name>
+      <pose>-7.059 7.190 0.000 0 0.0000 0.0000</pose>
       <static>true</static>
-      <pose>5.400 7.600 0.750 0 0 -0.2</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>1.000 1.000 1.500</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.000 1.000 1.500</size></box></geometry>
-          <material><ambient>0.200 0.600 0.300 1</ambient><diffuse>0.200 0.600 0.300 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- Room C (South-Central) Items -->
-    <model name="pillar_c1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Backpack/3</uri>
+      <name>room_3_backpack_4</name>
+      <pose>-7.924 4.710 0.000 0 0.0000 0.0000</pose>
       <static>true</static>
-      <pose>8.800 3.000 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.600 0.600 5.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.600 0.600 5.000</size></box></geometry>
-          <material><ambient>0.550 0.550 0.600 1</ambient><diffuse>0.550 0.550 0.600 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="crate_c1">
+    </include>
+    <model name="room_3_ornate_mirror_01_5">
       <static>true</static>
-      <pose>7.200 1.200 0.700 0 0 0</pose>
+      <pose>-9.945 5.777 1.612 0 0.0000 1.5708</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>1.100 0.800 1.400</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.100 0.800 1.400</size></box></geometry>
-          <material><ambient>0.800 0.300 0.200 1</ambient><diffuse>0.800 0.300 0.200 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/ornate_mirror_01/ornate_mirror_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 -0.041 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.490 0.030 0.740</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="crate_c2">
+    <model name="room_3_modern_ceiling_lamp_01_6">
       <static>true</static>
-      <pose>7.200 1.200 1.750 0 0 0.3</pose>
+      <pose>-7.632 5.728 1.329 0 0.0000 0.0000</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.600 0.500 0.700</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.600 0.500 0.700</size></box></geometry>
-          <material><ambient>0.850 0.600 0.200 1</ambient><diffuse>0.850 0.600 0.200 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="rack_c1">
+    <model name="room_4_hanging_picture_frame_01_0">
       <static>true</static>
-      <pose>10.500 1.100 1.400 0 0 0</pose>
+      <pose>-4.050 7.450 1.626 0 0.0000 0.0000</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.600 1.600 2.800</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.600 1.600 2.800</size></box></geometry>
-          <material><ambient>0.450 0.350 0.250 1</ambient><diffuse>0.450 0.350 0.250 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/hanging_picture_frame_01/hanging_picture_frame_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 -0.001 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.590 0.020 0.840</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="barrel_c1">
+    <model name="room_4_modern_ceiling_lamp_01_1">
       <static>true</static>
-      <pose>10.300 4.800 0.600 0 0 0</pose>
+      <pose>-3.952 0.127 1.329 0 0.0000 0.0000</pose>
       <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.300</radius><length>1.200</length></cylinder></geometry></collision>
-        <visual name="v"><geometry><cylinder><radius>0.300</radius><length>1.200</length></cylinder></geometry>
-          <material><ambient>0.200 0.450 0.700 1</ambient><diffuse>0.200 0.450 0.700 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-
-    <!-- Room D (NE) Items -->
-    <model name="pillar_d1">
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Bed/1</uri>
+      <name>room_5_bed_0</name>
+      <pose>0.745 -5.704 0.000 0 0.0000 4.7124</pose>
       <static>true</static>
-      <pose>9.200 9.000 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.350</radius><length>5.000</length></cylinder></geometry></collision>
-        <visual name="v"><geometry><cylinder><radius>0.350</radius><length>5.000</length></cylinder></geometry>
-          <material><ambient>0.550 0.550 0.600 1</ambient><diffuse>0.550 0.550 0.600 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="shelf_d1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/BedsideTable/2</uri>
+      <name>room_5_bedsidetable_1</name>
+      <pose>-1.432 -7.150 0.000 0 0.0000 1.5708</pose>
       <static>true</static>
-      <pose>8.500 11.300 1.600 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>2.200 0.500 3.200</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>2.200 0.500 3.200</size></box></geometry>
-          <material><ambient>0.450 0.350 0.250 1</ambient><diffuse>0.450 0.350 0.250 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="box_d1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/BedsideTable/2</uri>
+      <name>room_5_bedsidetable_2</name>
+      <pose>-2.650 -7.183 0.000 0 0.0000 0.0000</pose>
       <static>true</static>
-      <pose>10.200 7.400 0.900 0 0 0.15</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>1.100 1.100 1.800</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.100 1.100 1.800</size></box></geometry>
-          <material><ambient>0.200 0.600 0.300 1</ambient><diffuse>0.200 0.600 0.300 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="pillar_d2">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/LampAndStand/3</uri>
+      <name>room_5_lampandstand_3</name>
+      <pose>0.854 -4.335 0.000 0 0.0000 3.1416</pose>
       <static>true</static>
-      <pose>13.800 9.200 2.000 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.500 0.500 4.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.500 0.500 4.000</size></box></geometry>
-          <material><ambient>0.550 0.550 0.600 1</ambient><diffuse>0.550 0.550 0.600 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="crate_d1">
+    </include>
+    <model name="room_5_modern_ceiling_lamp_01_4">
       <static>true</static>
-      <pose>14.800 11.000 0.800 0 0 -0.1</pose>
+      <pose>-0.675 -5.843 1.329 0 0.0000 1.5708</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>1.200 1.000 1.600</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>1.200 1.000 1.600</size></box></geometry>
-          <material><ambient>0.800 0.300 0.200 1</ambient><diffuse>0.800 0.300 0.200 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="barrel_d1">
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Bed/1</uri>
+      <name>room_6_bed_0</name>
+      <pose>-0.303 -2.745 0.000 0 0.0000 3.1416</pose>
       <static>true</static>
-      <pose>12.800 11.000 0.550 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.320</radius><length>1.100</length></cylinder></geometry></collision>
-        <visual name="v"><geometry><cylinder><radius>0.320</radius><length>1.100</length></cylinder></geometry>
-          <material><ambient>0.200 0.450 0.700 1</ambient><diffuse>0.200 0.450 0.700 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="barrel_d2">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/BedsideTable/2</uri>
+      <name>room_6_bedsidetable_1</name>
+      <pose>1.650 -3.107 0.000 0 0.0000 3.1416</pose>
       <static>true</static>
-      <pose>12.800 10.100 0.550 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.320</radius><length>1.100</length></cylinder></geometry></collision>
-        <visual name="v"><geometry><cylinder><radius>0.320</radius><length>1.100</length></cylinder></geometry>
-          <material><ambient>0.200 0.450 0.700 1</ambient><diffuse>0.200 0.450 0.700 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-
-    <!-- Room E (SE Target Room) Items -->
-    <model name="shelf_e1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Drawer/2</uri>
+      <name>room_6_drawer_2</name>
+      <pose>1.690 -2.458 0.000 0 0.0000 4.7124</pose>
       <static>true</static>
-      <pose>15.300 3.000 1.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><box><size>0.500 2.400 3.000</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.500 2.400 3.000</size></box></geometry>
-          <material><ambient>0.450 0.350 0.250 1</ambient><diffuse>0.450 0.350 0.250 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="pillar_e1">
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/LampAndStand/3</uri>
+      <name>room_6_lampandstand_3</name>
+      <pose>-1.708 -0.835 0.000 0 0.0000 3.1416</pose>
       <static>true</static>
-      <pose>13.500 3.800 2.500 0 0 0</pose>
-      <link name="link">
-        <collision name="c"><geometry><cylinder><radius>0.300</radius><length>5.000</length></cylinder></geometry></collision>
-        <visual name="v"><geometry><cylinder><radius>0.300</radius><length>5.000</length></cylinder></geometry>
-          <material><ambient>0.550 0.550 0.600 1</ambient><diffuse>0.550 0.550 0.600 1</diffuse></material>
-        </visual>
-      </link>
-    </model>
-    <model name="crate_e1">
+    </include>
+    <model name="room_6_ukulele_01_4">
       <static>true</static>
-      <pose>12.500 1.100 0.650 0 0 0</pose>
+      <pose>-2.890 -0.749 0.000 0 0.0000 1.5708</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.900 0.900 1.300</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.900 0.900 1.300</size></box></geometry>
-          <material><ambient>0.800 0.300 0.200 1</ambient><diffuse>0.800 0.300 0.200 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/Ukulele_01/Ukulele_01.gltf</uri>
+              <scale>1.9 1.9 1.9</scale>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 0.500 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.340 0.100 1.000</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
-    <model name="target">
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Backpack/3</uri>
+      <name>room_6_backpack_5</name>
+      <pose>-1.988 -3.790 0.000 0 0.0000 0.0000</pose>
       <static>true</static>
-      <pose>14.500 1.300 0.250 0 0 0</pose>
+    </include>
+    <model name="room_6_ornate_mirror_01_6">
+      <static>true</static>
+      <pose>1.018 -0.555 1.646 0 0.0000 0.0000</pose>
       <link name="link">
-        <collision name="c"><geometry><box><size>0.400 0.400 0.500</size></box></geometry></collision>
-        <visual name="v"><geometry><box><size>0.400 0.400 0.500</size></box></geometry>
-          <material><ambient>0.900 0.100 0.700 1</ambient><diffuse>0.900 0.100 0.700 1</diffuse></material>
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/ornate_mirror_01/ornate_mirror_01.gltf</uri>
+            </mesh>
+          </geometry>
         </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 -0.041 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.490 0.030 0.740</size>
+            </box>
+          </geometry>
+        </collision>
       </link>
     </model>
+    <model name="room_6_modern_ceiling_lamp_01_7">
+      <static>true</static>
+      <pose>-0.480 -2.037 1.329 0 0.0000 1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Oven/1</uri>
+      <name>room_7_oven_0</name>
+      <pose>-2.555 3.113 0.000 0 0.0000 0.0000</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Refrigerator/1</uri>
+      <name>room_7_refrigerator_1</name>
+      <pose>0.244 -0.065 0.000 0 0.0000 1.5708</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/KitchenCountertop/3</uri>
+      <name>room_7_kitchencountertop_2</name>
+      <pose>1.570 0.932 0.000 0 0.0000 3.1416</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/KitchenSink/2</uri>
+      <name>room_7_kitchensink_3</name>
+      <pose>-1.488 -0.075 0.000 0 0.0000 1.5708</pose>
+      <static>true</static>
+    </include>
+    <model name="room_7_wooden_bowl_01_4">
+      <static>true</static>
+      <pose>1.457 -0.029 0.760 0 0.0000 1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/wooden_bowl_01/wooden_bowl_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.045 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.310 0.310 0.090</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/TrashBin/2</uri>
+      <name>room_7_trashbin_5</name>
+      <pose>-0.007 3.740 0.000 0 0.0000 3.1416</pose>
+      <static>true</static>
+    </include>
+    <model name="room_7_modern_ceiling_lamp_01_6">
+      <static>true</static>
+      <pose>-0.427 1.965 1.329 0 0.0000 0.0000</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Toilet/2</uri>
+      <name>room_8_toilet_0</name>
+      <pose>1.500 4.344 0.000 0 0.0000 3.1416</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Bathtub/1</uri>
+      <name>room_8_bathtub_1</name>
+      <pose>1.465 6.177 0.000 0 0.0000 4.7124</pose>
+      <static>true</static>
+    </include>
+    <model name="room_8_wicker_basket_02_2">
+      <static>true</static>
+      <pose>-1.926 7.325 0.000 0 0.0000 3.1416</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/wicker_basket_02/wicker_basket_02.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.070 0.020 0.100 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.350 0.250 0.200</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_8_ornate_mirror_01_3">
+      <static>true</static>
+      <pose>0.584 4.055 1.554 0 0.0000 3.1416</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/ornate_mirror_01/ornate_mirror_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 -0.041 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.490 0.030 0.740</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_9_wall_clock_0">
+      <static>true</static>
+      <pose>3.945 6.716 1.847 0 0.0000 4.7124</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/wall_clock/wall_clock.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 -0.020 0.000 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.320 0.050 0.320</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_9_modern_ceiling_lamp_01_1">
+      <static>true</static>
+      <pose>2.923 -0.151 1.329 0 0.0000 1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Table/4</uri>
+      <name>room_10_table_0</name>
+      <pose>8.352 -5.445 0.000 0 0.0000 0.0000</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Dining Chair/1</uri>
+      <name>room_10_dining_chair_1</name>
+      <pose>7.062 -5.590 0.000 0 0.0000 1.5708</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Dining Chair/1</uri>
+      <name>room_10_dining_chair_2</name>
+      <pose>8.700 -6.385 0.000 0 0.0000 3.1416</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Cabinet/3</uri>
+      <name>room_10_cabinet_3</name>
+      <pose>6.190 -7.185 0.000 0 0.0000 0.0000</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/GoogleResearch/models/Threshold_Dinner_Plate_Square_Rim_White_Porcelain/1</uri>
+      <name>room_10_threshold_dinner_plate_square_rim_white_porcelain_4</name>
+      <pose>8.448 -5.587 1.015 0 0.0000 4.7124</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/GoogleResearch/models/Threshold_Dinner_Plate_Square_Rim_White_Porcelain/1</uri>
+      <name>room_10_threshold_dinner_plate_square_rim_white_porcelain_5</name>
+      <pose>8.047 -5.723 1.015 0 0.0000 1.5708</pose>
+      <static>true</static>
+    </include>
+    <model name="room_10_ceramic_vase_01_6">
+      <static>true</static>
+      <pose>7.789 -5.306 1.015 0 0.0000 4.7124</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/ceramic_vase_01/ceramic_vase_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.200 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.200 0.200 0.400</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_10_potted_plant_04_7">
+      <static>true</static>
+      <pose>6.332 -7.013 1.020 0 0.0000 4.7124</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/potted_plant_04/potted_plant_04.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 0.135 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.170 0.190 0.270</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_10_potted_plant_02_8">
+      <static>true</static>
+      <pose>4.310 -4.687 0.000 0 0.0000 4.7124</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/potted_plant_02/potted_plant_02.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>-0.050 0.090 0.420 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.700 0.660 0.840</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_10_hanging_picture_frame_02_9">
+      <static>true</static>
+      <pose>8.896 -3.045 1.555 0 0.0000 0.0000</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/hanging_picture_frame_02/hanging_picture_frame_02.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 -0.020 -0.029 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.750 0.030 0.500</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_10_chandelier_01_10">
+      <static>true</static>
+      <pose>6.857 -5.007 2.498 0 0.0000 0.0000</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/Chandelier_01/Chandelier_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 -0.010 -0.398 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.750 0.820 0.800</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_11_hanging_picture_frame_02_0">
+      <static>true</static>
+      <pose>8.344 -1.045 1.654 0 0.0000 0.0000</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/hanging_picture_frame_02/hanging_picture_frame_02.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 -0.020 -0.029 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.750 0.030 0.500</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_11_modern_ceiling_lamp_01_1">
+      <static>true</static>
+      <pose>7.103 -2.051 1.329 0 0.0000 1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Sofa/3</uri>
+      <name>room_12_sofa_0</name>
+      <pose>9.430 5.382 0.000 0 0.0000 3.1416</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/CoffeeTable/2</uri>
+      <name>room_12_coffeetable_1</name>
+      <pose>8.225 5.033 0.000 0 0.0000 4.7124</pose>
+      <static>true</static>
+    </include>
+    <include>
+      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Bookshelf/4</uri>
+      <name>room_12_bookshelf_2</name>
+      <pose>4.070 1.772 0.000 0 0.0000 1.5708</pose>
+      <static>true</static>
+    </include>
+    <model name="room_12_potted_plant_02_3">
+      <static>true</static>
+      <pose>9.423 7.190 0.000 0 0.0000 3.1416</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/potted_plant_02/potted_plant_02.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>-0.050 0.090 0.420 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.700 0.660 0.840</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_12_hanging_picture_frame_02_4">
+      <static>true</static>
+      <pose>9.955 1.417 1.489 0 0.0000 4.7124</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/hanging_picture_frame_02/hanging_picture_frame_02.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 -0.020 -0.029 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.750 0.030 0.500</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="room_12_modern_ceiling_lamp_01_5">
+      <static>true</static>
+      <pose>7.036 3.269 1.329 0 0.0000 0.0000</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/props/modern_ceiling_lamp_01/modern_ceiling_lamp_01.gltf</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.000 0.000 0.696 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.430 0.430 0.950</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="target_0">
+      <static>true</static>
+      <pose>-7.103 5.120 0.000 0 0.0000 3.2978</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/target/meccha_chameleon.glb</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.022 0.000 0.216 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.140 0.079 0.433</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="target_1">
+      <static>true</static>
+      <pose>-2.029 -1.566 0.000 0 0.0000 2.2959</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/target/meccha_chameleon.glb</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.022 0.000 0.216 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.140 0.079 0.433</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <model name="target_2">
+      <static>true</static>
+      <pose>5.931 -1.600 0.000 0 0.0000 2.9521</pose>
+      <link name="link">
+        <visual name="visual">
+          <pose>0 0 0 1.570796 0 0</pose>
+          <geometry>
+            <mesh>
+              <uri>/home/abdal/IntelRobotics_project/Collaborative-UAV-Search/models/target/meccha_chameleon.glb</uri>
+            </mesh>
+          </geometry>
+        </visual>
+        <collision name="collision">
+          <pose>0.022 0.000 0.216 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.140 0.079 0.433</size>
+            </box>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+    <frame name="drone_spawn_0">
+      <pose>5.850 -3.900 0.06 0 0 0.0000</pose>
+    </frame>
+    <frame name="drone_spawn_1">
+      <pose>9.100 -3.900 0.06 0 0 3.1416</pose>
+    </frame>
+    <frame name="drone_spawn_2">
+      <pose>5.850 -5.900 0.06 0 0 3.1416</pose>
+    </frame>
   </world>
 </sdf>

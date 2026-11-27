@@ -24,7 +24,10 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'drone_flight = drone_flight.flight_publisher:main'
+            'drone_flight = drone_flight.flight_publisher:main',
+            'drone_flight_2 = drone_flight.flight_publisher_2:main',
+            'drone_flight_3 = drone_flight.flight_publisher_3:main',
+            'drone_flight_test = drone_flight.flight_speed_test:main',
         ],
     },
 )
