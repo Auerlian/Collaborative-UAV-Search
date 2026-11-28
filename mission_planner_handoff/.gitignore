@@ -1,40 +1,26 @@
-# Local interpreters and caches
 /.venv*/
+/.raw/
 **/__pycache__/
 *.py[cod]
 .pytest_cache/
-.ruff_cache/
-.mypy_cache/
-*.engine
-*.onnx.cache
-
-# ROS/Gazebo generated data
 **/.runtime/
-**/ros2_ws/build/
-**/ros2_ws/install/
-**/ros2_ws/log/
-**/.ros/
-*.log
-/gzserver.log
-/current_others/logs/
-/mission_planner/outputs/
-/target_mapping/runs/
-
-# Local training material, generated reviews, recordings and protected assets
 /raw_photo/
-/model_weights/*.pt
-/game_figure_yolo26n_linux_handoff/
-/game_figure_yolo26n_linux_handoff.zip
+/current_others/logs/
+/target_mapping/runs/
+/model_weights/
 /Ma_EnvGen_52People_20261115/
-/model_optimization_v2/
-/bounding_box_full_2d_data/
-/bounding_box_visible_2d_data/
-/human_scene_import/dataset_capture/runs/
-/handoff/*.zip
-/handoff/*.patch
-
-# Local credentials and workstation settings
+/current_others/runtime_project/
+*.zip
+*.mp4
+*.mkv
+/mission_planner/outputs/search_*/
+/mission_planner/outputs/live_*/
+/mission_planner/outputs/auto_room_runs/
 .env
 .env.local
 *.pem
 *.key
+
+# Retain the selected historical evidence referenced by the current documentation.
+!/mission_planner/outputs/search_integration_20261118T215917Z_Mqfm/
+!/mission_planner/outputs/search_integration_20261118T215917Z_Mqfm/final_tests.log

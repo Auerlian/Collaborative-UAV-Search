@@ -1,0 +1,70 @@
+{
+  "status": "PASS",
+  "run_id": "run_20261127T210932_783803Z_f8b19f3a",
+  "publisher_owners": {
+    "/drone_0/cmd_vel": [
+      "manual_flight_supervisor_drone_0_11918"
+    ],
+    "/manual_control/drone_0/actuator/cmd_vel": [
+      "manual_flight_supervisor_drone_0_11918"
+    ],
+    "/manual_control/drone_0/auto_request": [
+      "ma52_single_view_executor"
+    ]
+  },
+  "publishers_at_takeoff": {
+    "/clock": [
+      "ros_gz_bridge"
+    ],
+    "/drone_0/camera_info": [
+      "ros_gz_bridge"
+    ],
+    "/drone_0/image": [
+      "ros_gz_bridge"
+    ],
+    "/mission_planner/auto_room/status": [
+      "ma52_single_view_executor"
+    ],
+    "/mission_planner/live_viewpoint": [
+      "mission_planner_inspection"
+    ],
+    "/tf_static": [
+      "simulation_3d_map",
+      "target_mapping_pilot",
+      "camera_compat_drone_0_11918"
+    ]
+  },
+  "post_completion": {
+    "auto_requests": 0,
+    "duration_s": 10.112694698000269,
+    "end_monotonic": 2685.399639393,
+    "grants_after_completion": 0,
+    "modes": [
+      "KEYBOARD"
+    ],
+    "new_recommendations": 0,
+    "repeat_H_reason": "H rejected: room coverage already complete",
+    "start_monotonic": 2675.286944695,
+    "supervisor_messages": 201,
+    "velocity_topics": {
+      "/drone_0/cmd_vel": {
+        "max_abs_component": 0.0,
+        "messages": 202
+      },
+      "/manual_control/drone_0/actuator/cmd_vel": {
+        "max_abs_component": 0.0,
+        "messages": 202
+      }
+    },
+    "views": 10
+  },
+  "manual_command": {
+    "forward_mps": 0.02996125979998396,
+    "key": "w"
+  },
+  "landing_xyz": [
+    -6.3777964638201885,
+    -4.260866687341867,
+    0.05491681221855818
+  ]
+}

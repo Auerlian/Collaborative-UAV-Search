@@ -1,0 +1,5 @@
+# Install PyTorch 2.7.1 and torchvision 0.22.1 first using the index in README.md.
+numpy==1.26.4
+opencv-python==4.10.0.84
+ultralytics==8.4.213
+cffi==1.17.1
