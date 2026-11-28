@@ -177,7 +177,7 @@ class DroneFlight(Node):
 
         if msg is not self._cached_octomap_msg:
             pts_list = [
-                (p.x, p.y, p.z, 0.5 * (m.scale.x if m.scale.x > 0.0 else 0.1))
+                (p.x, p.y, p.z, 0.5 * (m.scale.x if m.scale.x > 0.0 else 0.2))
                 for m in msg.markers
                 if m.ns == 'map'
                 for p in m.points
@@ -201,7 +201,7 @@ class DroneFlight(Node):
         dz = pts[:, 2] - g
 
         d_N = torch.sqrt(dx * dx + dy * dy + dz * dz)
-        extra_s = torch.clamp(half_s_all - 0.125, min=0.0)
+        extra_s = torch.clamp(half_s_all - 0.1, min=0.0)
         d_eff = d_N - extra_s
 
         # Ignore self-hits on the drone's own frame/mast (scaled with DRONE_SCALE)

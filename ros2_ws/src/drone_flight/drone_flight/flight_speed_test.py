@@ -5,10 +5,14 @@ import math
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
+import zlib
 import torch
 
 from skopt import gp_minimize
@@ -40,9 +44,30 @@ from visualization_msgs.msg import MarkerArray
 DRONE_SCALE = 0.6  
 
 
+def _find_repo_root() -> Path:
+    for base in (Path(__file__).resolve(), Path.cwd().resolve()):
+        for candidate in (base, *base.parents):
+            if (candidate / "start.py").is_file() and (candidate / "ros2_ws").is_dir():
+                return candidate
+    return Path.home() / "IntelRobotics_project" / "Collaborative-UAV-Search"
+
+
+REPO_ROOT = _find_repo_root()
+ROS2_WS = REPO_ROOT / "ros2_ws"
+
+
 class DroneFlight(Node):
 
-    def __init__(self, drone_id: int = 1, n_drones: int = 1, no_gui: bool = False, n_calls: int = 40, log_dir: str = None):
+    def __init__(
+        self,
+        drone_id: int = 1,
+        n_drones: int = 1,
+        no_gui: bool = False,
+        n_calls: int = 15,
+        log_dir: str = None,
+        worker_url: str = None,
+        worker_id: str = None,
+    ):
         super().__init__(f'drone_flight_{drone_id}')
         self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
         self.declare_parameter('n_drones', n_drones)
@@ -52,9 +77,11 @@ class DroneFlight(Node):
         self.n_drones = int(self.get_parameter('n_drones').value)
         self.no_gui = bool(self.get_parameter('no_gui').value) or bool(no_gui)
         self.n_calls = int(self.get_parameter('n_calls').value)
-        self.log_dir = Path(log_dir).expanduser() if log_dir else (
-            Path.home() / 'IntelRobotics_project' / 'Collaborative-UAV-Search' / 'bo_logs'
-        )
+        self.worker_url = worker_url.rstrip('/') if worker_url else None
+        self.worker_id = worker_id or socket.gethostname()
+        self.active_remote_trial_id = None
+        self.last_stages_summary = {}
+        self.log_dir = Path(log_dir).expanduser() if log_dir else (REPO_ROOT / 'bo_logs')
         self.log_file_path = None
         self.jsonl_file_path = None
         self.trial_idx = 0
@@ -267,7 +294,7 @@ class DroneFlight(Node):
 
         if msg is not self._cached_octomap_msg:
             pts_list = [
-                (p.x, p.y, p.z, 0.5 * (m.scale.x if m.scale.x > 0.0 else 0.1))
+                (p.x, p.y, p.z, 0.5 * (m.scale.x if m.scale.x > 0.0 else 0.2))
                 for m in msg.markers
                 if m.ns == 'map'
                 for p in m.points
@@ -291,7 +318,7 @@ class DroneFlight(Node):
         dz = pts[:, 2] - g
 
         d_N = torch.sqrt(dx * dx + dy * dy + dz * dz)
-        extra_s = torch.clamp(half_s_all - 0.125, min=0.0)
+        extra_s = torch.clamp(half_s_all - 0.1, min=0.0)
         d_eff = d_N - extra_s
 
         valid = (d_N > 0.30 * DRONE_SCALE) & (d_eff <= max_radius)
@@ -794,7 +821,7 @@ class DroneFlight(Node):
                             break
 
                 if speed == 0.0 and fallback_speed > 0.0:
-                    vbest, speed = fallback_vbest, fallback_speed
+                    vbest, speed = fallback_vbest, min(fallback_speed, 0.25)
 
                 if speed == 0.0:
                     blocked_handle += 1
@@ -950,7 +977,7 @@ class DroneFlight(Node):
     def start_slam(self, n_drones: int = 1):
         drones_arg = ",".join(f"drone{i}" for i in range(1, n_drones + 1))
         return self._launch_proc(
-            "cd ~/IntelRobotics_project/Collaborative-UAV-Search/ros2_ws && "
+            f"cd '{ROS2_WS}' && "
             "source install/setup.bash && ros2 launch slam_backend multi_slam_stack.launch.py "
             "auto_install_deps:=false "
             f"drones:={drones_arg} "
@@ -962,7 +989,7 @@ class DroneFlight(Node):
     def start_sim(self, n_drones: int = 1):
         gui_flag = " --no-gui" if self.no_gui else ""
         proc = self._launch_proc(
-            f"cd ~/IntelRobotics_project/Collaborative-UAV-Search && python3 -u start.py --drones {n_drones}{gui_flag}",
+            f"cd '{REPO_ROOT}' && python3 -u start.py --drones {n_drones}{gui_flag}",
             capture_output=True,
         )
         state = {
@@ -994,7 +1021,7 @@ class DroneFlight(Node):
 
     def start_UXRCE_DDS_agent(self):
         return self._launch_proc(
-            "cd ~/IntelRobotics_project/Collaborative-UAV-Search/ros2_ws && "
+            f"cd '{ROS2_WS}' && "
             "source install/setup.bash && MicroXRCEAgent udp4 -p 8888"
         )
 
@@ -1126,7 +1153,7 @@ class DroneFlight(Node):
                     (-9.85, -2.13, 1.40, 0.0),    # Corridor room_4 (wall_0)
                     (-14.05, -2.40, 1.60, 300.0), # Goal 3:  room_0
                     (-9.85, -2.13, 1.30, 0.0),    # Corridor room_4 (exit room_0)
-                    (-9.85, 3.90, 1.20, 0.0),     # Corridor room_4 midpoint
+                    (-9.85, 5.59, 1.20, 0.0),     # Corridor room_4 north end (clear of ceiling lamp)
                 ],
             }
         if n_drones == 2:
@@ -1286,7 +1313,7 @@ class DroneFlight(Node):
             try:
                 for wx, wy, wz, wyaw in wps:
                     cmd = (
-                        "cd ~/IntelRobotics_project/Collaborative-UAV-Search/ros2_ws && "
+                        f"cd '{ROS2_WS}' && "
                         "source install/setup.bash && "
                         f"ros2 action send_goal /drone{node.drone_id}/target_setpoint_coordinates "
                         "custom_action_interfaces/action/TargetSetpointCoordinates "
@@ -1347,6 +1374,7 @@ class DroneFlight(Node):
         stages_summary = {}
         max_boot_retries = 3
         for n_drones in (1, 2, 3):
+            self._report_worker_progress(f"{n_drones}d (running)", stages_summary)
             active_nodes = [n for n in self.fleet_nodes if n.drone_id <= n_drones]
             stage_completed = False
 
@@ -1467,6 +1495,8 @@ class DroneFlight(Node):
             self.best_penalty = trial_total_penalty
             self.best_params = params_dict
 
+        self.last_stages_summary = stages_summary
+        self._report_worker_progress("finished", stages_summary)
         self.total_penalty = trial_total_penalty
         self.get_logger().info(f"=== Trial {self.trial_idx} Total Penalty (1+2+3 drones): {trial_total_penalty:.3f} ===")
         self._append_log(
@@ -1487,15 +1517,15 @@ class DroneFlight(Node):
     def bayesian_optimization(self):
         self._init_bo_logs()
         space = [
-            Real(1.0, 4.0, name='v_max'),
-            Real(0.2, 8.0, name='kr'),
-            Real(0.2, 8.0, name='kd'),
-            Real(0.2, 8.0, name='kdelta'),
-            Real(0.2, 8.0, name='kndrone'),
-            Real(0.2, 8.0, name='kddrone'),
+            Real(1.8, 2.7, name='v_max'),
+            Real(0.6, 3.5, name='kr'),
+            Real(0.6, 2.5, name='kd'),
+            Real(3.8, 6.2, name='kdelta'),
+            Real(0.45, 1.5, name='kndrone'),
+            Real(0.5, 6.0, name='kddrone'),
         ]
 
-        initial_params = [[1.8, 0.255, 0.380, 4.293, 1.0, 0.5]]
+        initial_params = [[2.3777, 2.8029, 1.3144, 5.2769, 0.6400, 5.8316]]
 
         try:
             result = gp_minimize(
@@ -1503,7 +1533,7 @@ class DroneFlight(Node):
                 space,
                 x0=initial_params,
                 n_calls=self.n_calls,
-                n_initial_points=5,
+                n_initial_points=min(3, max(1, self.n_calls - len(initial_params))),
                 random_state=42
             )
         except KeyboardInterrupt:
@@ -1562,15 +1592,107 @@ class DroneFlight(Node):
             self.get_logger().warn(f"Could not save/show convergence plot: {exc}")
 
 
+    def _coordinator_post(self, path: str, payload: dict, retries: int = 10, timeout: float = 15.0) -> dict | None:
+        if not self.worker_url:
+            return None
+        url = f"{self.worker_url}{path}"
+        data = json.dumps(payload).encode("utf-8")
+        for attempt in range(1, retries + 1):
+            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                if retries == 1:
+                    return None
+                wait_s = min(15.0, 2.0 * attempt)
+                self.get_logger().warn(f"Coordinator {path} attempt {attempt}/{retries} failed ({exc}); retrying in {wait_s:.0f}s...")
+                time.sleep(wait_s)
+        return None
+
+    def _report_worker_progress(self, stage: str, partial_stages: dict):
+        if not self.worker_url or self.active_remote_trial_id is None:
+            return
+        self._coordinator_post(
+            "/progress",
+            {
+                "trial_id": self.active_remote_trial_id,
+                "worker_id": self.worker_id,
+                "stage": stage,
+                "partial_stages": partial_stages,
+            },
+            retries=1,
+            timeout=5.0,
+        )
+
+    def run_distributed_worker(self):
+        self._init_bo_logs()
+        self.get_logger().info(
+            f"Started Distributed BO Worker '{self.worker_id}' -> Coordinator: {self.worker_url}"
+        )
+        try:
+            while rclpy.ok():
+                resp = self._coordinator_post("/ask", {"worker_id": self.worker_id}, retries=30, timeout=15.0)
+                if resp is None:
+                    self.get_logger().error("Could not reach BO Coordinator after multiple retries. Stopping worker.")
+                    return
+                if resp.get("done"):
+                    self.get_logger().info(f"Coordinator signaled completion: {resp.get('reason', 'done')}")
+                    return
+                if resp.get("wait"):
+                    retry_s = float(resp.get("retry_sec", 15.0))
+                    self.get_logger().info(resp.get("reason", f"Standing by ({retry_s:.0f}s)..."))
+                    time.sleep(retry_s)
+                    continue
+
+                trial_id = int(resp["trial_id"])
+                self.n_calls = int(resp.get("total_epochs", self.n_calls))
+                self.trial_idx = trial_id - 1
+                x = [float(v) for v in resp["x"]]
+                self.active_remote_trial_id = trial_id
+
+                penalty = self.objective_function(x)
+
+                tell_resp = self._coordinator_post(
+                    "/tell",
+                    {
+                        "trial_id": trial_id,
+                        "worker_id": self.worker_id,
+                        "x": x,
+                        "total_penalty": penalty,
+                        "stages": self.last_stages_summary,
+                    },
+                    retries=30,
+                    timeout=15.0,
+                )
+                self.active_remote_trial_id = None
+                if tell_resp:
+                    self.get_logger().info(
+                        f"[Coordinator] Completed {tell_resp.get('completed_count')}/{tell_resp.get('total_epochs')} "
+                        f"| Global Best: {tell_resp.get('best_penalty')} ({tell_resp.get('best_params')})"
+                    )
+        except KeyboardInterrupt:
+            self.get_logger().info(f"Worker '{self.worker_id}' interrupted by operator.")
+
+
 def main(args=None):
+    # Isolate ROS 2 DDS discovery strictly to localhost so multiple laptops on the same Wi-Fi never cross-talk
+    os.environ.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    default_domain = 10 + (zlib.crc32(socket.gethostname().encode("utf-8")) % 89)
+    os.environ.setdefault("ROS_DOMAIN_ID", str(default_domain))
+
     rclpy.init(args=args)
     cli_args = rclpy.utilities.remove_ros_args(sys.argv)[1:]
     parser = argparse.ArgumentParser(description="Bayesian Optimization for 3D-VFH multi-drone speed tuning.")
     parser.add_argument('n_drones', nargs='?', type=int, default=1, help='Initial drone count (1-3)')
     parser.add_argument('--no-gui', '--headless', dest='no_gui', action='store_true',
                         help='Run Gazebo headless (server only, no GUI window)')
-    parser.add_argument('--epochs', type=int, default=40, help='Number of BO trials (default: 40)')
+    parser.add_argument('--epochs', type=int, default=15, help='Number of BO trials in standalone mode (default: 15)')
     parser.add_argument('--log-dir', type=str, default=None, help='Directory for BO evaluation logs')
+    parser.add_argument('--worker', type=str, default=None,
+                        help='Coordinator URL for multi-laptop mode (e.g. http://192.168.1.50:8765)')
+    parser.add_argument('--worker-name', type=str, default=None,
+                        help='Optional display name for this laptop worker (default: hostname)')
     parsed = parser.parse_args(cli_args)
 
     nodes = [
@@ -1580,6 +1702,8 @@ def main(args=None):
             no_gui=parsed.no_gui,
             n_calls=parsed.epochs,
             log_dir=parsed.log_dir,
+            worker_url=parsed.worker,
+            worker_id=parsed.worker_name,
         )
         for i in (1, 2, 3)
     ]
@@ -1593,7 +1717,10 @@ def main(args=None):
     spin_thread.start()
 
     try:
-        nodes[0].bayesian_optimization()
+        if parsed.worker:
+            nodes[0].run_distributed_worker()
+        else:
+            nodes[0].bayesian_optimization()
     finally:
         for node in nodes:
             node.destroy_node()

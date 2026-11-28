@@ -1,0 +1,7 @@
+=== BO Run Started 20261128_175034 | epochs=40 | headless=False ===
+Text log : /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_run_20261128_175034.log
+JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_run_20261128_175034.jsonl
+
+[17:50:34] === BO Trial 1/40 (1->2->3 drones): v_max=1.800, kr=0.255, kd=0.380, kdelta=4.293, kndrone=1.000, kddrone=0.500 ===
+
+=== INTERRUPTED at trial 1 | Best So Far: inf (None) ===
