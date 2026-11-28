@@ -9,8 +9,10 @@ and installs any missing ones via pip before starting:
   5. Optional RViz2 viewer
 
 Launch the simulation (or real drone driver) separately, e.g.:
-  Terminal 1 (sim):   ros2 launch drone_slam_sim sim.launch.py publish_gt_tf:=false rviz:=false
-  Terminal 2 (SLAM):  ros2 launch slam_backend slam_stack.launch.py rviz:=true
+  Terminal 1 (sim):   ros2 launch drone_slam_sim single_fullness_sim.launch.py
+  Terminal 2 (SLAM):  ros2 launch slam_backend slam_stack.launch.py \
+                        drone1_spawn:="-0.70,6.20,0.08,-1.570796" \
+                        rviz:=true
 """
 
 import importlib.util
@@ -137,6 +139,8 @@ def _launch_setup(context):
     use_sim_time = _as_bool(context, 'use_sim_time')
     octomap_res = float(LaunchConfiguration('octomap_resolution').perform(context))
     octomap_max_range = float(LaunchConfiguration('octomap_max_range').perform(context))
+    kf_dist = float(LaunchConfiguration('keyframe_distance').perform(context))
+    kf_voxel = float(LaunchConfiguration('keyframe_voxel_size').perform(context))
     drone1_spawn = _parse_xyzyaw(context, 'drone1_spawn')
 
     fastlio_config = os.path.join(
@@ -178,7 +182,11 @@ def _launch_setup(context):
         output='screen',
         parameters=[
             sim_time_param,
-            {'drone_name': drone_name},
+            {
+                'drone_name': drone_name,
+                'keyframe_distance': kf_dist,
+                'voxel_size': kf_voxel,
+            },
         ],
     )
 
@@ -263,7 +271,9 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('map_frame', default_value='map'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
-        DeclareLaunchArgument('octomap_resolution', default_value='0.10'),
+        DeclareLaunchArgument('keyframe_distance', default_value='0.35'),
+        DeclareLaunchArgument('keyframe_voxel_size', default_value='0.20'),
+        DeclareLaunchArgument('octomap_resolution', default_value='0.20'),
         DeclareLaunchArgument('octomap_max_range', default_value='20.0'),
         DeclareLaunchArgument('rviz', default_value='false'),
         OpaqueFunction(function=_launch_setup),

@@ -173,12 +173,18 @@ class SlamBackendNode(Node):
         position_after_update = np.asarray(
             self.current_estimate.atPose3(kf.gtsam_key).translation()
         )
-        loop_jump = np.linalg.norm(position_after_update - position_before_update)
+        max_shift = float(np.linalg.norm(position_after_update - position_before_update))
+        if loop_detected:
+            for r_kfs in self.keyframes.values():
+                for prev_kf in r_kfs.values():
+                    if prev_kf.last_T_map is not None and self.current_estimate.exists(prev_kf.gtsam_key):
+                        new_t = self.current_estimate.atPose3(prev_kf.gtsam_key).translation()
+                        max_shift = max(max_shift, float(np.linalg.norm(new_t - prev_kf.last_T_map[:3, 3])))
         reset_octomap = (
             loop_detected
-            and loop_jump >= 0.06
+            and max_shift >= 0.10
             and not self._octomap_reset_pending
-            and time.monotonic() - self._last_octomap_reset_time >= 10.0
+            and time.monotonic() - self._last_octomap_reset_time >= 15.0
         )
         for active_robot, keyframes in self.keyframes.items():
             if keyframes:
@@ -260,10 +266,8 @@ class SlamBackendNode(Node):
                 return False
             source_pcd = o3d.geometry.PointCloud()
             source_pcd.points = o3d.utility.Vector3dVector(current_points)
-            source_pcd = source_pcd.voxel_down_sample(voxel_size=0.15)
             target_pcd = o3d.geometry.PointCloud()
             target_pcd.points = o3d.utility.Vector3dVector(candidate_points)
-            target_pcd = target_pcd.voxel_down_sample(voxel_size=0.15)
             target_pcd.estimate_normals(
                 search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.6, max_nn=30)
             )
@@ -354,12 +358,12 @@ class SlamBackendNode(Node):
             f"Reset OctoMap after loop closure; replaying {len(self._octomap_replay_keyframes)} optimized keyframes..."
         )
         self._octomap_replay_timer = self.create_timer(
-            0.03,
+            0.02,
             self._replay_next_octomap_keyframe,
         )
 
     def _replay_next_octomap_keyframe(self):
-        replay_batch_size = 1
+        replay_batch_size = 3
         replay_end = min(
             self._octomap_replay_index + replay_batch_size,
             len(self._octomap_replay_keyframes),

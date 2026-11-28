@@ -19,12 +19,13 @@ def _stamp_to_ns(stamp) -> int:
 
 
 class KeyframeProcessor(Node):
-    """Extracts 0.10 m downsampled, timestamp-synchronized keyframes + Scan Context descriptors."""
+    """Extracts 0.20 m downsampled, timestamp-synchronized keyframes + Scan Context descriptors."""
 
     def __init__(self):
         super().__init__('keyframe_processor')
         self.drone_name = self.declare_parameter('drone_name', 'drone1').value
-        self.voxel_size = float(self.declare_parameter('voxel_size', 0.10).value)
+        self.keyframe_distance = float(self.declare_parameter('keyframe_distance', 0.35).value)
+        self.voxel_size = float(self.declare_parameter('voxel_size', 0.20).value)
         self.max_sync_slop_sec = float(self.declare_parameter('max_sync_slop_sec', 0.035).value)
 
         self.previous_position = None
@@ -56,7 +57,8 @@ class KeyframeProcessor(Node):
 
         self.get_logger().info(
             f'Keyframe processor started for {self.drone_name} '
-            f'(voxel_size={self.voxel_size:.2f} m, max_sync_slop={self.max_sync_slop_sec*1e3:.0f} ms)'
+            f'(kf_dist={self.keyframe_distance:.2f} m, voxel_size={self.voxel_size:.2f} m, '
+            f'max_sync_slop={self.max_sync_slop_sec*1e3:.0f} ms)'
         )
 
     def _find_synced_cloud(self, odom_stamp) -> PointCloud2 | None:
@@ -98,8 +100,8 @@ class KeyframeProcessor(Node):
             accumulated_rotation = 0.0
 
         if (
-            accumulated_distance >= 0.25
-            or (accumulated_rotation >= 60.0 and accumulated_distance >= 0.2)
+            accumulated_distance >= self.keyframe_distance
+            or (accumulated_rotation >= 60.0 and accumulated_distance >= 0.20)
             or keyframe
         ):
             synced_cloud = self._find_synced_cloud(message.header.stamp)
