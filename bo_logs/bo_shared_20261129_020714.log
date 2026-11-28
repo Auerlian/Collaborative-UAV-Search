@@ -1,0 +1,6 @@
+=== Shared Distributed BO Started 20261129_020714 | target_epochs=20 | seed=101 ===
+Text log : /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_shared_20261129_020714.log
+JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_shared_20261129_020714.jsonl
+[Warm-Start] Loaded 3 in-bounds prior trial(s). Best prior penalty: 7616.132 ({'v_max': 2.2092, 'kr': 2.5809, 'kd': 0.7717, 'kdelta': 4.3877, 'kndrone': 0.2034, 'kddrone': 3.3696}). Total target trials set to 23.
+[02:07:42] [ASK] Trial 4/23 -> worker='laptop3' | {'v_max': 1.65, 'kr': 1.5, 'kd': 1.5, 'kdelta': 5.2, 'kndrone': 0.12, 'kddrone': 1.5}
+[02:11:43] [ASK] Trial 5/23 -> worker='laptop1' | {'v_max': 1.9183, 'kr': 3.3628, 'kd': 2.4705, 'kdelta': 3.8032, 'kndrone': 0.2671, 'kddrone': 1.5127}

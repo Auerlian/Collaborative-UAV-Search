@@ -175,3 +175,8 @@ JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo
   --- 3-drone stage penalty: 11547.469 ---
 === Trial 16 Total: 27213.783 | Best So Far: 7616.132 (Trial 9 on 'laptop1': {'v_max': 2.2092, 'kr': 2.5809, 'kd': 0.7717, 'kdelta': 4.3877, 'kndrone': 0.2034, 'kddrone': 3.3696}) ===
 [02:02:35] [ASK] Trial 17/20 -> worker='laptop3' | {'v_max': 2.2102, 'kr': 2.5435, 'kd': 0.7788, 'kdelta': 4.0072, 'kndrone': 0.3872, 'kddrone': 3.3806}
+
+=== FINAL DISTRIBUTED BO SUMMARY (14 trials) ===
+Best Trial : #9 (worker: laptop1)
+Best Params: {'v_max': 2.2092, 'kr': 2.5809, 'kd': 0.7717, 'kdelta': 4.3877, 'kndrone': 0.2034, 'kddrone': 3.3696}
+Min Penalty: 7616.1318

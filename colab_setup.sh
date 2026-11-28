@@ -3,15 +3,32 @@
 # Supports Google Drive prebuilt caching so Colab #2, #3, #4 boot in ~3 minutes.
 set -euo pipefail
 
-# Prefer Ubuntu 24.04 system /usr/bin (Python 3.12 + ROS 2 Jazzy) over Colab's /usr/local/bin (Python 3.13)
-export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
-
 WORK_ROOT="${WORK_ROOT:-/content/uav_work}"
 REPO_DIR="${WORK_ROOT}/Collaborative-UAV-Search"
 PX4_DIR="${WORK_ROOT}/PX4-Autopilot"
 CACHE_DIR="${CACHE_DIR:-/content/drive/MyDrive/uav_bo_cache}"
 CACHE_TAR="${CACHE_DIR}/uav_prebuilt_2404.tar.gz"
 NPROC="$(nproc)"
+
+# ROS 2 Jazzy requires Ubuntu 24.04's Python 3.12 (Colab defaults python3 -> 3.13)
+PY312="/usr/bin/python3.12"
+if [ ! -x "${PY312}" ]; then
+    PY312="/usr/bin/python3"
+fi
+PY_SHIM_DIR="${WORK_ROOT}/py312_bin"
+mkdir -p "${PY_SHIM_DIR}"
+ln -sf "${PY312}" "${PY_SHIM_DIR}/python3"
+ln -sf "${PY312}" "${PY_SHIM_DIR}/python"
+cat > "${PY_SHIM_DIR}/ros2" <<EOF
+#!/usr/bin/env bash
+exec ${PY312} /opt/ros/jazzy/bin/ros2 "\$@"
+EOF
+cat > "${PY_SHIM_DIR}/colcon" <<EOF
+#!/usr/bin/env bash
+exec ${PY312} /usr/bin/colcon "\$@"
+EOF
+chmod +x "${PY_SHIM_DIR}/ros2" "${PY_SHIM_DIR}/colcon"
+export PATH="${PY_SHIM_DIR}:/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
 
 echo "================================================================"
 echo " Colab UAV BO Worker Setup (Ubuntu $(lsb_release -rs), ${NPROC} CPUs)"
@@ -84,20 +101,23 @@ if ! command -v ccache >/dev/null 2>&1 || ! dpkg -s cppzmq-dev >/dev/null 2>&1 |
         libasio-dev libtinyxml2-dev
 fi
 
-# --- 2. Python dependencies (installed for Ubuntu 24.04 system python3 used by ROS 2) ---
-echo "[2/5] Installing Python dependencies..."
-/usr/bin/python3 -m pip install --quiet --break-system-packages \
+# --- 2. Python dependencies (installed for Ubuntu 24.04 Python 3.12 used by ROS 2 Jazzy) ---
+echo "[2/5] Installing Python dependencies into ${PY312}..."
+"${PY312}" -m pip install --quiet --break-system-packages \
     "setuptools<80" wheel \
     open3d gtsam scikit-optimize numpy scipy matplotlib \
     kconfiglib jinja2 jsonschema pyros-genmsg "empy==3.3.4" packaging toml lark catkin_pkg \
     cerberus future lxml nunavut pkgconfig psutil pycryptodome pygments \
     pymavlink pynacl pyserial pyulog pyyaml requests six sympy
-/usr/bin/python3 -c "import torch" 2>/dev/null || \
-    /usr/bin/python3 -m pip install --quiet --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu
+"${PY312}" -c "import torch" 2>/dev/null || \
+    "${PY312}" -m pip install --quiet --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu
 
-# --- 3. Restore prebuilt cache from Google Drive if available ---
+# --- 3. Restore prebuilt cache from Google Drive if available (and not already on disk) ---
 RESTORED_CACHE=0
-if [ -f "${CACHE_TAR}" ]; then
+if [ -d "${PX4_DIR}/build/px4_sitl_default/src/modules/simulation/gz_plugins" ] && command -v MicroXRCEAgent >/dev/null 2>&1; then
+    echo "[3/5] Prebuilt PX4 & MicroXRCEAgent already present locally; skipping cache extract."
+    RESTORED_CACHE=1
+elif [ -f "${CACHE_TAR}" ]; then
     echo "[3/5] Found Google Drive prebuilt cache (${CACHE_TAR}); extracting..."
     tar -xzf "${CACHE_TAR}" -C /
     ldconfig
@@ -115,7 +135,7 @@ if [ ! -d "${PX4_DIR}/build/px4_sitl_default/src/modules/simulation/gz_plugins" 
             https://github.com/PX4/PX4-Autopilot.git "${PX4_DIR}"
     fi
     rm -rf "${PX4_DIR}/build/px4_sitl_default"
-    (cd "${PX4_DIR}" && CMAKE_ARGS="-DPython3_EXECUTABLE=/usr/bin/python3" make px4_sitl_default)
+    (cd "${PX4_DIR}" && CMAKE_ARGS="-DPython3_EXECUTABLE=${PY312}" make px4_sitl_default)
 else
     echo "[4a/5] PX4-Autopilot SITL already built."
 fi
@@ -129,13 +149,19 @@ else
     echo "[4b/5] MicroXRCEAgent already installed."
 fi
 
-echo "[4c/5] Building ROS 2 workspace..."
+echo "[4c/5] Building ROS 2 workspace (Python: $(${PY312} --version))..."
 set +u
 source /opt/ros/jazzy/setup.bash
 set -u
 cd "${REPO_DIR}/ros2_ws"
-CMAKE_PY_ARGS="-DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3"
-if [ "${RESTORED_CACHE}" -eq 1 ] && [ -f "${REPO_DIR}/ros2_ws/install/setup.bash" ]; then
+NEED_CACHE_REFRESH=0
+if [ -d "${REPO_DIR}/ros2_ws/install" ] && find "${REPO_DIR}/ros2_ws/install" -maxdepth 4 -name 'python3.13' 2>/dev/null | grep -q .; then
+    echo "      Detected Python 3.13 artifacts in ros2_ws/install; rebuilding cleanly for Python 3.12..."
+    rm -rf "${REPO_DIR}/ros2_ws/build" "${REPO_DIR}/ros2_ws/install" "${REPO_DIR}/ros2_ws/log"
+    NEED_CACHE_REFRESH=1
+fi
+CMAKE_PY_ARGS="-DPython3_EXECUTABLE=${PY312} -DPYTHON_EXECUTABLE=${PY312}"
+if [ "${RESTORED_CACHE}" -eq 1 ] && [ "${NEED_CACHE_REFRESH}" -eq 0 ] && [ -f "${REPO_DIR}/ros2_ws/install/setup.bash" ]; then
     # Quick incremental rebuild of Python + config packages after git pull
     colcon build --packages-select drone_flight fast_lio slam_backend drone_frontend \
         --cmake-args ${CMAKE_PY_ARGS}
@@ -146,8 +172,8 @@ else
         --cmake-args ${CMAKE_PY_ARGS}
 fi
 
-# --- 5. Save prebuilt cache to Google Drive if mounted & cache doesn't exist yet ---
-if [ "${RESTORED_CACHE}" -eq 0 ] && [ -d "/content/drive/MyDrive" ]; then
+# --- 5. Save prebuilt cache to Google Drive if mounted & cache doesn't exist yet (or refreshed for py3.12) ---
+if { [ "${RESTORED_CACHE}" -eq 0 ] || [ "${NEED_CACHE_REFRESH}" -eq 1 ]; } && [ -d "/content/drive/MyDrive" ]; then
     echo "[5/5] Saving prebuilt cache to Google Drive (${CACHE_TAR}) so future Colab tabs boot in ~3 min..."
     mkdir -p "${CACHE_DIR}"
     tar --exclude='.git' -czf "${CACHE_TAR}.tmp" \
@@ -169,9 +195,9 @@ fi
 
 # Ensure NVIDIA EGL ICD config exists so Gazebo Harmonic ogre2 uses the NVIDIA GPU (not CPU llvmpipe)
 if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
-    NVIDIA_EGL_LIB="$(ldconfig -p | awk '/libEGL_nvidia\.so\.0/{print $NF; exit}')"
+    NVIDIA_EGL_LIB="$(find /usr/lib64-nvidia /usr/lib /usr/local/nvidia -name 'libEGL_nvidia.so.0' 2>/dev/null | head -n 1 || true)"
     if [ -z "${NVIDIA_EGL_LIB}" ]; then
-        NVIDIA_EGL_LIB="$(find /usr/lib /usr/local/nvidia -name 'libEGL_nvidia.so.0' 2>/dev/null | head -n 1 || true)"
+        NVIDIA_EGL_LIB="$(ldconfig -p | awk '/libEGL_nvidia\.so\.0/{print $NF; exit}')"
     fi
     if [ -n "${NVIDIA_EGL_LIB}" ]; then
         mkdir -p /usr/share/glvnd/egl_vendor.d
@@ -192,8 +218,15 @@ fi
 # Ensure identical seed=7 world
 cd "${REPO_DIR}"
 if [ ! -f "${REPO_DIR}/world.sdf" ]; then
-    /usr/bin/python3 generate_world.py --seed 7 --output world.sdf >/dev/null
+    "${PY312}" generate_world.py --seed 7 --output world.sdf >/dev/null
 fi
+
+# Quick sanity check that rclpy + torch + open3d + gtsam + drone_flight load under Python 3.12
+set +u
+source /opt/ros/jazzy/setup.bash
+source "${REPO_DIR}/ros2_ws/install/setup.bash"
+set -u
+"${PY312}" -c "import rclpy, torch, open3d, gtsam, skopt, px4_msgs, custom_action_interfaces, drone_measurements; print('[OK] Python 3.12 + ROS 2 Jazzy + all deps verified!')"
 
 echo "================================================================"
 echo " Colab Worker Ready!"
