@@ -61,6 +61,7 @@ class BOCoordinator:
         warm_start_files: list[str] | None = None,
     ):
         self.lock = threading.Lock()
+        self.ask_lock = threading.Lock()
         self.total_epochs = max(1, int(total_epochs))
         self.n_initial_points = max(1, int(n_initial_points))
         self.seed = int(seed)
@@ -183,35 +184,33 @@ class BOCoordinator:
             print(msg, flush=True)
             self._append_log(msg)
 
-    def _propose_next_x_locked(self) -> list[float]:
-        self.ask_seq += 1
-        existing_x = [c["x"] for c in self.completed] + [inf["x"] for inf in self.in_flight.values()]
+    def _propose_next_x(self, completed_snap: list[dict], in_flight_snap: list[dict], ask_seq: int) -> list[float]:
+        existing_x = [c["x"] for c in completed_snap] + [inf["x"] for inf in in_flight_snap]
 
-        if self.pending_queue:
-            return self.pending_queue.pop(0)
+        with self.lock:
+            if self.pending_queue:
+                return self.pending_queue.pop(0)
+            if len(completed_snap) < max(2, self.n_initial_points):
+                for _ in range(20):
+                    cand = [float(v) for v in self.init_sampler.ask()]
+                    if all(_norm_dist(cand, ex) > 1e-3 for ex in existing_x):
+                        return cand
+                return [float(v) for v in self.init_sampler.ask()]
 
-        # Before GP has enough finished points, draw distinct quasi-random points from persistent sampler
-        if len(self.completed) < max(2, self.n_initial_points):
-            for _ in range(20):
-                cand = [float(v) for v in self.init_sampler.ask()]
-                if all(_norm_dist(cand, ex) > 1e-3 for ex in existing_x):
-                    return cand
-            return [float(v) for v in self.init_sampler.ask()]
-
-        # GP active: fit on completed trials, then apply Kriging Believer lies for in-flight workers
-        n_init = min(self.n_initial_points, len(self.completed))
+        # GP fit runs outside self.lock so /status and /progress never block
+        n_init = min(self.n_initial_points, len(completed_snap))
         opt = Optimizer(
             self.space,
             base_estimator="GP",
             acq_func="gp_hedge",
             n_initial_points=n_init,
-            random_state=self.seed + self.ask_seq,
+            random_state=self.seed + ask_seq,
         )
-        opt.tell([c["x"] for c in self.completed], [c["total_penalty"] for c in self.completed])
+        opt.tell([c["x"] for c in completed_snap], [c["total_penalty"] for c in completed_snap])
 
-        if self.in_flight and opt.models:
+        if in_flight_snap and opt.models:
             gp_model = opt.models[-1]
-            for inf in self.in_flight.values():
+            for inf in in_flight_snap:
                 x_trans = opt.space.transform([inf["x"]])
                 y_hat = float(gp_model.predict(x_trans)[0])
                 opt.tell(inf["x"], y_hat)
@@ -225,50 +224,58 @@ class BOCoordinator:
 
     def handle_ask(self, payload: dict) -> dict:
         worker_id = str(payload.get("worker_id") or "unknown")
-        with self.lock:
-            self._expire_stale_leases_locked()
+        with self.ask_lock:
+            with self.lock:
+                self._expire_stale_leases_locked()
 
-            if len(self.completed) >= self.total_epochs:
-                self._maybe_write_final_summary_locked()
-                return {"done": True, "reason": "All target epochs completed."}
+                if len(self.completed) >= self.total_epochs:
+                    self._maybe_write_final_summary_locked()
+                    return {"done": True, "reason": "All target epochs completed."}
 
-            if len(self.completed) + len(self.in_flight) >= self.total_epochs:
+                if len(self.completed) + len(self.in_flight) >= self.total_epochs:
+                    return {
+                        "done": False,
+                        "wait": True,
+                        "retry_sec": 15.0,
+                        "reason": "Remaining trial(s) already in flight on other worker(s); standing by.",
+                    }
+
+                self.ask_seq += 1
+                ask_seq = self.ask_seq
+                completed_snap = list(self.completed)
+                in_flight_snap = list(self.in_flight.values())
+
+            x = self._propose_next_x(completed_snap, in_flight_snap, ask_seq)
+
+            with self.lock:
+                trial_id = self.next_trial_id
+                self.next_trial_id += 1
+                now = time.time()
+                params = _params_dict(x)
+                self.in_flight[trial_id] = {
+                    "trial": trial_id,
+                    "worker_id": worker_id,
+                    "x": x,
+                    "params": params,
+                    "stage": "starting (1d)",
+                    "partial_stages": {},
+                    "started_at": now,
+                    "updated_at": now,
+                }
+                msg = (
+                    f"[{datetime.now().strftime('%H:%M:%S')}] [ASK] Trial {trial_id}/{self.total_epochs} -> "
+                    f"worker='{worker_id}' | {params}"
+                )
+                print(msg, flush=True)
+                self._append_log(msg)
                 return {
                     "done": False,
-                    "wait": True,
-                    "retry_sec": 15.0,
-                    "reason": "Remaining trial(s) already in flight on other worker(s); standing by.",
+                    "wait": False,
+                    "trial_id": trial_id,
+                    "total_epochs": self.total_epochs,
+                    "x": x,
+                    "params": params,
                 }
-
-            x = self._propose_next_x_locked()
-            trial_id = self.next_trial_id
-            self.next_trial_id += 1
-            now = time.time()
-            params = _params_dict(x)
-            self.in_flight[trial_id] = {
-                "trial": trial_id,
-                "worker_id": worker_id,
-                "x": x,
-                "params": params,
-                "stage": "starting (1d)",
-                "partial_stages": {},
-                "started_at": now,
-                "updated_at": now,
-            }
-            msg = (
-                f"[{datetime.now().strftime('%H:%M:%S')}] [ASK] Trial {trial_id}/{self.total_epochs} -> "
-                f"worker='{worker_id}' | {params}"
-            )
-            print(msg, flush=True)
-            self._append_log(msg)
-            return {
-                "done": False,
-                "wait": False,
-                "trial_id": trial_id,
-                "total_epochs": self.total_epochs,
-                "x": x,
-                "params": params,
-            }
 
     def handle_progress(self, payload: dict) -> dict:
         trial_id = int(payload.get("trial_id", -1))
@@ -443,11 +450,14 @@ def make_handler(coordinator: BOCoordinator):
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, data: dict):
             body = json.dumps(data).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
 
         def _read_json(self) -> dict:
             length = int(self.headers.get("Content-Length", "0"))

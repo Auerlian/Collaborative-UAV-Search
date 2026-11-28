@@ -1,0 +1,23 @@
+=== Shared Distributed BO Started 20261128_212406 | target_epochs=14 | seed=42 ===
+Text log : /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_shared_20261128_212406.log
+JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_shared_20261128_212406.jsonl
+[Warm-Start] Loaded 2 in-bounds prior trial(s). Best prior penalty: 12483.800 ({'v_max': 2.3777, 'kr': 2.8029, 'kd': 1.3144, 'kdelta': 5.2769, 'kndrone': 0.64, 'kddrone': 5.8316}). Total target trials set to 16.
+[21:24:41] [ASK] Trial 3/16 -> worker='laptop1' | {'v_max': 2.5169, 'kr': 1.132, 'kd': 2.0814, 'kdelta': 5.2324, 'kndrone': 0.9181, 'kddrone': 1.0499}
+
+[21:38:58] === Trial 3 Finished on 'laptop1' (3/16 done, 857s) | {'v_max': 2.5169, 'kr': 1.132, 'kd': 2.0814, 'kdelta': 5.2324, 'kndrone': 0.9181, 'kddrone': 1.0499} ===
+  [1d] drone1: status=fail wps=11/24 time=115.53s clear=0.040 fail=6500.0 pen=6615.609 | impact=True(lat=0.8, total=5.0, az=-5.0 m/s^2, gyro=12.1 rad/s), flipped=True, roll=95.1deg, pitch=-17.7deg, alt=0.13m, nav=14, offboard_lost=0
+  --- 1-drone stage penalty: 6615.609 ---
+  [2d] drone1: status=success wps=6/6 time=51.29s clear=0.019 fail=0.0 pen=51.325
+  [2d] drone2: status=fail wps=1/20 time=7.72s clear=0.033 fail=9500.0 pen=9507.786 | impact=True(lat=17.1, total=18.5, az=-6.9 m/s^2, gyro=1.5 rad/s), flipped=False, roll=-0.6deg, pitch=-0.5deg, alt=1.50m, nav=14, offboard_lost=0
+  --- 2-drone stage penalty: 9559.111 ---
+  [3d] drone1: status=success wps=6/6 time=41.73s clear=0.042 fail=0.0 pen=41.816
+  [3d] drone2: status=success wps=10/10 time=58.41s clear=0.398 fail=0.0 pen=59.203
+  [3d] drone3: status=fail wps=10/17 time=93.00s clear=0.418 fail=3500.0 pen=3593.835 | nav_timeout(140s) toward (-12.35,2.90,0.90)
+  --- 3-drone stage penalty: 3694.855 ---
+=== Trial 3 Total: 19869.575 | Best So Far: 12483.800 (Trial 1 on 'warm_start:bo_run_20261128_184117.jsonl': {'v_max': 2.3777, 'kr': 2.8029, 'kd': 1.3144, 'kdelta': 5.2769, 'kndrone': 0.64, 'kddrone': 5.8316}) ===
+[21:39:08] [ASK] Trial 4/16 -> worker='laptop1' | {'v_max': 2.3752, 'kr': 2.8032, 'kd': 1.3187, 'kdelta': 5.2612, 'kndrone': 0.6336, 'kddrone': 5.8316}
+
+=== FINAL DISTRIBUTED BO SUMMARY (3 trials) ===
+Best Trial : #1 (worker: warm_start:bo_run_20261128_184117.jsonl)
+Best Params: {'v_max': 2.3777, 'kr': 2.8029, 'kd': 1.3144, 'kdelta': 5.2769, 'kndrone': 0.64, 'kddrone': 5.8316}
+Min Penalty: 12483.8000

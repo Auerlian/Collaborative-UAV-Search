@@ -82,7 +82,7 @@ def _stage_badge(stg: dict | None, label: str) -> str:
     return f"{RED}{label}:FAIL({pen:.0f}){RST}"
 
 
-def _fetch_http_status(url: str, timeout: float = 2.5) -> dict | None:
+def _fetch_http_status(url: str, timeout: float = 8.0) -> dict | None:
     endpoint = url.rstrip("/") + "/status"
     try:
         with urllib.request.urlopen(endpoint, timeout=timeout) as resp:
