@@ -300,6 +300,29 @@ class BOCoordinator:
             inf = self.in_flight.pop(trial_id, None)
             duration_s = round(time.time() - inf["started_at"], 1) if inf else 0.0
             params = _params_dict(x)
+
+            # Never poison the GP with infrastructure boot failures (+15000); re-queue the point cleanly
+            has_boot_fail = any(
+                isinstance(stg, dict) and stg.get("boot_failed")
+                for stg in stages.values()
+            )
+            if has_boot_fail:
+                self.pending_queue.insert(0, x)
+                msg = (
+                    f"[{datetime.now().strftime('%H:%M:%S')}] [BOOT FAIL IGNORED] Trial {trial_id} on '{worker_id}' "
+                    f"had a stage boot failure; discarded from GP and re-queued {params}."
+                )
+                print(msg, flush=True)
+                self._append_log(msg)
+                return {
+                    "ok": True,
+                    "discarded_boot_fail": True,
+                    "completed_count": len(self.completed),
+                    "total_epochs": self.total_epochs,
+                    "best_penalty": round(self.best_penalty, 3) if math.isfinite(self.best_penalty) else None,
+                    "best_params": self.best_params,
+                    "is_new_best": False,
+                }
             entry = {
                 "trial": trial_id,
                 "worker_id": worker_id,

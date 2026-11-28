@@ -190,9 +190,15 @@ def main():
             world_path = Path(folder) / 'world.sdf'
             world_tree, world_name = make_world(model_path, args.drones, base_idx)
             world_tree.write(world_path, encoding='unicode')
-            processes.append(subprocess.Popen(
-                ['gz', 'sim', '-r'] + (['-s'] if args.no_gui else [])
-                + (['--render-engine', args.render_engine] if args.render_engine else []) + [str(world_path)], env=env))
+            gz_cmd = ['gz', 'sim', '-r']
+            if args.no_gui:
+                gz_cmd.append('-s')
+                if not env.get('DISPLAY'):
+                    gz_cmd.append('--headless-rendering')
+            if args.render_engine:
+                gz_cmd += ['--render-engine', args.render_engine]
+            gz_cmd.append(str(world_path))
+            processes.append(subprocess.Popen(gz_cmd, env=env))
             processes.append(subprocess.Popen(
                 ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge'] + bridge_topics(args.drones, base_idx, world_name),
                 env=env,
