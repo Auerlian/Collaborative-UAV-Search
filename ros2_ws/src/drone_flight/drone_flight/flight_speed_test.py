@@ -104,6 +104,8 @@ class DroneFlight(Node):
         self.cmd_yaw = 0.0
         self.cmd_target_yaw = float('nan')
         self.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
+        self.arming_state = VehicleStatus.ARMING_STATE_DISARMED
+        self.pre_flight_checks_pass = False
 
         self.px4_roll = 0.0
         self.px4_pitch = 0.0
@@ -580,6 +582,8 @@ class DroneFlight(Node):
 
     def vehicle_status_callback(self, msg):
         self.nav_state = msg.nav_state
+        self.arming_state = msg.arming_state
+        self.pre_flight_checks_pass = bool(msg.pre_flight_checks_pass)
 
     def vehicle_odometry_callback(self, msg):
         q = msg.q  # Hamilton [w, x, y, z], FRD -> NED
@@ -670,12 +674,16 @@ class DroneFlight(Node):
                 return result_msg
 
             if time.monotonic() > takeoff_deadline:
-                self.get_logger().error("Aborting takeoff (120s wall-clock timeout).")
+                reason = (
+                    f"takeoff_timeout(120s, nav={self.nav_state}, arm={self.arming_state}, "
+                    f"preflight={self.pre_flight_checks_pass}, alt={self.px4_alt:.2f}m)"
+                )
+                self.get_logger().error(f"Aborting takeoff -> {reason}")
                 self.halt()
                 goal_handle.abort()
                 result_msg.result = "Goal aborted due to takeoff timeout."
                 self.start_time = self.get_clock().now()
-                self._record_leg_result("fail", 500.0, "takeoff_timeout(120s)")
+                self._record_leg_result("fail", 500.0, reason)
                 return result_msg
 
             if self.px4_odom_received and (
@@ -713,9 +721,11 @@ class DroneFlight(Node):
 
             self.set_command(torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32), 1.0, yaw)
 
-            if setpoint_counter == 10:
-                self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
-                self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
+            if setpoint_counter >= 10 and (setpoint_counter - 10) % 15 == 0:
+                if self.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+                    self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
+                if self.arming_state != VehicleStatus.ARMING_STATE_ARMED:
+                    self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
             setpoint_counter += 1
 
             feedback_msg = TargetSetpointCoordinates.Feedback()
@@ -1413,6 +1423,8 @@ class DroneFlight(Node):
                     node._cached_octomap_pts = None
                     node._cached_octomap_hs = None
                     node.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
+                    node.arming_state = VehicleStatus.ARMING_STATE_DISARMED
+                    node.pre_flight_checks_pass = False
 
                 self.get_logger().info(
                     f"--- Starting {n_drones}-drone stage (attempt {attempt}/{max_boot_retries}) ---"

@@ -99,3 +99,8 @@ JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo
 === Trial 13 Total Penalty: 20418.773 | Best So Far: 7616.132 ({'v_max': 2.2092, 'kr': 2.5809, 'kd': 0.7717, 'kdelta': 4.3877, 'kndrone': 0.2034, 'kddrone': 3.3696}) ===
 
 [01:34:12] === BO Trial 15/20 (1->2->3 drones): v_max=2.286, kr=3.500, kd=0.600, kdelta=5.774, kndrone=0.041, kddrone=3.218 ===
+  [1d] drone1: status=success wps=24/24 time=346.78s clear=0.074 fail=0.0 pen=346.932
+  --- 1-drone stage penalty: 346.932 ---
+  [2d] drone1: status=fail wps=0/6 time=4.69s clear=0.000 fail=3000.0 pen=3004.688 | impact=True(lat=10.7, total=14.0, az=-9.0 m/s^2, gyro=4.9 rad/s), flipped=False, roll=0.5deg, pitch=2.6deg, alt=1.52m, nav=14, offboard_lost=0
+  [2d] drone2: status=success wps=20/20 time=227.08s clear=0.157 fail=0.0 pen=227.395
+  --- 2-drone stage penalty: 3232.083 ---

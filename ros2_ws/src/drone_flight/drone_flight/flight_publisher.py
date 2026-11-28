@@ -38,6 +38,7 @@ class DroneFlight(Node):
         self.cmd_speed = 0.0
         self.cmd_yaw = 0.0
         self.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
+        self.arming_state = VehicleStatus.ARMING_STATE_DISARMED
 
         # Candidate radii (floored above rsn: ~0.43m at 0.6x scale, ~0.72m at 1.0x scale)
         r_floor = 0.55 if DRONE_SCALE <= 0.65 else 0.8
@@ -519,6 +520,7 @@ class DroneFlight(Node):
 
     def vehicle_status_callback(self, msg):
         self.nav_state = msg.nav_state
+        self.arming_state = msg.arming_state
 
     def execute_callback(self, goal_handle):
         blocked_handle = 0
@@ -557,9 +559,11 @@ class DroneFlight(Node):
             # Climb straight up at 1.0 m/s in body/ENU Z
             self.set_command(torch.tensor([0.0, 0.0, 1.0], dtype=torch.float32), 1.0, yaw)
 
-            if setpoint_counter == 10:
-                self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
-                self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
+            if setpoint_counter >= 10 and (setpoint_counter - 10) % 15 == 0:
+                if self.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+                    self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
+                if self.arming_state != VehicleStatus.ARMING_STATE_ARMED:
+                    self.publish_vehicle_command(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
             setpoint_counter += 1
 
             feedback_msg = TargetSetpointCoordinates.Feedback()

@@ -149,3 +149,29 @@ JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo
 === Trial 13 Total: 20418.773 | Best So Far: 7616.132 (Trial 9 on 'laptop1': {'v_max': 2.2092, 'kr': 2.5809, 'kd': 0.7717, 'kdelta': 4.3877, 'kndrone': 0.2034, 'kddrone': 3.3696}) ===
 [01:34:12] [ASK] Trial 15/20 -> worker='laptop1' | {'v_max': 2.2861, 'kr': 3.5, 'kd': 0.6, 'kdelta': 5.7736, 'kndrone': 0.0413, 'kddrone': 3.2179}
 [Lease Expired] Trial 12 on worker 'laptop2' timed out; re-queued.
+
+[01:50:20] === Trial 14 Finished on 'laptop3' (13/20 done, 1085s) | {'v_max': 2.2092, 'kr': 2.5799, 'kd': 0.7716, 'kdelta': 4.2801, 'kndrone': 0.2034, 'kddrone': 3.5577} ===
+  [1d] drone1: status=fail wps=18/24 time=170.63s clear=0.082 fail=3000.0 pen=3170.791 | impact=True(lat=1.7, total=7.6, az=-7.4 m/s^2, gyro=22.6 rad/s), flipped=False, roll=-1.8deg, pitch=-9.1deg, alt=1.53m, nav=14, offboard_lost=0
+  --- 1-drone stage penalty: 3170.791 ---
+  [2d] drone1: status=success wps=6/6 time=63.98s clear=0.108 fail=0.0 pen=64.200
+  [2d] drone2: status=success wps=20/20 time=149.59s clear=0.206 fail=0.0 pen=149.999
+  --- 2-drone stage penalty: 214.200 ---
+  [3d] drone1: status=fail wps=0/6 time=0.00s clear=0.000 fail=3000.0 pen=3000.000 | takeoff_timeout(120s)
+  [3d] drone2: status=fail wps=0/10 time=0.00s clear=0.000 fail=5000.0 pen=5000.000 | takeoff_timeout(120s)
+  [3d] drone3: status=success wps=17/17 time=90.32s clear=0.034 fail=0.0 pen=90.387
+  --- 3-drone stage penalty: 8090.387 ---
+=== Trial 14 Total: 11475.378 | Best So Far: 7616.132 (Trial 9 on 'laptop1': {'v_max': 2.2092, 'kr': 2.5809, 'kd': 0.7717, 'kdelta': 4.3877, 'kndrone': 0.2034, 'kddrone': 3.3696}) ===
+[01:50:20] [ASK] Trial 16/20 -> worker='laptop3' | {'v_max': 2.2092, 'kr': 2.606, 'kd': 1.0344, 'kdelta': 4.3877, 'kndrone': 0.3245, 'kddrone': 3.4569}
+
+[02:02:30] === Trial 16 Finished on 'laptop3' (14/20 done, 730s) | {'v_max': 2.2092, 'kr': 2.606, 'kd': 1.0344, 'kdelta': 4.3877, 'kndrone': 0.3245, 'kddrone': 3.4569} ===
+  [1d] drone1: status=fail wps=0/24 time=0.00s clear=0.000 fail=12000.0 pen=12000.000 | takeoff_timeout(120s)
+  --- 1-drone stage penalty: 12000.000 ---
+  [2d] drone1: status=success wps=6/6 time=67.11s clear=0.009 fail=0.0 pen=67.130
+  [2d] drone2: status=fail wps=13/20 time=98.89s clear=0.146 fail=3500.0 pen=3599.184 | impact=False(), flipped=False, roll=0.2deg, pitch=-0.1deg, alt=0.25m, nav=14, offboard_lost=0
+  --- 2-drone stage penalty: 3666.314 ---
+  [3d] drone1: status=fail wps=0/6 time=0.00s clear=0.000 fail=3000.0 pen=3000.000 | takeoff_timeout(120s)
+  [3d] drone2: status=success wps=10/10 time=47.43s clear=0.018 fail=0.0 pen=47.469
+  [3d] drone3: status=fail wps=0/17 time=0.00s clear=0.000 fail=8500.0 pen=8500.000 | takeoff_timeout(120s)
+  --- 3-drone stage penalty: 11547.469 ---
+=== Trial 16 Total: 27213.783 | Best So Far: 7616.132 (Trial 9 on 'laptop1': {'v_max': 2.2092, 'kr': 2.5809, 'kd': 0.7717, 'kdelta': 4.3877, 'kndrone': 0.2034, 'kddrone': 3.3696}) ===
+[02:02:35] [ASK] Trial 17/20 -> worker='laptop3' | {'v_max': 2.2102, 'kr': 2.5435, 'kd': 0.7788, 'kdelta': 4.0072, 'kndrone': 0.3872, 'kddrone': 3.3806}
