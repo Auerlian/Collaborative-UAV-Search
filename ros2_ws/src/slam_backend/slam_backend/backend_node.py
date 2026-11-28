@@ -54,7 +54,7 @@ class SlamBackendNode(Node):
             'drone3':{}}
         self.robot_ids = {'drone1': 'a', 'drone2': 'b', 'drone3': 'c'}  # Add more robot IDs as needed
         self.count_since_last_loop_closure = 0
-        self.octomap_cloud_pub = self.create_publisher(PointCloud2, '/octomap_cloud_in', 50)
+        self.octomap_cloud_pub = self.create_publisher(PointCloud2, '/octomap_cloud_in', 100)
         self.octomap_reset_client = self.create_client(Empty, '/octomap_server/reset')
         self._octomap_replay_keyframes = []
         self._octomap_replay_index = 0
@@ -176,9 +176,9 @@ class SlamBackendNode(Node):
         loop_jump = np.linalg.norm(position_after_update - position_before_update)
         reset_octomap = (
             loop_detected
-            and loop_jump >= 0.25
+            and loop_jump >= 0.06
             and not self._octomap_reset_pending
-            and time.monotonic() - self._last_octomap_reset_time >= 30.0
+            and time.monotonic() - self._last_octomap_reset_time >= 10.0
         )
         for active_robot, keyframes in self.keyframes.items():
             if keyframes:
@@ -260,8 +260,10 @@ class SlamBackendNode(Node):
                 return False
             source_pcd = o3d.geometry.PointCloud()
             source_pcd.points = o3d.utility.Vector3dVector(current_points)
+            source_pcd = source_pcd.voxel_down_sample(voxel_size=0.15)
             target_pcd = o3d.geometry.PointCloud()
             target_pcd.points = o3d.utility.Vector3dVector(candidate_points)
+            target_pcd = target_pcd.voxel_down_sample(voxel_size=0.15)
             target_pcd.estimate_normals(
                 search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.6, max_nn=30)
             )
@@ -348,13 +350,16 @@ class SlamBackendNode(Node):
         self._octomap_replay_index = 0
         if not self._octomap_replay_keyframes:
             return
+        self.get_logger().info(
+            f"Reset OctoMap after loop closure; replaying {len(self._octomap_replay_keyframes)} optimized keyframes..."
+        )
         self._octomap_replay_timer = self.create_timer(
-            0.02,
+            0.03,
             self._replay_next_octomap_keyframe,
         )
 
     def _replay_next_octomap_keyframe(self):
-        replay_batch_size = 5
+        replay_batch_size = 1
         replay_end = min(
             self._octomap_replay_index + replay_batch_size,
             len(self._octomap_replay_keyframes),
@@ -365,6 +370,9 @@ class SlamBackendNode(Node):
             self._octomap_replay_index += 1
 
         if self._octomap_replay_index >= len(self._octomap_replay_keyframes):
+            self.get_logger().info(
+                f"OctoMap replay complete ({len(self._octomap_replay_keyframes)} keyframes)."
+            )
             self._octomap_replay_timer.cancel()
             self._octomap_replay_timer = None
 

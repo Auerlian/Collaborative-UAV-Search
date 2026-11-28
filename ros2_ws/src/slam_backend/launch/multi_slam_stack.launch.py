@@ -213,6 +213,10 @@ def _launch_setup(context):
                     'frame_id': map_frame,
                     'resolution': octomap_res,
                     'sensor_model.max_range': octomap_max_range,
+                    'sensor_model.hit': 0.65,
+                    'sensor_model.miss': 0.35,
+                    'sensor_model.min': 0.12,
+                    'sensor_model.max': 0.90,
                     'latch': False,
                 },
             ],
@@ -223,12 +227,21 @@ def _launch_setup(context):
     )
 
     if _as_bool(context, 'rviz'):
+        rviz_args = []
+        try:
+            sim_share = get_package_share_directory('drone_slam_sim')
+            cfg = os.path.join(sim_share, 'config', 'multi_slam_stress.rviz')
+            if os.path.isfile(cfg):
+                rviz_args = ['-d', cfg]
+        except PackageNotFoundError:
+            pass
         actions.append(
             Node(
                 package='rviz2',
                 executable='rviz2',
                 name='slam_rviz2',
                 output='screen',
+                arguments=rviz_args,
                 parameters=[sim_time_param],
             )
         )
@@ -269,7 +282,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('map_frame', default_value='map'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
-        DeclareLaunchArgument('octomap_resolution', default_value='0.25'),
+        DeclareLaunchArgument('octomap_resolution', default_value='0.10'),
         DeclareLaunchArgument('octomap_max_range', default_value='20.0'),
         DeclareLaunchArgument('rviz', default_value='false'),
         OpaqueFunction(function=_launch_setup),
