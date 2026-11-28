@@ -5,3 +5,6 @@ JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo
 [02:11:43] === BO Trial 5/23 (1->2->3 drones): v_max=1.918, kr=3.363, kd=2.470, kdelta=3.803, kndrone=0.267, kddrone=1.513 ===
   [1d] drone1: status=fail wps=1/24 time=21.72s clear=0.006 fail=11500.0 pen=11521.736 | impact=True(lat=2.0, total=9.1, az=-8.9 m/s^2, gyro=20.3 rad/s), flipped=False, roll=-3.3deg, pitch=-8.5deg, alt=1.38m, nav=14, offboard_lost=0
   --- 1-drone stage penalty: 11521.736 ---
+  [2d] drone1: status=fail wps=0/6 time=59.96s clear=0.287 fail=3500.0 pen=3560.538 | nav_timeout(140s) toward (2.65,-2.30,1.65)
+  [2d] drone2: status=fail wps=2/20 time=20.34s clear=0.071 fail=9000.0 pen=9020.482 | timeout(150s) at wp=(0.94,3.7,1.3)
+  --- 2-drone stage penalty: 12581.020 ---

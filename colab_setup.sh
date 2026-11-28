@@ -103,12 +103,14 @@ fi
 
 # --- 2. Python dependencies (installed for Ubuntu 24.04 Python 3.12 used by ROS 2 Jazzy) ---
 echo "[2/5] Installing Python dependencies into ${PY312}..."
-"${PY312}" -m pip install --quiet --break-system-packages \
-    "setuptools<80" wheel \
-    open3d gtsam scikit-optimize numpy scipy matplotlib \
-    kconfiglib jinja2 jsonschema pyros-genmsg "empy==3.3.4" packaging toml lark catkin_pkg \
-    cerberus future lxml nunavut pkgconfig psutil pycryptodome pygments \
-    pymavlink pynacl pyserial pyulog pyyaml requests six sympy
+if ! "${PY312}" -c "import open3d, gtsam, skopt, kconfiglib, jinja2, jsonschema, em, lark, catkin_pkg, pymavlink" 2>/dev/null; then
+    "${PY312}" -m pip install --quiet --break-system-packages --ignore-installed \
+        "setuptools<80" wheel "numpy<2" scipy matplotlib \
+        open3d gtsam scikit-optimize \
+        kconfiglib jinja2 jsonschema pyros-genmsg "empy==3.3.4" packaging toml lark catkin_pkg \
+        cerberus future lxml nunavut pkgconfig psutil pycryptodome pygments \
+        pymavlink pynacl pyserial pyulog pyyaml requests six sympy
+fi
 "${PY312}" -c "import torch" 2>/dev/null || \
     "${PY312}" -m pip install --quiet --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu
 
