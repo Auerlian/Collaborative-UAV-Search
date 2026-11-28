@@ -53,7 +53,7 @@ def _params_dict(x: list[float]) -> dict[str, float]:
 class BOCoordinator:
     def __init__(
         self,
-        total_epochs: int = 16,
+        total_epochs: int = 20,
         n_initial_points: int = 3,
         seed: int = 42,
         lease_timeout: float = 2700.0,
@@ -504,7 +504,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (default: 8765)")
-    parser.add_argument("--epochs", type=int, default=16, help="Number of new BO trials to run (default: 16)")
+    parser.add_argument("--epochs", type=int, default=20, help="Number of new BO trials to run (default: 20)")
     parser.add_argument("--initial-points", type=int, default=3, help="Initial exploration points before GP (default: 3)")
     parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
     parser.add_argument("--lease-timeout", type=float, default=2700.0, help="Worker lease timeout in seconds (default: 2700)")

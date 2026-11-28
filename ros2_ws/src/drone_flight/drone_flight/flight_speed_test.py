@@ -63,7 +63,7 @@ class DroneFlight(Node):
         drone_id: int = 1,
         n_drones: int = 1,
         no_gui: bool = False,
-        n_calls: int = 15,
+        n_calls: int = 20,
         log_dir: str = None,
         worker_url: str = None,
         worker_id: str = None,
@@ -1687,7 +1687,7 @@ def main(args=None):
     parser.add_argument('n_drones', nargs='?', type=int, default=1, help='Initial drone count (1-3)')
     parser.add_argument('--no-gui', '--headless', dest='no_gui', action='store_true',
                         help='Run Gazebo headless (server only, no GUI window)')
-    parser.add_argument('--epochs', type=int, default=15, help='Number of BO trials in standalone mode (default: 15)')
+    parser.add_argument('--epochs', type=int, default=20, help='Number of BO trials in standalone mode (default: 20)')
     parser.add_argument('--log-dir', type=str, default=None, help='Directory for BO evaluation logs')
     parser.add_argument('--worker', type=str, default=None,
                         help='Coordinator URL for multi-laptop mode (e.g. http://192.168.1.50:8765)')
