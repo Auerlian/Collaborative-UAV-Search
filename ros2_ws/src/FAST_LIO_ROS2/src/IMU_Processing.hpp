@@ -23,7 +23,7 @@
 
 /// *************Preconfiguration
 
-#define MAX_INI_COUNT (10)
+#define MAX_INI_COUNT (50)
 
 const bool time_list(PointType &x, PointType &y) {return (x.curvature < y.curvature);};
 
@@ -156,21 +156,10 @@ void ImuProcess::set_acc_bias_cov(const V3D &b_a)
 void ImuProcess::IMU_init(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 12, input_ikfom> &kf_state, int &N)
 {
   /** 1. initializing the gravity, gyro bias, acc and gyro covariance
-   ** 2. normalize the acceleration measurenments to unit gravity **/
+   ** 2. normalize the acceleration measurements to unit gravity
+   ** 3. reject free-fall / spawn-bounce samples so mean_acc.norm() is never corrupted **/
   
   V3D cur_acc, cur_gyr;
-  
-  if (b_first_frame_)
-  {
-    Reset();
-    N = 1;
-    b_first_frame_ = false;
-    const auto &imu_acc = meas.imu.front()->linear_acceleration;
-    const auto &gyr_acc = meas.imu.front()->angular_velocity;
-    mean_acc << imu_acc.x, imu_acc.y, imu_acc.z;
-    mean_gyr << gyr_acc.x, gyr_acc.y, gyr_acc.z;
-    first_lidar_time = meas.lidar_beg_time;
-  }
 
   for (const auto &imu : meas.imu)
   {
@@ -179,16 +168,43 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 
     cur_acc << imu_acc.x, imu_acc.y, imu_acc.z;
     cur_gyr << gyr_acc.x, gyr_acc.y, gyr_acc.z;
 
+    double acc_norm = cur_acc.norm();
+    bool settled_gravity = (std::fabs(acc_norm - G_m_s2) < 0.8) || (std::fabs(acc_norm - 1.0) < 0.08);
+    bool low_gyro = (cur_gyr.norm() < 0.15);
+    if (!settled_gravity || !low_gyro)
+    {
+      b_first_frame_ = true;
+      N = 1;
+      continue;
+    }
+
+    if (b_first_frame_)
+    {
+      Reset();
+      N = 1;
+      b_first_frame_ = false;
+      mean_acc = cur_acc;
+      mean_gyr = cur_gyr;
+      first_lidar_time = meas.lidar_beg_time;
+      N ++;
+      continue;
+    }
+
     mean_acc      += (cur_acc - mean_acc) / N;
     mean_gyr      += (cur_gyr - mean_gyr) / N;
 
     cov_acc = cov_acc * (N - 1.0) / N + (cur_acc - mean_acc).cwiseProduct(cur_acc - mean_acc) * (N - 1.0) / (N * N);
     cov_gyr = cov_gyr * (N - 1.0) / N + (cur_gyr - mean_gyr).cwiseProduct(cur_gyr - mean_gyr) * (N - 1.0) / (N * N);
 
-    // cout<<"acc norm: "<<cur_acc.norm()<<" "<<mean_acc.norm()<<endl;
-
     N ++;
   }
+
+  if (b_first_frame_ || mean_acc.norm() < 1e-6)
+  {
+    last_imu_ = meas.imu.back();
+    return;
+  }
+
   state_ikfom init_state = kf_state.get_x();
   init_state.grav = S2(- mean_acc / mean_acc.norm() * G_m_s2);
   
@@ -354,14 +370,16 @@ void ImuProcess::Process(const MeasureGroup &meas,  esekfom::esekf<state_ikfom, 
     last_imu_   = meas.imu.back();
 
     state_ikfom imu_state = kf_state.get_x();
-    if (init_iter_num > MAX_INI_COUNT)
+    if (!b_first_frame_ && init_iter_num > MAX_INI_COUNT)
     {
       cov_acc *= pow(G_m_s2 / mean_acc.norm(), 2);
       imu_need_init_ = false;
 
       cov_acc = cov_acc_scale;
       cov_gyr = cov_gyr_scale;
-      std::cout << "IMU Initial Done" << std::endl;
+      std::cout << "IMU Initial Done (mean_acc_norm=" << mean_acc.norm()
+                << ", grav=" << imu_state.grav[0] << "," << imu_state.grav[1] << "," << imu_state.grav[2]
+                << ")" << std::endl;
       // ROS_INFO("IMU Initial Done: Gravity: %.4f %.4f %.4f %.4f; state.bias_g: %.4f %.4f %.4f; acc covarience: %.8f %.8f %.8f; gry covarience: %.8f %.8f %.8f",\
       //          imu_state.grav[0], imu_state.grav[1], imu_state.grav[2], mean_acc.norm(), cov_bias_gyr[0], cov_bias_gyr[1], cov_bias_gyr[2], cov_acc[0], cov_acc[1], cov_acc[2], cov_gyr[0], cov_gyr[1], cov_gyr[2]);
       fout_imu.open(DEBUG_FILE_DIR("imu.txt"),ios::out);
