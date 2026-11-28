@@ -498,7 +498,7 @@ class DroneFlight(Node):
         alpha_r = 1.0 - math.exp(-self.kr * max(0.0, radius - r_min))
         alpha_d = 1.0 - math.exp(-self.kd * max(0.0, d_goal.item()))
         alpha_delta = math.cos(min(abs(best_delta_goal), math.pi / 2.0)) ** self.kdelta
-        alpha_ndrone = 1.0 - math.exp(-self.kndrone * self.n_drones)
+        alpha_ndrone = math.exp(-self.kndrone * max(0, self.n_drones - 1))
         alpha_ddrone = (
             1.0
             if self.n_drones <= 1 or not math.isfinite(self.d_closest_drone)
@@ -1175,7 +1175,7 @@ class DroneFlight(Node):
                 2: [
                     ("wall_10", [
                         (1.59, 0.10, 1.30, 0.0),  # Transit: wall_10 door
-                        (1.59, 1.90, 1.30, 0.0),  # Clear wall_10 inside room_11
+                        (1.59, 1.90, 1.10, 0.0),  # Clear wall_10 inside room_11 (under ceiling lamp)
                     ]),
                     ("wall_11", [
                         (0.94, 3.70, 1.30, 0.0),  # Transit: wall_11 door
@@ -1222,7 +1222,7 @@ class DroneFlight(Node):
             2: [
                 ("wall_10", [
                     (1.59, 0.10, 1.30, 0.0),      # Transit: wall_10 door
-                    (1.59, 1.90, 1.30, 0.0),      # Clear wall_10 inside room_11
+                    (1.59, 1.90, 1.10, 0.0),      # Clear wall_10 inside room_11 (under ceiling lamp)
                 ]),
                 ("wall_11", [
                     (0.94, 3.70, 1.30, 0.0),      # Transit: wall_11 door
@@ -1243,7 +1243,7 @@ class DroneFlight(Node):
             3: [
                 ("wall_10", [
                     (1.59, 0.10, 1.30, 0.0),      # Transit: wall_10 door
-                    (1.59, 1.90, 1.30, 0.0),      # Clear wall_10 inside room_11
+                    (1.59, 1.90, 1.10, 0.0),      # Clear wall_10 inside room_11 (under ceiling lamp)
                 ]),
                 ("wall_11", [
                     (0.94, 3.70, 1.30, 0.0),      # Transit: wall_11 door
@@ -1517,15 +1517,15 @@ class DroneFlight(Node):
     def bayesian_optimization(self):
         self._init_bo_logs()
         space = [
-            Real(1.8, 2.7, name='v_max'),
+            Real(1.2, 2.5, name='v_max'),
             Real(0.6, 3.5, name='kr'),
             Real(0.6, 2.5, name='kd'),
             Real(3.8, 6.2, name='kdelta'),
-            Real(0.45, 1.5, name='kndrone'),
-            Real(0.5, 6.0, name='kddrone'),
+            Real(0.0, 0.5, name='kndrone'),
+            Real(0.5, 4.0, name='kddrone'),
         ]
 
-        initial_params = [[2.3777, 2.8029, 1.3144, 5.2769, 0.6400, 5.8316]]
+        initial_params = [[1.65, 1.50, 1.50, 5.20, 0.12, 1.50]]
 
         try:
             result = gp_minimize(

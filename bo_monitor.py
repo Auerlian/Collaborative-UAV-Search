@@ -26,12 +26,12 @@ import urllib.request
 
 PARAM_NAMES = ['v_max', 'kr', 'kd', 'kdelta', 'kndrone', 'kddrone']
 DEFAULT_BOUNDS = {
-    'v_max': (1.8, 2.7),
+    'v_max': (1.2, 2.5),
     'kr': (0.6, 3.5),
     'kd': (0.6, 2.5),
     'kdelta': (3.8, 6.2),
-    'kndrone': (0.45, 1.5),
-    'kddrone': (0.5, 6.0),
+    'kndrone': (0.0, 0.5),
+    'kddrone': (0.5, 4.0),
 }
 
 # ANSI styles (pure terminal escapes — zero curses/GUI overhead)

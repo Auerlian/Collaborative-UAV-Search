@@ -26,15 +26,15 @@ from skopt.space import Real
 
 PARAM_NAMES = ['v_max', 'kr', 'kd', 'kdelta', 'kndrone', 'kddrone']
 BOUNDS = [
-    (1.8, 2.7),    # v_max
+    (1.2, 2.5),    # v_max   (true 1-drone top speed since alpha_ndrone(1) = 1.0)
     (0.6, 3.5),    # kr
     (0.6, 2.5),    # kd
     (3.8, 6.2),    # kdelta
-    (0.45, 1.5),   # kndrone
-    (0.5, 6.0),    # kddrone
+    (0.0, 0.5),    # kndrone (decay per extra drone: exp(-kndrone * (n_drones - 1)))
+    (0.5, 4.0),    # kddrone
 ]
 INITIAL_PARAMS = [
-    [2.3777, 2.8029, 1.3144, 5.2769, 0.6400, 5.8316],
+    [1.65, 1.50, 1.50, 5.20, 0.12, 1.50],
 ]
 
 
@@ -543,7 +543,8 @@ def main():
     print(f" On PARTNER laptop (Worker 2):  [after running expose_bo_port.ps1 in Windows Admin PS]")
     if ips:
         for ip in ips:
-            print(f"   ros2 run drone_flight drone_flight_test --no-gui --worker http://{ip}:{args.port}")
+            wsl_note = "  # (WSL internal IP - use Windows Wi-Fi IP from ipconfig / expose_bo_port.ps1 instead!)" if ip.startswith("172.") else ""
+            print(f"   ros2 run drone_flight drone_flight_test --no-gui --worker http://{ip}:{args.port}{wsl_note}")
     else:
         print(f"   ros2 run drone_flight drone_flight_test --no-gui --worker http://<WINDOWS_WIFI_IP>:{args.port}")
     print(f" Live Monitor (low-RAM TUI):")
