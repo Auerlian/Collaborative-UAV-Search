@@ -1,5 +1,9 @@
+import argparse
+from datetime import datetime
+import json
 import math
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -8,7 +12,6 @@ import time
 import torch
 
 from skopt import gp_minimize
-from skopt.plots import plot_convergence
 from skopt.space import Real
 
 import rclpy
@@ -39,12 +42,24 @@ DRONE_SCALE = 0.6
 
 class DroneFlight(Node):
 
-    def __init__(self, drone_id: int = 1, n_drones: int = 1):
+    def __init__(self, drone_id: int = 1, n_drones: int = 1, no_gui: bool = False, n_calls: int = 40, log_dir: str = None):
         super().__init__(f'drone_flight_{drone_id}')
         self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
         self.declare_parameter('n_drones', n_drones)
+        self.declare_parameter('no_gui', no_gui)
+        self.declare_parameter('n_calls', n_calls)
         self.drone_id = drone_id
         self.n_drones = int(self.get_parameter('n_drones').value)
+        self.no_gui = bool(self.get_parameter('no_gui').value) or bool(no_gui)
+        self.n_calls = int(self.get_parameter('n_calls').value)
+        self.log_dir = Path(log_dir).expanduser() if log_dir else (
+            Path.home() / 'IntelRobotics_project' / 'Collaborative-UAV-Search' / 'bo_logs'
+        )
+        self.log_file_path = None
+        self.jsonl_file_path = None
+        self.trial_idx = 0
+        self.best_penalty = float('inf')
+        self.best_params = None
         if self.n_drones not in (1, 2, 3):
             raise ValueError(f"n_drones must be between 1 and 3, got {self.n_drones}")
         self.active = (self.drone_id <= self.n_drones)
@@ -52,6 +67,9 @@ class DroneFlight(Node):
         self.d_closest_drone = float('inf')
 
         self.octomap_node_points = None
+        self._cached_octomap_msg = None
+        self._cached_octomap_pts = None
+        self._cached_octomap_hs = None
         self.mutex = threading.Lock()
         self.setpoint_lock = threading.Lock()
         self.cmd_v_best = torch.zeros(3, dtype=torch.float32)
@@ -68,6 +86,7 @@ class DroneFlight(Node):
         self.monitoring_collisions = False
         self.px4_impact_detected = False
         self.px4_impact_info = ""
+        self.px4_flip_detected = False
 
         self.start_time = None
         self.end_time = None
@@ -75,6 +94,12 @@ class DroneFlight(Node):
         self.clearance_penalty = 0.0
         self.fail_penalty = 0.0
         self.total_penalty = 0.0
+        self.stage_elapsed_time = 0.0
+        self.stage_clearance_penalty = 0.0
+        self.stage_fail_penalty = 0.0
+        self.wps_completed = 0
+        self.wps_total = 0
+        self.last_abort_reason = ""
         self.goal_status = "fail"
 
         self.v_max = 1.0
@@ -240,29 +265,42 @@ class DroneFlight(Node):
         if msg is None:
             return None, float('inf')
 
-        pts_list = [
-            (p.x, p.y, p.z, m.scale.x if m.scale.x > 0.0 else 0.25)
-            for m in msg.markers
-            if m.ns == 'map'
-            for p in m.points
-        ]
-        if not pts_list:
+        if msg is not self._cached_octomap_msg:
+            pts_list = [
+                (p.x, p.y, p.z, 0.5 * (m.scale.x if m.scale.x > 0.0 else 0.1))
+                for m in msg.markers
+                if m.ns == 'map'
+                for p in m.points
+            ]
+            self._cached_octomap_msg = msg
+            if pts_list:
+                raw = torch.tensor(pts_list, dtype=torch.float32)
+                self._cached_octomap_pts = raw[:, :3]
+                self._cached_octomap_hs = raw[:, 3]
+            else:
+                self._cached_octomap_pts = None
+                self._cached_octomap_hs = None
+
+        if self._cached_octomap_pts is None:
             return None, float('inf')
 
-        pts = torch.tensor(pts_list, dtype=torch.float32)
+        pts = self._cached_octomap_pts
+        half_s_all = self._cached_octomap_hs
         dx = pts[:, 0] - u
         dy = pts[:, 1] - v
         dz = pts[:, 2] - g
-        half_s = 0.5 * pts[:, 3]
 
         d_N = torch.sqrt(dx * dx + dy * dy + dz * dz)
+        extra_s = torch.clamp(half_s_all - 0.125, min=0.0)
+        d_eff = d_N - extra_s
 
-        valid = (d_N > 0.30 * DRONE_SCALE) & ((d_N - half_s) <= max_radius)
+        valid = (d_N > 0.30 * DRONE_SCALE) & (d_eff <= max_radius)
         if not torch.any(valid):
             return None, float('inf')
 
-        dx, dy, dz, d_N, half_s = dx[valid], dy[valid], dz[valid], d_N[valid], half_s[valid]
-        d_min = (d_N - torch.clamp(half_s - 0.125, min=0.0)).min().item()
+        dx, dy, dz, d_N, d_eff, half_s = (
+            dx[valid], dy[valid], dz[valid], d_N[valid], d_eff[valid], half_s_all[valid]
+        )
 
         cos_y = math.cos(yaw)
         sin_y = math.sin(yaw)
@@ -278,43 +316,36 @@ class DroneFlight(Node):
         theta_y = torch.atan2(py, px)
         theta_p = torch.atan2(pz, torch.sqrt(px * px + py * py))
 
+        octomap_node_radius = (0.2 * math.sqrt(3.0)) / 2.0
         drone_radius = ((0.3845 * math.sqrt(3.0)) / 2.0) if DRONE_SCALE <= 0.65 else (0.63 * math.sqrt(3.0)) / 2.0
-        rsn = half_s + drone_radius
-        phi = torch.asin(torch.clamp(rsn / d_N, max=1.0))
+        rsn = torch.clamp(half_s, min=octomap_node_radius) + drone_radius
+        phi = torch.atan2(rsn, d_N)
 
-        # Keep overhead/underneath obstacles whose inflated collision cone overlaps [-theta_max, +theta_max]
-        in_pitch = ((theta_p - phi) <= theta_max) & ((theta_p + phi) >= -theta_max)
+        # Keep floor cutoff at -theta_max, but include overhead obstacles (e.g. hanging lamps) whose cone overlaps +theta_max
+        in_pitch = (theta_p >= -theta_max) & ((theta_p - phi) <= theta_max)
         if not torch.any(in_pitch):
-            return None, d_min
+            return None, float('inf')
 
         theta_y = theta_y[in_pitch]
         theta_p = theta_p[in_pitch]
         d_N = d_N[in_pitch]
-        half_s = half_s[in_pitch]
+        d_eff = d_eff[in_pitch]
         rsn = rsn[in_pitch]
         phi = phi[in_pitch]
+        d_min = d_eff.min().item()
 
         theta_y_pos = torch.where(theta_y >= 0.0, theta_y, 2.0 * math.pi + theta_y)
         iN = torch.floor(theta_y_pos / a).to(torch.long) % num_yaw_bins
         jN = torch.floor((theta_max - theta_p) / a).to(torch.long)
 
-        n_rad_p = torch.clamp(torch.ceil(phi / a).to(torch.long), 0, num_pitch_bins)
-        pole_overlap = (torch.abs(theta_p) + phi) >= (math.pi / 2.0 - 1e-3)
-        cos_p = torch.clamp(torch.cos(theta_p), min=1e-3)
-        phi_yaw = torch.where(
-            pole_overlap,
-            torch.full_like(phi, math.pi),
-            torch.clamp(phi / cos_p, max=math.pi),
-        )
-        n_rad_y = torch.clamp(torch.ceil(phi_yaw / a).to(torch.long), 0, num_yaw_bins // 2)
+        n_rad = torch.clamp(torch.floor(phi / a).to(torch.long), 0, num_yaw_bins // 2)
         l_N = torch.clamp(d_N - rsn, min=0.0)
 
         return {
-            'd_surf': d_N - half_s,
+            'd_N': d_eff,
             'iN': iN,
             'jN': jN,
-            'n_rad_y': n_rad_y,
-            'n_rad_p': n_rad_p,
+            'n_rad': n_rad,
             'l_N': l_N,
         }, d_min
 
@@ -323,33 +354,29 @@ class DroneFlight(Node):
         if obs is None:
             return bins
 
-        mask_r = obs['d_surf'] <= radius
+        mask_r = obs['d_N'] <= radius
         if not torch.any(mask_r):
             return bins
 
         iN = obs['iN'][mask_r]
         jN = obs['jN'][mask_r]
-        n_rad_y = obs['n_rad_y'][mask_r]
-        n_rad_p = obs['n_rad_p'][mask_r]
+        n_rad = obs['n_rad'][mask_r]
         l_N = obs['l_N'][mask_r]
 
         b_param = 1.0
         a_param = 1.0 + b_param * (((2.0 * radius - 1.0) / 2.0) ** 2)
         weights = torch.clamp(a_param - b_param * (l_N ** 2), min=1e-3)
 
-        pairs = torch.stack([n_rad_y, n_rad_p], dim=1)
-        for ny_val, np_val in torch.unique(pairs, dim=0).tolist():
-            m = (n_rad_y == ny_val) & (n_rad_p == np_val)
+        for n_val in torch.unique(n_rad).tolist():
+            m = n_rad == n_val
             i_sub, j_sub, w_sub = iN[m], jN[m], weights[m]
 
-            offsets_y = torch.arange(-ny_val, ny_val + 1, dtype=torch.long)
-            offsets_p = torch.arange(-np_val, np_val + 1, dtype=torch.long)
-            span_y = offsets_y.numel()
-            span_p = offsets_p.numel()
+            offsets = torch.arange(-n_val, n_val + 1, dtype=torch.long)
+            span = offsets.numel()
 
-            i_grid = ((i_sub[:, None] + offsets_y[None, :]) % 120).unsqueeze(2).expand(-1, span_y, span_p)
-            j_grid = (j_sub[:, None] + offsets_p[None, :]).unsqueeze(1).expand(-1, span_y, span_p)
-            w_grid = w_sub[:, None, None].expand(-1, span_y, span_p)
+            i_grid = ((i_sub[:, None] + offsets[None, :]) % 120).unsqueeze(2).expand(-1, span, span)
+            j_grid = (j_sub[:, None] + offsets[None, :]).unsqueeze(1).expand(-1, span, span)
+            w_grid = w_sub[:, None, None].expand(-1, span, span)
 
             j_valid = (j_grid >= 0) & (j_grid < 30)
             bins.index_put_((i_grid[j_valid], j_grid[j_valid]), w_grid[j_valid], accumulate=True)
@@ -533,12 +560,17 @@ class DroneFlight(Node):
             w, x, y, z = float(q[0]), float(q[1]), float(q[2]), float(q[3])
             self.px4_roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
             self.px4_pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w * y - z * x))))
+            if self.monitoring_collisions and (
+                abs(self.px4_roll) > math.radians(55.0) or abs(self.px4_pitch) > math.radians(55.0)
+            ):
+                self.px4_flip_detected = True
         if math.isfinite(float(msg.position[2])):
             self.px4_alt = -float(msg.position[2])  # NED z-down -> altitude up
         self.px4_odom_received = True
 
     def sensor_combined_callback(self, msg):
         ax, ay, az = (float(v) for v in msg.accelerometer_m_s2)
+        gx, gy, gz = (float(v) for v in msg.gyro_rad)
         if not (math.isfinite(ax) and math.isfinite(ay) and math.isfinite(az)):
             return
         self.px4_imu_received = True
@@ -546,18 +578,36 @@ class DroneFlight(Node):
             return
         lat_accel = math.hypot(ax, ay)
         total_accel = math.sqrt(ax * ax + ay * ay + az * az)
-        if lat_accel > 12.0 or total_accel > 35.0 or az > 4.0:
+        gyro_rate = math.sqrt(gx * gx + gy * gy + gz * gz) if (
+            math.isfinite(gx) and math.isfinite(gy) and math.isfinite(gz)
+        ) else 0.0
+        if lat_accel > 10.0 or total_accel > 30.0 or az > 3.0 or gyro_rate > 10.0:
             self.px4_impact_detected = True
-            self.px4_impact_info = f"lat={lat_accel:.1f}, total={total_accel:.1f}, az={az:.1f} m/s^2"
+            self.px4_impact_info = (
+                f"lat={lat_accel:.1f}, total={total_accel:.1f}, az={az:.1f} m/s^2, gyro={gyro_rate:.1f} rad/s"
+            )
 
-    def _record_leg_result(self, status: str, fail_cost: float):
+    def _record_leg_result(self, status: str, fail_cost: float, reason: str = ""):
         self.end_time = self.get_clock().now()
         self.elapsed_time = (self.end_time - self.start_time).nanoseconds / 1e9
         self.goal_status = status
         self.fail_penalty = fail_cost
+        self.stage_elapsed_time += self.elapsed_time
+        self.stage_clearance_penalty += self.clearance_penalty
+        self.stage_fail_penalty += self.fail_penalty
+        if reason:
+            self.last_abort_reason = reason
         self.total_penalty += self.elapsed_time + (2.0 * self.clearance_penalty) + self.fail_penalty
 
     def execute_callback(self, goal_handle):
+        rate = self.create_rate(30.0)
+        try:
+            return self._execute_leg(goal_handle, rate)
+        finally:
+            self.monitoring_collisions = False
+            self.destroy_rate(rate)
+
+    def _execute_leg(self, goal_handle, rate):
         blocked_handle = 0
         offboard_lost_ticks = 0
         setpoint_counter = 0
@@ -573,14 +623,15 @@ class DroneFlight(Node):
         self.monitoring_collisions = False
         self.px4_impact_detected = False
         self.px4_impact_info = ""
+        self.px4_flip_detected = False
 
         target_x = goal_handle.request.x
         target_y = goal_handle.request.y
         target_z = goal_handle.request.z
         target_turn_deg = goal_handle.request.yaw
 
-        rate = self.create_rate(30.0)
         result_msg = TargetSetpointCoordinates.Result()
+        takeoff_deadline = time.monotonic() + 120.0
 
         # --- Phase 1: Arm, Enter Offboard Mode, and Climb to Safe Altitude ---
         while rclpy.ok():
@@ -589,6 +640,32 @@ class DroneFlight(Node):
                 goal_handle.canceled()
                 result_msg.result = "Goal canceled by operator."
                 self.goal_status = "canceled"
+                return result_msg
+
+            if time.monotonic() > takeoff_deadline:
+                self.get_logger().error("Aborting takeoff (120s wall-clock timeout).")
+                self.halt()
+                goal_handle.abort()
+                result_msg.result = "Goal aborted due to takeoff timeout."
+                self.start_time = self.get_clock().now()
+                self._record_leg_result("fail", 500.0, "takeoff_timeout(120s)")
+                return result_msg
+
+            if self.px4_odom_received and (
+                abs(self.px4_roll) > math.radians(55.0) or abs(self.px4_pitch) > math.radians(55.0)
+            ):
+                self.get_logger().error(
+                    f"Aborting takeoff (PX4 flipped) -> px4_roll={math.degrees(self.px4_roll):.1f}°, "
+                    f"px4_pitch={math.degrees(self.px4_pitch):.1f}°, px4_alt={self.px4_alt:.2f}m"
+                )
+                self.halt()
+                goal_handle.abort()
+                result_msg.result = "Goal aborted due to physical crash during takeoff."
+                self.start_time = self.get_clock().now()
+                self._record_leg_result(
+                    "fail", 500.0,
+                    f"takeoff_flip(roll={math.degrees(self.px4_roll):.1f}, pitch={math.degrees(self.px4_pitch):.1f})"
+                )
                 return result_msg
 
             coords = self.get_coords()
@@ -629,9 +706,11 @@ class DroneFlight(Node):
 
         # --- Phase 2: 3D-VFH Obstacle-Avoiding Navigation to Goal ---
         self.start_time = self.get_clock().now()
+        nav_deadline = time.monotonic() + 140.0
         d_safe = 0.48 if DRONE_SCALE <= 0.65 else 0.75
         self.px4_impact_detected = False
         self.px4_impact_info = ""
+        self.px4_flip_detected = False
         self.monitoring_collisions = True
 
         try:
@@ -641,6 +720,39 @@ class DroneFlight(Node):
                     goal_handle.canceled()
                     result_msg.result = "Goal canceled by operator."
                     self.goal_status = "canceled"
+                    return result_msg
+
+                if time.monotonic() > nav_deadline:
+                    reason = f"nav_timeout(140s) toward ({target_x:.2f},{target_y:.2f},{target_z:.2f})"
+                    self.get_logger().error(f"Aborting leg -> {reason}")
+                    self.halt()
+                    goal_handle.abort()
+                    result_msg.result = "Goal aborted due to navigation timeout."
+                    self._record_leg_result("fail", 500.0, reason)
+                    return result_msg
+
+                if self.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+                    offboard_lost_ticks += 1
+                else:
+                    offboard_lost_ticks = 0
+
+                flipped = self.px4_flip_detected or (self.px4_odom_received and (
+                    abs(self.px4_roll) > math.radians(55.0) or abs(self.px4_pitch) > math.radians(55.0)
+                ))
+                ground_hit = self.px4_odom_received and self.px4_alt < 0.25
+                impact_hit = self.px4_impact_detected
+
+                if impact_hit or flipped or ground_hit or offboard_lost_ticks > 25:
+                    reason = (
+                        f"impact={impact_hit}({self.px4_impact_info}), flipped={flipped}, "
+                        f"roll={math.degrees(self.px4_roll):.1f}deg, pitch={math.degrees(self.px4_pitch):.1f}deg, "
+                        f"alt={self.px4_alt:.2f}m, nav={self.nav_state}, offboard_lost={offboard_lost_ticks}"
+                    )
+                    self.get_logger().error(f"Aborting leg (PX4) -> {reason}")
+                    self.halt()
+                    goal_handle.abort()
+                    result_msg.result = "Goal aborted due to physical crash or loss of OFFBOARD mode."
+                    self._record_leg_result("fail", 500.0, reason)
                     return result_msg
 
                 coords = self.get_coords()
@@ -663,29 +775,6 @@ class DroneFlight(Node):
 
                 if d_min < d_safe:
                     self.clearance_penalty += ((d_safe - d_min) ** 2) * (1.0 / 30.0)
-
-                if self.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
-                    offboard_lost_ticks += 1
-                else:
-                    offboard_lost_ticks = 0
-
-                flipped = self.px4_odom_received and (
-                    abs(self.px4_roll) > math.radians(60.0) or abs(self.px4_pitch) > math.radians(60.0)
-                )
-                ground_hit = self.px4_odom_received and self.px4_alt < 0.25
-                impact_hit = self.px4_impact_detected
-
-                if impact_hit or flipped or ground_hit or offboard_lost_ticks > 25:
-                    self.get_logger().error(
-                        f"Aborting leg (PX4) -> impact={impact_hit} ({self.px4_impact_info}), "
-                        f"px4_roll={math.degrees(self.px4_roll):.1f}°, px4_pitch={math.degrees(self.px4_pitch):.1f}°, "
-                        f"px4_alt={self.px4_alt:.2f}m, nav_state={self.nav_state}, offboard_lost_ticks={offboard_lost_ticks}"
-                    )
-                    self.halt(yaw)
-                    goal_handle.abort()
-                    result_msg.result = "Goal aborted due to physical crash or loss of OFFBOARD mode."
-                    self._record_leg_result("fail", 500.0)
-                    return result_msg
 
                 vbest = torch.zeros(3, dtype=torch.float32)
                 speed = 0.0
@@ -743,14 +832,28 @@ class DroneFlight(Node):
                                 self.goal_status = "canceled"
                                 return result_msg
 
-                            if self.px4_impact_detected:
-                                self.get_logger().error(
-                                    f"Aborting turn (PX4 impact) -> {self.px4_impact_info}"
+                            if self.nav_state != VehicleStatus.NAVIGATION_STATE_OFFBOARD:
+                                offboard_lost_ticks += 1
+                            else:
+                                offboard_lost_ticks = 0
+
+                            turn_flipped = self.px4_flip_detected or (self.px4_odom_received and (
+                                abs(self.px4_roll) > math.radians(55.0) or abs(self.px4_pitch) > math.radians(55.0)
+                            ))
+                            turn_ground_hit = self.px4_odom_received and self.px4_alt < 0.25
+
+                            if self.px4_impact_detected or turn_flipped or turn_ground_hit or offboard_lost_ticks > 25:
+                                reason = (
+                                    f"turn_crash: impact={self.px4_impact_detected}({self.px4_impact_info}), "
+                                    f"flipped={turn_flipped}, roll={math.degrees(self.px4_roll):.1f}deg, "
+                                    f"pitch={math.degrees(self.px4_pitch):.1f}deg, alt={self.px4_alt:.2f}m, "
+                                    f"nav={self.nav_state}, offboard_lost={offboard_lost_ticks}"
                                 )
+                                self.get_logger().error(f"Aborting turn (PX4) -> {reason}")
                                 self.halt(yaw)
                                 goal_handle.abort()
                                 result_msg.result = "Goal aborted due to physical crash during turn."
-                                self._record_leg_result("fail", 500.0)
+                                self._record_leg_result("fail", 500.0, reason)
                                 return result_msg
 
                             elapsed = (self.get_clock().now() - turn_start).nanoseconds / 1e9
@@ -785,7 +888,7 @@ class DroneFlight(Node):
                     self.set_command(torch.zeros(3, dtype=torch.float32), 0.0, yaw)
                     goal_handle.abort()
                     result_msg.result = "Goal aborted due to being blocked."
-                    self._record_leg_result("fail", 500.0)
+                    self._record_leg_result("fail", 500.0, "blocked(>60 ticks)")
                     return result_msg
 
                 rate.sleep()
@@ -825,13 +928,17 @@ class DroneFlight(Node):
             start_new_session=True,
         )
 
-    def _kill_proc(self, proc):
+    def _kill_proc(self, proc, timeout: float = 20.0):
         if proc is not None and proc.poll() is None:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGINT)
-                proc.wait(timeout=5)
+                proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
             except ProcessLookupError:
                 pass
         if proc is not None and proc.stdout is not None:
@@ -853,8 +960,9 @@ class DroneFlight(Node):
         )
 
     def start_sim(self, n_drones: int = 1):
+        gui_flag = " --no-gui" if self.no_gui else ""
         proc = self._launch_proc(
-            f"cd ~/IntelRobotics_project/Collaborative-UAV-Search && python3 -u start.py --drones {n_drones}",
+            f"cd ~/IntelRobotics_project/Collaborative-UAV-Search && python3 -u start.py --drones {n_drones}{gui_flag}",
             capture_output=True,
         )
         state = {
@@ -1134,8 +1242,35 @@ class DroneFlight(Node):
             ],
         }
 
+    def _init_bo_logs(self):
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.log_file_path = self.log_dir / f"bo_run_{ts}.log"
+        self.jsonl_file_path = self.log_dir / f"bo_run_{ts}.jsonl"
+        header = (
+            f"=== BO Run Started {ts} | epochs={self.n_calls} | headless={self.no_gui} ===\n"
+            f"Text log : {self.log_file_path}\n"
+            f"JSONL log: {self.jsonl_file_path}\n"
+        )
+        self._append_log(header)
+        self.get_logger().info(f"BO logs will be written to: {self.log_file_path} and {self.jsonl_file_path}")
+
+    def _append_log(self, text: str):
+        if self.log_file_path is not None:
+            with open(self.log_file_path, "a", encoding="utf-8") as f:
+                f.write(text)
+                if not text.endswith("\n"):
+                    f.write("\n")
+
+    def _append_jsonl(self, record: dict):
+        if self.jsonl_file_path is not None:
+            with open(self.jsonl_file_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+
     def _run_drone_route(self, node, steps, door_locks):
         total_wps = sum(len(item[1]) if isinstance(item[0], str) else 1 for item in steps)
+        node.wps_total = total_wps
+        node.wps_completed = 0
         completed_wps = 0
         for item in steps:
             if isinstance(item[0], str):
@@ -1162,10 +1297,15 @@ class DroneFlight(Node):
                     except subprocess.TimeoutExpired:
                         node.get_logger().error(f"Drone {node.drone_id} mission leg timed out.")
                         node.goal_status = "fail"
+                        node.last_abort_reason = f"timeout(150s) at wp=({wx},{wy},{wz})"
+                        node.stage_fail_penalty += 500.0
                         node.total_penalty += 500.0
                     completed_wps += 1
+                    if node.goal_status == "success":
+                        node.wps_completed = completed_wps
                     if node.goal_status == "fail":
                         remaining = total_wps - completed_wps
+                        node.stage_fail_penalty += 500.0 * remaining
                         node.total_penalty += 500.0 * remaining
                         return
             finally:
@@ -1185,13 +1325,26 @@ class DroneFlight(Node):
             t.join()
 
     def objective_function(self, x):
+        self.trial_idx += 1
         v_max, kr, kd, kdelta, kndrone, kddrone = [float(val) for val in x]
-        self.get_logger().info(
-            f"=== BO Trial (1->2->3 drones): v_max={v_max:.3f}, kr={kr:.3f}, "
-            f"kd={kd:.3f}, kdelta={kdelta:.3f}, kndrone={kndrone:.3f}, kddrone={kddrone:.3f} ==="
+        params_dict = {
+            "v_max": round(v_max, 4),
+            "kr": round(kr, 4),
+            "kd": round(kd, 4),
+            "kdelta": round(kdelta, 4),
+            "kndrone": round(kndrone, 4),
+            "kddrone": round(kddrone, 4),
+        }
+        trial_header = (
+            f"=== BO Trial {self.trial_idx}/{self.n_calls} (1->2->3 drones): "
+            f"v_max={v_max:.3f}, kr={kr:.3f}, kd={kd:.3f}, kdelta={kdelta:.3f}, "
+            f"kndrone={kndrone:.3f}, kddrone={kddrone:.3f} ==="
         )
+        self.get_logger().info(trial_header)
+        self._append_log(f"\n[{datetime.now().strftime('%H:%M:%S')}] {trial_header}")
 
         trial_total_penalty = 0.0
+        stages_summary = {}
         max_boot_retries = 3
         for n_drones in (1, 2, 3):
             active_nodes = [n for n in self.fleet_nodes if n.drone_id <= n_drones]
@@ -1207,6 +1360,12 @@ class DroneFlight(Node):
                     node.clearance_penalty = 0.0
                     node.fail_penalty = 0.0
                     node.elapsed_time = 0.0
+                    node.stage_elapsed_time = 0.0
+                    node.stage_clearance_penalty = 0.0
+                    node.stage_fail_penalty = 0.0
+                    node.wps_completed = 0
+                    node.wps_total = 0
+                    node.last_abort_reason = ""
                     node.goal_status = "fail"
                     node.d_closest_drone = float('inf')
                     node.px4_roll = 0.0
@@ -1217,10 +1376,14 @@ class DroneFlight(Node):
                     node.monitoring_collisions = False
                     node.px4_impact_detected = False
                     node.px4_impact_info = ""
+                    node.px4_flip_detected = False
                     node.set_command(torch.zeros(3, dtype=torch.float32), 0.0, 0.0)
                     node.tf_buffer.clear()
                     with node.mutex:
                         node.octomap_node_points = None
+                    node._cached_octomap_msg = None
+                    node._cached_octomap_pts = None
+                    node._cached_octomap_hs = None
                     node.nav_state = VehicleStatus.NAVIGATION_STATE_MAX
 
                 self.get_logger().info(
@@ -1250,7 +1413,34 @@ class DroneFlight(Node):
                     stage_penalty = sum(node.total_penalty for node in active_nodes)
                     trial_total_penalty += stage_penalty
                     stage_completed = True
+                    drones_info = []
+                    for node in active_nodes:
+                        d_info = {
+                            "drone_id": node.drone_id,
+                            "status": node.goal_status,
+                            "wps_completed": node.wps_completed,
+                            "wps_total": node.wps_total,
+                            "elapsed_s": round(node.stage_elapsed_time, 2),
+                            "clearance_penalty": round(node.stage_clearance_penalty, 3),
+                            "fail_penalty": round(node.stage_fail_penalty, 1),
+                            "total_penalty": round(node.total_penalty, 3),
+                            "abort_reason": node.last_abort_reason,
+                        }
+                        drones_info.append(d_info)
+                        self._append_log(
+                            f"  [{n_drones}d] drone{node.drone_id}: status={node.goal_status} "
+                            f"wps={node.wps_completed}/{node.wps_total} time={node.stage_elapsed_time:.2f}s "
+                            f"clear={node.stage_clearance_penalty:.3f} fail={node.stage_fail_penalty:.1f} "
+                            f"pen={node.total_penalty:.3f}"
+                            + (f" | {node.last_abort_reason}" if node.last_abort_reason else "")
+                        )
+                    stages_summary[str(n_drones)] = {
+                        "completed": True,
+                        "stage_penalty": round(stage_penalty, 3),
+                        "drones": drones_info,
+                    }
                     self.get_logger().info(f"--- {n_drones}-drone stage penalty: {stage_penalty:.3f} ---")
+                    self._append_log(f"  --- {n_drones}-drone stage penalty: {stage_penalty:.3f} ---")
                     break
                 finally:
                     for node in self.fleet_nodes:
@@ -1266,12 +1456,36 @@ class DroneFlight(Node):
                     f"Stage ({n_drones} drones) failed to boot after {max_boot_retries} attempts."
                 )
                 trial_total_penalty += 15000.0
+                stages_summary[str(n_drones)] = {
+                    "completed": False,
+                    "stage_penalty": 15000.0,
+                    "boot_failed": True,
+                }
+                self._append_log(f"  --- {n_drones}-drone stage BOOT FAILED (+15000.0) ---")
+
+        if trial_total_penalty < self.best_penalty:
+            self.best_penalty = trial_total_penalty
+            self.best_params = params_dict
 
         self.total_penalty = trial_total_penalty
-        self.get_logger().info(f"=== Trial Total Penalty (1+2+3 drones): {trial_total_penalty:.3f} ===")
+        self.get_logger().info(f"=== Trial {self.trial_idx} Total Penalty (1+2+3 drones): {trial_total_penalty:.3f} ===")
+        self._append_log(
+            f"=== Trial {self.trial_idx} Total Penalty: {trial_total_penalty:.3f} "
+            f"| Best So Far: {self.best_penalty:.3f} ({self.best_params}) ==="
+        )
+        self._append_jsonl({
+            "type": "trial",
+            "trial": self.trial_idx,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "params": params_dict,
+            "stages": stages_summary,
+            "total_penalty": round(trial_total_penalty, 3),
+            "best_penalty_so_far": round(self.best_penalty, 3),
+        })
         return float(trial_total_penalty)
 
     def bayesian_optimization(self):
+        self._init_bo_logs()
         space = [
             Real(1.0, 4.0, name='v_max'),
             Real(0.2, 8.0, name='kr'),
@@ -1281,31 +1495,94 @@ class DroneFlight(Node):
             Real(0.2, 8.0, name='kddrone'),
         ]
 
-        initial_params = [[2.835, 0.255, 0.380, 4.293, 1.0, 0.5]]
+        initial_params = [[1.8, 0.255, 0.380, 4.293, 1.0, 0.5]]
 
-        result = gp_minimize(
-            self.objective_function,
-            space,
-            x0=initial_params,
-            n_calls=20,
-            n_initial_points=5,
-            random_state=42
-        )
+        try:
+            result = gp_minimize(
+                self.objective_function,
+                space,
+                x0=initial_params,
+                n_calls=self.n_calls,
+                n_initial_points=5,
+                random_state=42
+            )
+        except KeyboardInterrupt:
+            self._append_log(
+                f"\n=== INTERRUPTED at trial {self.trial_idx} | "
+                f"Best So Far: {self.best_penalty:.4f} ({self.best_params}) ===\n"
+            )
+            self._append_jsonl({
+                "type": "interrupted",
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "trials_started": self.trial_idx,
+                "best_params": self.best_params,
+                "best_penalty": round(float(self.best_penalty), 4) if math.isfinite(self.best_penalty) else None,
+            })
+            return
 
-        print(
+        summary = (
             f"Best parameters: v_max={result.x[0]:.4f}, kr={result.x[1]:.4f}, "
             f"kd={result.x[2]:.4f}, kdelta={result.x[3]:.4f}, "
-            f"kndrone={result.x[4]:.4f}, kddrone={result.x[5]:.4f}"
+            f"kndrone={result.x[4]:.4f}, kddrone={result.x[5]:.4f}\n"
+            f"Minimum penalty: {result.fun:.4f}"
         )
-        print(f"Minimum penalty: {result.fun:.4f}")
-        plot_convergence(result)
+        print(summary)
+        self._append_log(f"\n=== FINAL SUMMARY ===\n{summary}\n")
+        self._append_jsonl({
+            "type": "summary",
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "epochs": self.n_calls,
+            "headless": self.no_gui,
+            "best_params": {
+                "v_max": round(float(result.x[0]), 4),
+                "kr": round(float(result.x[1]), 4),
+                "kd": round(float(result.x[2]), 4),
+                "kdelta": round(float(result.x[3]), 4),
+                "kndrone": round(float(result.x[4]), 4),
+                "kddrone": round(float(result.x[5]), 4),
+            },
+            "min_penalty": round(float(result.fun), 4),
+        })
+        try:
+            import matplotlib
+            if self.no_gui:
+                matplotlib.use('Agg')
+            import matplotlib.pyplot as plt
+            from skopt.plots import plot_convergence
+            ax = plot_convergence(result)
+            if self.log_file_path is not None:
+                plot_path = self.log_file_path.with_name(f"{self.log_file_path.stem}_convergence.png")
+                ax.figure.savefig(plot_path, dpi=150, bbox_inches='tight')
+                self._append_log(f"Convergence plot saved to: {plot_path}")
+            if not self.no_gui:
+                plt.show()
+            else:
+                plt.close(ax.figure)
+        except Exception as exc:
+            self.get_logger().warn(f"Could not save/show convergence plot: {exc}")
 
 
 def main(args=None):
     rclpy.init(args=args)
     cli_args = rclpy.utilities.remove_ros_args(sys.argv)[1:]
-    n_drones = int(cli_args[0]) if cli_args else 1
-    nodes = [DroneFlight(drone_id=i, n_drones=n_drones) for i in (1, 2, 3)]
+    parser = argparse.ArgumentParser(description="Bayesian Optimization for 3D-VFH multi-drone speed tuning.")
+    parser.add_argument('n_drones', nargs='?', type=int, default=1, help='Initial drone count (1-3)')
+    parser.add_argument('--no-gui', '--headless', dest='no_gui', action='store_true',
+                        help='Run Gazebo headless (server only, no GUI window)')
+    parser.add_argument('--epochs', type=int, default=40, help='Number of BO trials (default: 40)')
+    parser.add_argument('--log-dir', type=str, default=None, help='Directory for BO evaluation logs')
+    parsed = parser.parse_args(cli_args)
+
+    nodes = [
+        DroneFlight(
+            drone_id=i,
+            n_drones=parsed.n_drones,
+            no_gui=parsed.no_gui,
+            n_calls=parsed.epochs,
+            log_dir=parsed.log_dir,
+        )
+        for i in (1, 2, 3)
+    ]
     nodes[0].fleet_nodes = nodes
 
     executor = MultiThreadedExecutor()
