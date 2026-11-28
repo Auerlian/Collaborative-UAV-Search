@@ -3,6 +3,9 @@
 # Supports Google Drive prebuilt caching so Colab #2, #3, #4 boot in ~3 minutes.
 set -euo pipefail
 
+# Prefer Ubuntu 24.04 system /usr/bin (Python 3.12 + ROS 2 Jazzy) over Colab's /usr/local/bin (Python 3.13)
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
+
 WORK_ROOT="${WORK_ROOT:-/content/uav_work}"
 REPO_DIR="${WORK_ROOT}/Collaborative-UAV-Search"
 PX4_DIR="${WORK_ROOT}/PX4-Autopilot"
@@ -68,11 +71,27 @@ else
     echo "[1/5] ROS 2 Jazzy & Gazebo Harmonic already installed."
 fi
 
+# Ensure PX4 SITL & MicroXRCEAgent build dependencies are always present (even on re-runs)
+if ! command -v ccache >/dev/null 2>&1 || ! dpkg -s cppzmq-dev >/dev/null 2>&1 || ! dpkg -s libasio-dev >/dev/null 2>&1; then
+    echo "[1b/5] Installing PX4 SITL & MicroXRCEAgent build dependencies..."
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends \
+        ccache bc bison flex file rsync unzip zip \
+        libssl-dev libxml2-dev libxml2-utils libunwind-dev cppzmq-dev protobuf-compiler \
+        libopencv-dev libgstreamer-plugins-base1.0-dev \
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+        gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+        libasio-dev libtinyxml2-dev
+fi
+
 # --- 2. Python dependencies (installed for Ubuntu 24.04 system python3 used by ROS 2) ---
 echo "[2/5] Installing Python dependencies..."
 /usr/bin/python3 -m pip install --quiet --break-system-packages \
-    open3d gtsam scikit-optimize \
-    kconfiglib jinja2 jsonschema pyros-genmsg "empy==3.3.4" packaging toml lark catkin_pkg
+    "setuptools<80" wheel \
+    open3d gtsam scikit-optimize numpy scipy matplotlib \
+    kconfiglib jinja2 jsonschema pyros-genmsg "empy==3.3.4" packaging toml lark catkin_pkg \
+    cerberus future lxml nunavut pkgconfig psutil pycryptodome pygments \
+    pymavlink pynacl pyserial pyulog pyyaml requests six sympy
 /usr/bin/python3 -c "import torch" 2>/dev/null || \
     /usr/bin/python3 -m pip install --quiet --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu
 
@@ -95,7 +114,8 @@ if [ ! -d "${PX4_DIR}/build/px4_sitl_default/src/modules/simulation/gz_plugins" 
         git clone --depth 1 --recursive --shallow-submodules \
             https://github.com/PX4/PX4-Autopilot.git "${PX4_DIR}"
     fi
-    (cd "${PX4_DIR}" && make px4_sitl_default)
+    rm -rf "${PX4_DIR}/build/px4_sitl_default"
+    (cd "${PX4_DIR}" && CMAKE_ARGS="-DPython3_EXECUTABLE=/usr/bin/python3" make px4_sitl_default)
 else
     echo "[4a/5] PX4-Autopilot SITL already built."
 fi
@@ -114,13 +134,16 @@ set +u
 source /opt/ros/jazzy/setup.bash
 set -u
 cd "${REPO_DIR}/ros2_ws"
+CMAKE_PY_ARGS="-DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3"
 if [ "${RESTORED_CACHE}" -eq 1 ] && [ -f "${REPO_DIR}/ros2_ws/install/setup.bash" ]; then
     # Quick incremental rebuild of Python + config packages after git pull
-    colcon build --packages-select drone_flight fast_lio slam_backend drone_frontend
+    colcon build --packages-select drone_flight fast_lio slam_backend drone_frontend \
+        --cmake-args ${CMAKE_PY_ARGS}
 else
     colcon build --parallel-workers "${NPROC}" --packages-select \
         custom_action_interfaces px4_msgs drone_measurements \
-        fast_lio drone_frontend slam_backend drone_flight
+        fast_lio drone_frontend slam_backend drone_flight \
+        --cmake-args ${CMAKE_PY_ARGS}
 fi
 
 # --- 5. Save prebuilt cache to Google Drive if mounted & cache doesn't exist yet ---
@@ -142,6 +165,28 @@ if [ "${RESTORED_CACHE}" -eq 0 ] && [ -d "/content/drive/MyDrive" ]; then
     echo "      Saved cache: $(du -h "${CACHE_TAR}" | cut -f1)"
 else
     echo "[5/5] Cache step complete."
+fi
+
+# Ensure NVIDIA EGL ICD config exists so Gazebo Harmonic ogre2 uses the NVIDIA GPU (not CPU llvmpipe)
+if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
+    NVIDIA_EGL_LIB="$(ldconfig -p | awk '/libEGL_nvidia\.so\.0/{print $NF; exit}')"
+    if [ -z "${NVIDIA_EGL_LIB}" ]; then
+        NVIDIA_EGL_LIB="$(find /usr/lib /usr/local/nvidia -name 'libEGL_nvidia.so.0' 2>/dev/null | head -n 1 || true)"
+    fi
+    if [ -n "${NVIDIA_EGL_LIB}" ]; then
+        mkdir -p /usr/share/glvnd/egl_vendor.d
+        cat > /usr/share/glvnd/egl_vendor.d/10_nvidia.json <<EOF
+{
+    "file_format_version" : "1.0.0",
+    "ICD" : {
+        "library_path" : "${NVIDIA_EGL_LIB}"
+    }
+}
+EOF
+        echo "[GPU] Configured NVIDIA EGL ICD -> ${NVIDIA_EGL_LIB}"
+    else
+        echo "[GPU] WARNING: nvidia-smi found GPU but libEGL_nvidia.so.0 not located; Gazebo may fall back to CPU."
+    fi
 fi
 
 # Ensure identical seed=7 world
