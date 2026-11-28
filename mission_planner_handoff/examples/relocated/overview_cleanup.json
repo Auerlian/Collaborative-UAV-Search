@@ -1,0 +1,7 @@
+{
+  "process": "Auxiliary, visualization-only RViz overview",
+  "pid": 14133,
+  "sigint_timed_out": true,
+  "targeted_term_or_kill_after_landing": true,
+  "remaining": false
+}

@@ -1,0 +1,24 @@
+{
+  "run_id": "run_20261127T210932_783803Z_f8b19f3a",
+  "region": 0,
+  "initial": 143,
+  "final": 267,
+  "eligible": 267,
+  "elapsed_s": 101.59996240300006,
+  "settled": 3,
+  "attempted": 4,
+  "detection_records": 101,
+  "confirmed_tracks": 0,
+  "map_source": "sdf_debug",
+  "pose_source": "gazebo_ground_truth",
+  "takeoff_raw_s": 5.442627800000082,
+  "room_start_raw_s": 15.865411378999852,
+  "first_gain_raw_s": 53.21591555699979,
+  "replans_raw_s": [
+    61.26567002599995,
+    80.26074781299985,
+    104.26097133199983
+  ],
+  "completion_raw_s": 117.47420320499987,
+  "landing_raw_s": 130.70086952300016
+}

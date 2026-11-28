@@ -1,0 +1,50 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Background Color: 30; 30; 30
+    Fixed Frame: gazebo_world_debug
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Reference Grid (not occupancy)
+      Enabled: true
+      Plane: XY
+      Plane Cell Count: 20
+      Cell Size: 1
+      Color: 110; 110; 110
+      Alpha: 0.5
+    - Class: rviz_default_plugins/Map
+      Name: Teammate OccupancyGrid (only if TF is aligned)
+      Enabled: true
+      Topic:
+        Value: /projected_map
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+      Alpha: 0.7
+    - Class: rviz_default_plugins/MarkerArray
+      Name: SIM_POSE_DEBUG vehicle and target bearings
+      Enabled: true
+      Topic:
+        Value: /target_mapping/markers
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/Path
+      Name: SIM_POSE_DEBUG trajectory
+      Enabled: true
+      Topic:
+        Value: /target_mapping/path
+        Reliability Policy: Reliable
+      Color: 0; 255; 150
+      Line Width: 0.05
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: TopDownOrtho
+      Scale: 28
+      X: -7.65
+      Y: -5.9
+Window Geometry:
+  Width: 1280
+  Height: 800

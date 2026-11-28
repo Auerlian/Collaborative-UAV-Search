@@ -1,0 +1,2 @@
+# Preserve checksum-pinned files and upstream line endings across checkout platforms.
+* -text

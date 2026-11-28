@@ -1,61 +1,62 @@
-# Collaborative UAV Search — Mission Planner
+# Mission Planner for Collaborative UAV Search
 
-This handoff runs one UAV in the team's MA52 indoor Gazebo simulation. The operator launches from the fixed RGB camera window, starts a room search and can take back control. The planner records which inspectable room cells have been observed and proposes camera viewpoints. RViz displays the environment, room coverage, search priorities, current viewpoint and available target observations.
+The current mission planner is validated in a single-room simulation using SDF-derived environment geometry and simulation ground-truth pose. The planner selects observation goals and maintains search coverage. The final system must obtain mapping, localisation and navigation services from the corresponding team modules.
 
-## Install on Ubuntu
+The planner indexes a room in height bands, checks free/occupied cells and optical visibility, credits observations from fresh stamped images, ranks candidate viewpoints, and replans after observations. The waypoint executor negotiates motion authority with the supervisor, closes the room only after a verified coverage and stop response, and restores manual control. [Architecture and algorithms](MISSION_PLANNER_HANDOFF_EN.md) · [Actual and proposed ROS 2 interfaces](MISSION_PLANNER_INTERFACES_EN.md)
 
-Use Ubuntu 24.04, ROS 2 Jazzy desktop, Gazebo Harmonic and an interactive OpenGL desktop. A supported NVIDIA driver and a CUDA-enabled GPU are recommended for the demonstrated inference rate. The tested setup used a laptop RTX 3070. Use ROS's system Python 3.12. Starting from an Ubuntu installation with the official ROS 2 Jazzy apt repository already configured:
+## Install
+
+Use Ubuntu 24.04 and Python 3.12 on a desktop capable of running Gazebo Harmonic and RViz. From the extracted directory, after configuring the official ROS 2 Jazzy apt repository:
 
 ```bash
-sudo apt update
 sudo apt install ros-jazzy-desktop ros-jazzy-ros-gz ros-jazzy-tf2-ros python3-venv python3-pyqt5 python3-pil python3-opencv python3-numpy python3-scipy python3-matplotlib python3-yaml python3-pytest patch x11-utils
 bash handoff/tools/setup.sh
 ```
 
-Request **Ma_EnvGen_52People_20261115** from the environment maintainer and **best_optimized.pt** from the vision or Mission Planner maintainer. Supply the full scene directory and the checkpoint file you received. These commands verify the source hashes, install the 434 scene files and reproduce the exact validated UAV from the scene provider's original. No pre-seeded Gazebo Fuel cache is needed for MA52.
+The setup uses Torch 2.7.1, torchvision 0.22.1, CUDA 11.8 wheels and Ultralytics 8.4.213. It installs Python packages into a local system-site-packages virtual environment. A network connection may be required for the system packages and wheels. Use a compatible NVIDIA driver for the measured GPU setup.
+
+## Runtime assets
+
+- The **full demo ZIP** already includes the pinned MA52 environment, original assets, horizontal-camera UAV and the production checkpoint at `model_weights/best_optimized.pt`. It also carries the earlier stand-alone CV adapter under `Computer_Vision/`, configured to share that checkpoint. Run it with the same inference Python.
+- The **GitHub Ready ZIP** is a source export. Obtain the full demo or request the exact pinned MA52 directory and checkpoint from the environment and vision maintainers. For a source-only checkout, run `python3 handoff/tools/provision.py --scene /path/to/Ma_EnvGen_52People_20261115 --weights /path/to/best_optimized.pt`. The provisioner verifies hash identity and produces the verified horizontal UAV from the original scene model. The earlier trimmed standalone MA52 export has a different manifest and does not satisfy this planner adapter by itself.
+- See [asset sources, versions and hashes](handoff/ASSET_SOURCES.md). The full demo includes assets intended for authorized team use. Follow the underlying terms when copying it beyond that group. The scene starts from the bundled geometry without fetching models from the developer's Fuel cache.
+
+## Launch the demo
 
 ```bash
-python3 handoff/tools/provision.py --scene "/path/to/Ma_EnvGen_52People_20261115" --weights "/path/to/best_optimized.pt"
+sha256sum --quiet -c SHA256SUMS.txt
 bash start_search.sh
 ```
 
-The default ROS domain is 73. Close any existing project instance normally first, or configure a separate ROS domain **and** Gazebo partition in `current_others/project_config.json` before running an isolated validation. Wait for `MANUAL READY`. Click the camera window, press **T**, wait for a stable hover, then press **H** to search room 0.
+Wait for `MANUAL READY`, focus the camera, press **T** and let the vehicle reach its hover before pressing **H** for a full room search. The default common ROS domain is 73. Close the run after a confirmed landing, or interrupt the launcher to request supervised cleanup. The camera and RViz work from the same simulation.
 
-| Input | Action |
-|---|---|
+| Keys | Effect |
+| --- | --- |
 | T / L | Take off / controlled landing |
-| W / A / S / D | Move forward / left / backward / right |
-| Q / E | Yaw |
-| R / F | Ascend / descend |
-| M | Toggle keyboard and mouse yaw; hold the right mouse button and drag horizontally in mouse mode |
-| G | Go to the next recommended viewpoint |
-| H | Start, pause or resume search in the current room |
-| X | Cancel automatic movement |
-| Space | Save the original RGB image |
-| Esc | Release controls |
+| W A S D / R F / Q E | Translate horizontally / ascend and descend / yaw |
+| M / right drag | Toggle integrated yaw mode / yaw the UAV in mouse mode |
+| G / H | Execute one fresh recommended viewpoint / start, pause or resume a room search |
+| X / Esc / Space | Cancel automatic motion / release inputs / save original RGB |
 
-This release targets the MA52 search entry point. Legacy environment-generation, training and dataset capture workflows require their original project assets.
+Run outputs are under `mission_planner/outputs/search_*/` and `mission_planner/outputs/auto_room_runs/`. The source ZIP retains a small selection of measured results. The defence video is delivered separately by the project team under the filename `Mission_Planner_Defence_60s.mp4`.
 
-Press **L** for a controlled landing. Use **Ctrl+C** in the launch terminal to stop the system. Leave the terminal running through the landing confirmation and child-process cleanup. The existing `bash run_ma52.sh` and `bash mission_planner/view.sh live` are separate debug entry points. Use them in place of the combined launcher when debugging.
+## Use planning without the keyboard UI
 
-## Test and inspect results
+Provision the pinned scene first. Run `python3 -m mission_planner.demo map --out /tmp/ma52-map` for the offline room geometry and candidate inventory. The importable `region_map`, `observation_map`, `viewpoint_planner` and `room_coverage` modules implement the planning primitives. Consume the resulting observation and goal data with your own adapter. `mission_planner/view.sh snapshot FILE` can display a compatible planner snapshot. The current live planner and waypoint executor still require the stamped simulation observation and supervisor contracts. [Integration boundaries](docs/INTEGRATION_BOUNDARIES.md)
 
-Primary run artifacts are under `mission_planner/outputs/search_*/` and `mission_planner/outputs/auto_room_runs/`. Captures go into a new `raw_photo/session_*/`. Simulation records go into `current_others/logs/`. When the terminal reports room completion, RViz shows the measured coverage and the camera displays a small completion badge. Paths retained in historical measurements describe the original workstation. Live nodes resolve the current checkout. Additional historical data are needed only for the original regression suite's migration/identity checks. Obtain the 49 named files from the authorized original assignment directory before running the complete suite.
+## Validate
 
 ```bash
-python3 handoff/tools/provision.py --regression-source "/path/to/authorized/assignment"
 source /opt/ros/jazzy/setup.bash
-QT_QPA_PLATFORM=offscreen PYTHONPATH="$PWD/human_scene_import/dataset_capture:${PYTHONPATH:-}" \
-  /usr/bin/python3 -m pytest -q mission_planner/tests target_mapping/tests current_others/tests human_scene_import/dataset_capture/test_parallel_batch.py
+export QT_QPA_PLATFORM=offscreen
+python3 -m pytest -q mission_planner/tests target_mapping/tests -k "not test_session_identity"
 ```
 
-## Engineering status
+The quick command excludes the historical run-identity case until its fixtures are provisioned. The complete historical suite additionally needs 49 digest-pinned fixtures, including older scene/migration data, available from the original testing archive. These are optional for runtime. Install only those files with `python3 handoff/tools/provision.py --regression-source /path/to/authorized/regression-inputs`, using the layout in `handoff/legacy_regression_files.json`. Then run the full command below.
 
-The map uses Gazebo SDF geometry and the pose uses Gazebo diagnostic ground truth. Single-room geometric coverage has been demonstrated. Three-UAV task allocation, unknown-space navigation, online obstacle avoidance and a SLAM-derived map/pose are future integrations. Exposure records may repeatedly observe the same figure. Reliable unique-human 3D localization and human recall remain unvalidated.
+```bash
+PYTHONPATH="$PWD/human_scene_import/dataset_capture:$PYTHONPATH" \
+  python3 -m pytest -q mission_planner/tests target_mapping/tests current_others/tests human_scene_import/dataset_capture/test_parallel_batch.py
+```
 
-- [Mission Planner design, experiments and team acceptance tests](MISSION_PLANNER_HANDOFF_EN.md)
-- [ROS 2 interface contracts](MISSION_PLANNER_INTERFACES_EN.md)
-- [Validation summary](handoff/VALIDATION_SUMMARY.md)
-- [Runtime asset sources, version pins and permissions](handoff/ASSET_SOURCES.md)
-- [Delivered file purposes and hashes](handoff/FILE_MANIFEST.txt)
-- [GitHub contribution guide in Chinese](GITHUB_UPLOAD_GUIDE_ZH.md)
+See the [final validation report](docs/VALIDATION_REPORT.md) for the current flight, clean extraction and test counts. Room coverage measures geometric observation. Detection events can repeat a single person. Reliable human 3D localisation, cross-room planning, SLAM, dynamic-obstacle navigation and multi-UAV task allocation are outstanding.

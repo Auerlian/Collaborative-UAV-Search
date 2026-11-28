@@ -1,0 +1,15 @@
+{
+  "weights": "../model_weights/best_optimized.pt",
+  "sha256": "bab589d77e071c0ae12cc046b619849f9b6cd02db8c9e6d92566dba3ab5fa30d",
+  "architecture": "YOLO26n DetectionModel",
+  "class_names": {
+    "0": "game_figure"
+  },
+  "confidence": 0.25,
+  "imgsz": 640,
+  "device": "auto",
+  "source_run": "search_20261120T134337Z_1klz0ji9",
+  "ultralytics": "8.4.213",
+  "torch": "2.7.1+cu118",
+  "architecture_evidence": "Inherits the YOLO26n model graph from the baseline and loads as an Ultralytics DetectionModel."
+}

@@ -1,0 +1,67 @@
+{
+  "one_desktop_capture": "Raw_Synchronized_Screen.mp4",
+  "clips": [
+    {
+      "id": "02",
+      "source_raw_start_s": 9.842627800000082,
+      "source_raw_end_s": 13.842627800000082,
+      "video_duration_s": 6,
+      "speed": 0.6666666666666666
+    },
+    {
+      "id": "03",
+      "source_raw_start_s": 15.695411378999852,
+      "source_raw_end_s": 23.69541137899985,
+      "video_duration_s": 8,
+      "speed": 0.9999999999999998
+    },
+    {
+      "id": "04",
+      "source_raw_start_s": 23.69541137899985,
+      "source_raw_end_s": 52.21591555699979,
+      "video_duration_s": 10,
+      "speed": 2.852050417799994
+    },
+    {
+      "id": "05",
+      "source_raw_start_s": 52.21591555699979,
+      "source_raw_end_s": 64.21591555699979,
+      "video_duration_s": 12,
+      "speed": 1.0
+    },
+    {
+      "id": "06a",
+      "source_raw_start_s": 73.26074781299985,
+      "source_raw_end_s": 83.26074781299985,
+      "video_duration_s": 4,
+      "speed": 2.5
+    },
+    {
+      "id": "06b",
+      "source_raw_start_s": 99.26097133199983,
+      "source_raw_end_s": 107.26097133199983,
+      "video_duration_s": 4,
+      "speed": 2.0
+    },
+    {
+      "id": "06c",
+      "source_raw_start_s": 109.87420320499987,
+      "source_raw_end_s": 114.87420320499987,
+      "video_duration_s": 2,
+      "speed": 2.5
+    },
+    {
+      "id": "07",
+      "source_raw_start_s": 116.02420320499986,
+      "source_raw_end_s": 123.02420320499986,
+      "video_duration_s": 7,
+      "speed": 1.0
+    }
+  ],
+  "intro_seconds": 4,
+  "landing_seconds": 6,
+  "landing_source_raw_s": [
+    136.70086952300016,
+    142.70086952300016
+  ]
+}
