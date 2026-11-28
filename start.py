@@ -92,7 +92,10 @@ def ensure_px4_world_elements(world):
 
 
 def make_world(model_path, count, base_idx=0):
-    tree = ET.parse(ROOT / 'world.sdf')
+    world_sdf = ROOT / 'world.sdf'
+    if not world_sdf.is_file():
+        world_sdf = ROOT / 'px4_demo' / 'test_room.sdf'
+    tree = ET.parse(world_sdf)
     world = tree.getroot().find('world')
     world_name = world.get('name') or 'team_room'
     ensure_px4_world_elements(world)

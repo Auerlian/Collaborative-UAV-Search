@@ -241,7 +241,7 @@ class DroneFlight(Node):
             return None, float('inf')
 
         pts_list = [
-            (p.x, p.y, p.z)
+            (p.x, p.y, p.z, m.scale.x if m.scale.x > 0.0 else 0.25)
             for m in msg.markers
             if m.ns == 'map'
             for p in m.points
@@ -253,14 +253,16 @@ class DroneFlight(Node):
         dx = pts[:, 0] - u
         dy = pts[:, 1] - v
         dz = pts[:, 2] - g
+        half_s = 0.5 * pts[:, 3]
 
         d_N = torch.sqrt(dx * dx + dy * dy + dz * dz)
 
-        valid = (d_N > 0.30 * DRONE_SCALE) & (d_N <= max_radius)
+        valid = (d_N > 0.30 * DRONE_SCALE) & ((d_N - half_s) <= max_radius)
         if not torch.any(valid):
             return None, float('inf')
 
-        dx, dy, dz, d_N = dx[valid], dy[valid], dz[valid], d_N[valid]
+        dx, dy, dz, d_N, half_s = dx[valid], dy[valid], dz[valid], d_N[valid], half_s[valid]
+        d_min = (d_N - torch.clamp(half_s - 0.125, min=0.0)).min().item()
 
         cos_y = math.cos(yaw)
         sin_y = math.sin(yaw)
@@ -276,33 +278,43 @@ class DroneFlight(Node):
         theta_y = torch.atan2(py, px)
         theta_p = torch.atan2(pz, torch.sqrt(px * px + py * py))
 
-        in_pitch = (theta_p >= -theta_max) & (theta_p <= theta_max)
+        drone_radius = ((0.3845 * math.sqrt(3.0)) / 2.0) if DRONE_SCALE <= 0.65 else (0.63 * math.sqrt(3.0)) / 2.0
+        rsn = half_s + drone_radius
+        phi = torch.asin(torch.clamp(rsn / d_N, max=1.0))
+
+        # Keep overhead/underneath obstacles whose inflated collision cone overlaps [-theta_max, +theta_max]
+        in_pitch = ((theta_p - phi) <= theta_max) & ((theta_p + phi) >= -theta_max)
         if not torch.any(in_pitch):
-            return None, float('inf')
+            return None, d_min
 
         theta_y = theta_y[in_pitch]
         theta_p = theta_p[in_pitch]
         d_N = d_N[in_pitch]
-        d_min = d_N.min().item()
-
-        octomap_node_radius = (0.2 * math.sqrt(3.0)) / 2.0
-        # Actual x500_06 tip-to-tip radius is 0.231m; 0.26m keeps rsn (0.433m) below 1.0m doorway half-width (0.50m)
-        drone_radius = 	((0.3845 * math.sqrt(3.0)) / 2.0) if DRONE_SCALE <= 0.65 else (0.63 * math.sqrt(3.0)) / 2.0
-        rsn = octomap_node_radius + drone_radius
+        half_s = half_s[in_pitch]
+        rsn = rsn[in_pitch]
+        phi = phi[in_pitch]
 
         theta_y_pos = torch.where(theta_y >= 0.0, theta_y, 2.0 * math.pi + theta_y)
         iN = torch.floor(theta_y_pos / a).to(torch.long) % num_yaw_bins
-        jN = torch.clamp(torch.floor((theta_max - theta_p) / a).to(torch.long), 0, num_pitch_bins - 1)
+        jN = torch.floor((theta_max - theta_p) / a).to(torch.long)
 
-        phi = torch.atan2(torch.tensor(rsn, dtype=torch.float32), d_N)
-        n_rad = torch.clamp(torch.floor(phi / a).to(torch.long), 0, num_yaw_bins // 2)
+        n_rad_p = torch.clamp(torch.ceil(phi / a).to(torch.long), 0, num_pitch_bins)
+        pole_overlap = (torch.abs(theta_p) + phi) >= (math.pi / 2.0 - 1e-3)
+        cos_p = torch.clamp(torch.cos(theta_p), min=1e-3)
+        phi_yaw = torch.where(
+            pole_overlap,
+            torch.full_like(phi, math.pi),
+            torch.clamp(phi / cos_p, max=math.pi),
+        )
+        n_rad_y = torch.clamp(torch.ceil(phi_yaw / a).to(torch.long), 0, num_yaw_bins // 2)
         l_N = torch.clamp(d_N - rsn, min=0.0)
 
         return {
-            'd_N': d_N,
+            'd_surf': d_N - half_s,
             'iN': iN,
             'jN': jN,
-            'n_rad': n_rad,
+            'n_rad_y': n_rad_y,
+            'n_rad_p': n_rad_p,
             'l_N': l_N,
         }, d_min
 
@@ -311,29 +323,33 @@ class DroneFlight(Node):
         if obs is None:
             return bins
 
-        mask_r = obs['d_N'] <= radius
+        mask_r = obs['d_surf'] <= radius
         if not torch.any(mask_r):
             return bins
 
         iN = obs['iN'][mask_r]
         jN = obs['jN'][mask_r]
-        n_rad = obs['n_rad'][mask_r]
+        n_rad_y = obs['n_rad_y'][mask_r]
+        n_rad_p = obs['n_rad_p'][mask_r]
         l_N = obs['l_N'][mask_r]
 
         b_param = 1.0
         a_param = 1.0 + b_param * (((2.0 * radius - 1.0) / 2.0) ** 2)
-        weights = a_param - b_param * (l_N ** 2)
+        weights = torch.clamp(a_param - b_param * (l_N ** 2), min=1e-3)
 
-        for n_val in torch.unique(n_rad).tolist():
-            m = n_rad == n_val
+        pairs = torch.stack([n_rad_y, n_rad_p], dim=1)
+        for ny_val, np_val in torch.unique(pairs, dim=0).tolist():
+            m = (n_rad_y == ny_val) & (n_rad_p == np_val)
             i_sub, j_sub, w_sub = iN[m], jN[m], weights[m]
 
-            offsets = torch.arange(-n_val, n_val + 1, dtype=torch.long)
-            span = offsets.numel()
+            offsets_y = torch.arange(-ny_val, ny_val + 1, dtype=torch.long)
+            offsets_p = torch.arange(-np_val, np_val + 1, dtype=torch.long)
+            span_y = offsets_y.numel()
+            span_p = offsets_p.numel()
 
-            i_grid = ((i_sub[:, None] + offsets[None, :]) % 120).unsqueeze(2).expand(-1, span, span)
-            j_grid = (j_sub[:, None] + offsets[None, :]).unsqueeze(1).expand(-1, span, span)
-            w_grid = w_sub[:, None, None].expand(-1, span, span)
+            i_grid = ((i_sub[:, None] + offsets_y[None, :]) % 120).unsqueeze(2).expand(-1, span_y, span_p)
+            j_grid = (j_sub[:, None] + offsets_p[None, :]).unsqueeze(1).expand(-1, span_y, span_p)
+            w_grid = w_sub[:, None, None].expand(-1, span_y, span_p)
 
             j_valid = (j_grid >= 0) & (j_grid < 30)
             bins.index_put_((i_grid[j_valid], j_grid[j_valid]), w_grid[j_valid], accumulate=True)
@@ -845,6 +861,7 @@ class DroneFlight(Node):
             "started": False,
             "started_at": None,
             "params_applied": set(),
+            "last_lines": [],
             "lock": threading.Lock(),
         }
 
@@ -852,6 +869,9 @@ class DroneFlight(Node):
             try:
                 for line in proc.stdout:
                     with state["lock"]:
+                        state["last_lines"].append(line.rstrip())
+                        if len(state["last_lines"]) > 15:
+                            state["last_lines"].pop(0)
                         if f"Started {n_drones} drone(s) with PX4" in line:
                             state["started"] = True
                             state["started_at"] = time.monotonic()
@@ -912,8 +932,10 @@ class DroneFlight(Node):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if sim_proc.poll() is not None:
+                with sim_state["lock"]:
+                    tail = "\n".join(sim_state["last_lines"])
                 self.get_logger().error(
-                    f"Simulation process exited prematurely with code {sim_proc.returncode}."
+                    f"Simulation process exited prematurely with code {sim_proc.returncode}.\n{tail}"
                 )
                 return False
 
@@ -1003,21 +1025,35 @@ class DroneFlight(Node):
             return {
                 # Drone 1: room_10, room_11, room_12
                 1: [
-                    (2.65, -2.30, 1.65, 90.0),    # Goal 1:  room_10
-                    (1.59, 0.10, 1.30, 0.0),      # Align:   wall_10 door
-                    (2.35, 1.90, 1.15, 270.0),    # Goal 11: room_11
-                    (0.94, 3.70, 1.30, 0.0),      # Align:   wall_11 door
-                    (0.15, 5.70, 1.70, 45.0),     # Goal 7:  room_12
-                    (2.15, 10.10, 1.35, 315.0),   # Goal 2:  room_12
+                    (2.65, -2.30, 1.65, 90.0),    # Goal 1:  room_10 (parallel in room)
+                    ("wall_10", [
+                        (1.59, 0.10, 1.30, 0.0),  # Align:   wall_10 door
+                        (2.35, 1.90, 1.15, 270.0),# Goal 11: room_11 (clear of wall_10)
+                    ]),
+                    ("wall_11", [
+                        (0.94, 3.70, 1.30, 0.0),  # Align:   wall_11 door
+                        (0.15, 5.70, 1.70, 45.0), # Goal 7:  room_12 (clear of wall_11)
+                    ]),
+                    (2.15, 10.10, 1.35, 315.0),   # Goal 2:  room_12 (parallel in room)
                 ],
                 # Drone 2: room_7, room_8, room_1, room_5, room_0
                 2: [
-                    (1.59, 0.10, 1.30, 0.0),      # Transit: wall_10 door
-                    (0.94, 3.70, 1.30, 0.0),      # Transit: wall_11 door
-                    (-1.05, 8.26, 1.20, 0.0),     # Transit: wall_6 door
-                    (-2.85, 8.26, 1.20, 0.0),     # Corridor room_9 (wall_6)
-                    (-2.85, 6.61, 1.20, 0.0),     # Corridor room_9 (wall_5)
-                    (-6.15, 6.65, 1.00, 135.0),   # Goal 5:  room_7
+                    ("wall_10", [
+                        (1.59, 0.10, 1.30, 0.0),  # Transit: wall_10 door
+                        (1.59, 1.90, 1.30, 0.0),  # Clear wall_10 inside room_11
+                    ]),
+                    ("wall_11", [
+                        (0.94, 3.70, 1.30, 0.0),  # Transit: wall_11 door
+                        (0.50, 5.20, 1.30, 0.0),  # Clear wall_11 inside room_12
+                    ]),
+                    ("wall_6", [
+                        (-1.05, 8.26, 1.20, 0.0), # Transit: wall_6 door
+                        (-2.85, 8.26, 1.20, 0.0), # Corridor room_9 (wall_6)
+                    ]),
+                    ("wall_5", [
+                        (-2.85, 6.61, 1.20, 0.0), # Corridor room_9 (wall_5)
+                        (-6.15, 6.65, 1.00, 135.0),# Goal 5: room_7
+                    ]),
                     (-6.86, 7.10, 1.20, 0.0),     # Align:   wall_9 door
                     (-5.65, 9.70, 1.30, 225.0),   # Goal 8:  room_8
                     (-6.86, 7.10, 1.20, 0.0),     # Align:   exit room_8
@@ -1036,31 +1072,56 @@ class DroneFlight(Node):
         return {
             # Drone 1: room_10, room_11, room_12
             1: [
-                (2.65, -2.30, 1.65, 90.0),        # Goal 1:  room_10
-                (1.59, 0.10, 1.30, 0.0),          # Align:   wall_10 door
-                (2.35, 1.90, 1.15, 270.0),        # Goal 11: room_11
-                (0.94, 3.70, 1.30, 0.0),          # Align:   wall_11 door
-                (0.15, 5.70, 1.70, 45.0),         # Goal 7:  room_12
-                (2.15, 10.10, 1.35, 315.0),       # Goal 2:  room_12
+                (2.65, -2.30, 1.65, 90.0),        # Goal 1:  room_10 (parallel in room)
+                ("wall_10", [
+                    (1.59, 0.10, 1.30, 0.0),      # Align:   wall_10 door
+                    (2.35, 1.90, 1.15, 270.0),    # Goal 11: room_11 (clear of wall_10)
+                ]),
+                ("wall_11", [
+                    (0.94, 3.70, 1.30, 0.0),      # Align:   wall_11 door
+                    (0.15, 5.70, 1.70, 45.0),     # Goal 7:  room_12 (clear of wall_11)
+                ]),
+                (2.15, 10.10, 1.35, 315.0),       # Goal 2:  room_12 (parallel in room)
             ],
             # Drone 2: room_7, room_8
             2: [
-                (1.59, 0.10, 1.30, 0.0),          # Transit: wall_10 door
-                (0.94, 3.70, 1.30, 0.0),          # Transit: wall_11 door
-                (-1.05, 8.26, 1.20, 0.0),         # Transit: wall_6 door
-                (-2.85, 8.26, 1.20, 0.0),         # Corridor room_9 (wall_6)
-                (-2.85, 6.61, 1.20, 0.0),         # Corridor room_9 (wall_5)
-                (-6.15, 6.65, 1.00, 135.0),       # Goal 5:  room_7
+                ("wall_10", [
+                    (1.59, 0.10, 1.30, 0.0),      # Transit: wall_10 door
+                    (1.59, 1.90, 1.30, 0.0),      # Clear wall_10 inside room_11
+                ]),
+                ("wall_11", [
+                    (0.94, 3.70, 1.30, 0.0),      # Transit: wall_11 door
+                    (0.50, 5.20, 1.30, 0.0),      # Clear wall_11 inside room_12
+                ]),
+                ("wall_6", [
+                    (-1.05, 8.26, 1.20, 0.0),     # Transit: wall_6 door
+                    (-2.85, 8.26, 1.20, 0.0),     # Corridor room_9 (wall_6)
+                ]),
+                ("wall_5", [
+                    (-2.85, 6.61, 1.20, 0.0),     # Corridor room_9 (wall_5)
+                    (-6.15, 6.65, 1.00, 135.0),   # Goal 5:  room_7
+                ]),
                 (-6.86, 7.10, 1.20, 0.0),         # Align:   wall_9 door
                 (-5.65, 9.70, 1.30, 225.0),       # Goal 8:  room_8
             ],
             # Drone 3: room_1, room_5, room_0
             3: [
-                (1.59, 0.10, 1.30, 0.0),          # Transit: wall_10 door
-                (0.94, 3.70, 1.30, 0.0),          # Transit: wall_11 door
-                (-1.05, 8.26, 1.20, 0.0),         # Transit: wall_6 door
-                (-2.85, 8.26, 1.20, 0.0),         # Corridor room_9 (wall_6)
-                (-2.85, 6.61, 1.20, 0.0),         # Corridor room_9 (wall_5)
+                ("wall_10", [
+                    (1.59, 0.10, 1.30, 0.0),      # Transit: wall_10 door
+                    (1.59, 1.90, 1.30, 0.0),      # Clear wall_10 inside room_11
+                ]),
+                ("wall_11", [
+                    (0.94, 3.70, 1.30, 0.0),      # Transit: wall_11 door
+                    (0.50, 5.20, 1.30, 0.0),      # Clear wall_11 inside room_12
+                ]),
+                ("wall_6", [
+                    (-1.05, 8.26, 1.20, 0.0),     # Transit: wall_6 door
+                    (-2.85, 8.26, 1.20, 0.0),     # Corridor room_9 (wall_6)
+                ]),
+                ("wall_5", [
+                    (-2.85, 6.61, 1.20, 0.0),     # Corridor room_9 (wall_5)
+                    (-6.86, 6.65, 1.20, 0.0),     # Clear wall_5 inside room_7
+                ]),
                 (-9.85, 5.59, 1.20, 0.0),         # Corridor room_4 (wall_1)
                 (-9.85, 1.84, 1.20, 0.0),         # Corridor room_4 (wall_0)
                 (-12.35, 2.90, 0.90, 180.0),      # Goal 9:  room_1
@@ -1073,30 +1134,49 @@ class DroneFlight(Node):
             ],
         }
 
-    def _run_drone_route(self, node, waypoints):
-        for idx, (wx, wy, wz, wyaw) in enumerate(waypoints):
-            cmd = (
-                "cd ~/IntelRobotics_project/Collaborative-UAV-Search/ros2_ws && "
-                "source install/setup.bash && "
-                f"ros2 action send_goal /drone{node.drone_id}/target_setpoint_coordinates "
-                "custom_action_interfaces/action/TargetSetpointCoordinates "
-                f"\"{{x: {wx}, y: {wy}, z: {wz}, yaw: {wyaw}}}\""
-            )
+    def _run_drone_route(self, node, steps, door_locks):
+        total_wps = sum(len(item[1]) if isinstance(item[0], str) else 1 for item in steps)
+        completed_wps = 0
+        for item in steps:
+            if isinstance(item[0], str):
+                door_name, wps = item
+                lock = door_locks[door_name]
+            else:
+                door_name, wps, lock = None, [item], None
+
+            if lock is not None:
+                node.get_logger().info(f"Drone {node.drone_id} waiting for door '{door_name}'...")
+                lock.acquire()
+                node.get_logger().info(f"Drone {node.drone_id} crossing door '{door_name}'.")
             try:
-                subprocess.run(cmd, shell=True, executable="/bin/bash", timeout=150)
-            except subprocess.TimeoutExpired:
-                node.get_logger().error(f"Drone {node.drone_id} mission leg timed out.")
-                node.goal_status = "fail"
-                node.total_penalty += 500.0
-            if node.goal_status == "fail":
-                remaining = len(waypoints) - idx - 1
-                node.total_penalty += 500.0 * remaining
-                break
+                for wx, wy, wz, wyaw in wps:
+                    cmd = (
+                        "cd ~/IntelRobotics_project/Collaborative-UAV-Search/ros2_ws && "
+                        "source install/setup.bash && "
+                        f"ros2 action send_goal /drone{node.drone_id}/target_setpoint_coordinates "
+                        "custom_action_interfaces/action/TargetSetpointCoordinates "
+                        f"\"{{x: {wx}, y: {wy}, z: {wz}, yaw: {wyaw}}}\""
+                    )
+                    try:
+                        subprocess.run(cmd, shell=True, executable="/bin/bash", timeout=150)
+                    except subprocess.TimeoutExpired:
+                        node.get_logger().error(f"Drone {node.drone_id} mission leg timed out.")
+                        node.goal_status = "fail"
+                        node.total_penalty += 500.0
+                    completed_wps += 1
+                    if node.goal_status == "fail":
+                        remaining = total_wps - completed_wps
+                        node.total_penalty += 500.0 * remaining
+                        return
+            finally:
+                if lock is not None:
+                    lock.release()
 
     def run_mission(self, active_nodes):
         routes = self._get_mission_routes(len(active_nodes))
+        door_locks = {d: threading.Lock() for d in ('wall_10', 'wall_11', 'wall_6', 'wall_5')}
         threads = [
-            threading.Thread(target=self._run_drone_route, args=(node, routes[node.drone_id]))
+            threading.Thread(target=self._run_drone_route, args=(node, routes[node.drone_id], door_locks))
             for node in active_nodes
         ]
         for t in threads:

@@ -173,7 +173,7 @@ class DroneFlight(Node):
             return None, float('inf')
 
         pts_list = [
-            (p.x, p.y, p.z)
+            (p.x, p.y, p.z, m.scale.x if m.scale.x > 0.0 else 0.25)
             for m in msg.markers
             if m.ns == 'map'
             for p in m.points
@@ -185,15 +185,17 @@ class DroneFlight(Node):
         dx = pts[:, 0] - u
         dy = pts[:, 1] - v
         dz = pts[:, 2] - g
+        half_s = 0.5 * pts[:, 3]
 
         d_N = torch.sqrt(dx * dx + dy * dy + dz * dz)
 
         # Ignore self-hits on the drone's own frame/mast (scaled with DRONE_SCALE)
-        valid = (d_N > 0.30 * DRONE_SCALE) & (d_N <= max_radius)
+        valid = (d_N > 0.30 * DRONE_SCALE) & ((d_N - half_s) <= max_radius)
         if not torch.any(valid):
             return None, float('inf')
 
-        dx, dy, dz, d_N = dx[valid], dy[valid], dz[valid], d_N[valid]
+        dx, dy, dz, d_N, half_s = dx[valid], dy[valid], dz[valid], d_N[valid], half_s[valid]
+        d_min = (d_N - torch.clamp(half_s - 0.125, min=0.0)).min().item()
 
         cos_y = math.cos(yaw)
         sin_y = math.sin(yaw)
@@ -209,34 +211,44 @@ class DroneFlight(Node):
         theta_y = torch.atan2(py, px)
         theta_p = torch.atan2(pz, torch.sqrt(px * px + py * py))
 
-        in_pitch = (theta_p >= -theta_max) & (theta_p <= theta_max)
+        # Actual x500_06 tip-to-tip radius is 0.231m; 0.26m keeps rsn below 1.0m doorway half-width (0.50m)
+        drone_radius = 0.26 if DRONE_SCALE <= 0.65 else (0.63 * math.sqrt(3.0)) / 2.0
+        rsn = half_s + drone_radius
+        phi = torch.asin(torch.clamp(rsn / d_N, max=1.0))
+
+        # Keep overhead/underneath obstacles whose inflated collision cone overlaps [-theta_max, +theta_max]
+        in_pitch = ((theta_p - phi) <= theta_max) & ((theta_p + phi) >= -theta_max)
         if not torch.any(in_pitch):
-            return None, float('inf')
+            return None, d_min
 
         theta_y = theta_y[in_pitch]
         theta_p = theta_p[in_pitch]
         d_N = d_N[in_pitch]
-        d_min = d_N.min().item()
-
-        # Precompute bin indices & angular inflation (also independent of r_max!)
-        octomap_node_radius = (0.2 * math.sqrt(3.0)) / 2.0
-        # Actual x500_06 tip-to-tip radius is 0.231m; 0.26m keeps rsn (0.433m) below 1.0m doorway half-width (0.50m)
-        drone_radius = 0.26 if DRONE_SCALE <= 0.65 else (0.63 * math.sqrt(3.0)) / 2.0
-        rsn = octomap_node_radius + drone_radius
+        half_s = half_s[in_pitch]
+        rsn = rsn[in_pitch]
+        phi = phi[in_pitch]
 
         theta_y_pos = torch.where(theta_y >= 0.0, theta_y, 2.0 * math.pi + theta_y)
         iN = torch.floor(theta_y_pos / a).to(torch.long) % num_yaw_bins
-        jN = torch.clamp(torch.floor((theta_max - theta_p) / a).to(torch.long), 0, num_pitch_bins - 1)
+        jN = torch.floor((theta_max - theta_p) / a).to(torch.long)
 
-        phi = torch.atan2(torch.tensor(rsn, dtype=torch.float32), d_N)
-        n_rad = torch.clamp(torch.floor(phi / a).to(torch.long), 0, num_yaw_bins // 2)
+        n_rad_p = torch.clamp(torch.ceil(phi / a).to(torch.long), 0, num_pitch_bins)
+        pole_overlap = (torch.abs(theta_p) + phi) >= (math.pi / 2.0 - 1e-3)
+        cos_p = torch.clamp(torch.cos(theta_p), min=1e-3)
+        phi_yaw = torch.where(
+            pole_overlap,
+            torch.full_like(phi, math.pi),
+            torch.clamp(phi / cos_p, max=math.pi),
+        )
+        n_rad_y = torch.clamp(torch.ceil(phi_yaw / a).to(torch.long), 0, num_yaw_bins // 2)
         l_N = torch.clamp(d_N - rsn, min=0.0)
 
         return {
-            'd_N': d_N,
+            'd_surf': d_N - half_s,
             'iN': iN,
             'jN': jN,
-            'n_rad': n_rad,
+            'n_rad_y': n_rad_y,
+            'n_rad_p': n_rad_p,
             'l_N': l_N,
         }, d_min
 
@@ -245,29 +257,33 @@ class DroneFlight(Node):
         if obs is None:
             return bins
 
-        mask_r = obs['d_N'] <= radius
+        mask_r = obs['d_surf'] <= radius
         if not torch.any(mask_r):
             return bins
 
         iN = obs['iN'][mask_r]
         jN = obs['jN'][mask_r]
-        n_rad = obs['n_rad'][mask_r]
+        n_rad_y = obs['n_rad_y'][mask_r]
+        n_rad_p = obs['n_rad_p'][mask_r]
         l_N = obs['l_N'][mask_r]
 
         b_param = 1.0
         a_param = 1.0 + b_param * (((2.0 * radius - 1.0) / 2.0) ** 2)
-        weights = a_param - b_param * (l_N ** 2)
+        weights = torch.clamp(a_param - b_param * (l_N ** 2), min=1e-3)
 
-        for n_val in torch.unique(n_rad).tolist():
-            m = n_rad == n_val
+        pairs = torch.stack([n_rad_y, n_rad_p], dim=1)
+        for ny_val, np_val in torch.unique(pairs, dim=0).tolist():
+            m = (n_rad_y == ny_val) & (n_rad_p == np_val)
             i_sub, j_sub, w_sub = iN[m], jN[m], weights[m]
 
-            offsets = torch.arange(-n_val, n_val + 1, dtype=torch.long)
-            span = offsets.numel()
+            offsets_y = torch.arange(-ny_val, ny_val + 1, dtype=torch.long)
+            offsets_p = torch.arange(-np_val, np_val + 1, dtype=torch.long)
+            span_y = offsets_y.numel()
+            span_p = offsets_p.numel()
 
-            i_grid = ((i_sub[:, None] + offsets[None, :]) % 90).unsqueeze(2).expand(-1, span, span)
-            j_grid = (j_sub[:, None] + offsets[None, :]).unsqueeze(1).expand(-1, span, span)
-            w_grid = w_sub[:, None, None].expand(-1, span, span)
+            i_grid = ((i_sub[:, None] + offsets_y[None, :]) % 90).unsqueeze(2).expand(-1, span_y, span_p)
+            j_grid = (j_sub[:, None] + offsets_p[None, :]).unsqueeze(1).expand(-1, span_y, span_p)
+            w_grid = w_sub[:, None, None].expand(-1, span_y, span_p)
 
             j_valid = (j_grid >= 0) & (j_grid < 22)
             bins.index_put_((i_grid[j_valid], j_grid[j_valid]), w_grid[j_valid], accumulate=True)
