@@ -7,4 +7,5 @@ install/
 log/
 generated_world.sdf
 world.sdf
+world_test2.sdf
 .control_panel.json

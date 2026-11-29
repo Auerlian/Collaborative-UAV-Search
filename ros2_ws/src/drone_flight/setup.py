@@ -28,6 +28,8 @@ setup(
             'drone_flight_2 = drone_flight.flight_publisher_2:main',
             'drone_flight_3 = drone_flight.flight_publisher_3:main',
             'drone_flight_test = drone_flight.flight_speed_test:main',
+            'drone_flight_test_2 = drone_flight.flight_speed_test_2:main',
+            'flight_speed_test_2 = drone_flight.flight_speed_test_2:main',
         ],
     },
 )

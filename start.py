@@ -91,10 +91,13 @@ def ensure_px4_world_elements(world):
         ET.SubElement(sc, 'elevation').text = '0'
 
 
-def make_world(model_path, count, base_idx=0):
-    world_sdf = ROOT / 'world.sdf'
-    if not world_sdf.is_file():
-        world_sdf = ROOT / 'px4_demo' / 'test_room.sdf'
+def make_world(model_path, count, base_idx=0, world_override=None):
+    if world_override is not None:
+        world_sdf = Path(world_override).resolve()
+    else:
+        world_sdf = ROOT / 'world.sdf'
+        if not world_sdf.is_file():
+            world_sdf = ROOT / 'px4_demo' / 'test_room.sdf'
     tree = ET.parse(world_sdf)
     world = tree.getroot().find('world')
     world_name = world.get('name') or 'team_room'
@@ -168,6 +171,7 @@ def main():
     parser.add_argument('--drones', type=int, choices=(1, 2, 3), default=1)
     parser.add_argument('--no-gui', action='store_true')
     parser.add_argument('--model', type=Path, default=ROOT / 'drones' / 'drone_1.sdf')
+    parser.add_argument('--world', type=Path, default=None, help='Custom world SDF path (default: world.sdf or px4_demo/test_room.sdf)')
     parser.add_argument('--render-engine', help='Gazebo render engine, such as ogre (default: Gazebo picks, ogre2)')
     parser.add_argument('--drone-type', default='gz_x500_gimbal')
     args = parser.parse_args()
@@ -188,7 +192,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='robotics-starter-') as folder:
             world_path = Path(folder) / 'world.sdf'
-            world_tree, world_name = make_world(model_path, args.drones, base_idx)
+            world_tree, world_name = make_world(model_path, args.drones, base_idx, args.world)
             world_tree.write(world_path, encoding='unicode')
             gz_cmd = ['gz', 'sim', '-r']
             if args.no_gui:
