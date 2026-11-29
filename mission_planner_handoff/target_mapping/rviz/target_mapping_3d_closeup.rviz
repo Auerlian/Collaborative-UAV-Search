@@ -1,0 +1,65 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Background Color: 28; 32; 38
+    Fixed Frame: gazebo_world_debug
+    Frame Rate: 30
+  Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Name: SIMULATION 3D MAP (Gazebo SDF, NOT SLAM)
+      Enabled: true
+      Topic:
+        Value: /target_mapping_3d/simulation_map
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/PointCloud2
+      Name: SLAM 3D CLOUD (not available)
+      Enabled: false
+      Topic:
+        Value: /map/cloud
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Style: Points
+      Size (Pixels): 2
+    - Class: rviz_default_plugins/MarkerArray
+      Name: UAV 3D POSE and CAMERA OPTICAL AXES (SIM_POSE_DEBUG)
+      Enabled: true
+      Topic:
+        Value: /target_mapping_3d/uav
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+    - Class: rviz_default_plugins/Path
+      Name: UAV 3D TRAJECTORY (SIM_POSE_DEBUG)
+      Enabled: true
+      Topic:
+        Value: /target_mapping_3d/trajectory
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+      Color: 0; 255; 110
+      Line Style: Billboards
+      Line Width: 0.06
+    - Class: rviz_default_plugins/MarkerArray
+      Name: CAMERA RAYS and TARGETS 3D (no depth unless validated)
+      Enabled: true
+      Topic:
+        Value: /target_mapping/markers
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Orbit
+      Distance: 10
+      Focal Point:
+        X: 5.0
+        Y: -2.7
+        Z: 0.8
+      Pitch: 0.95
+      Yaw: 0.78
+      Near Clip Distance: 0.01
+Window Geometry:
+  Width: 1550
+  Height: 950

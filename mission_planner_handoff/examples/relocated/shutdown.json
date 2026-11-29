@@ -1,0 +1,11 @@
+{
+  "shutdown": [
+    {
+      "airborne": false,
+      "drone": 0,
+      "flight_state": "STOPPED"
+    }
+  ],
+  "basis": "CONFIRMED_STOPPED",
+  "remaining_owned_processes": {}
+}

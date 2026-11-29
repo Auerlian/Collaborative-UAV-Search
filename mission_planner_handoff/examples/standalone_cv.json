@@ -1,0 +1,39 @@
+[
+  {
+    "image": "positive.png",
+    "image_timestamp_ns": null,
+    "width": 640,
+    "height": 480,
+    "inference_latency_ms": 21.80128500003775,
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "game_figure",
+        "confidence": 0.8009797930717468,
+        "x1": 31.85892105102539,
+        "y1": 93.00839233398438,
+        "x2": 43.64176559448242,
+        "y2": 116.40328979492188,
+        "image_timestamp_ns": null
+      }
+    ],
+    "status": "COMPLETE",
+    "coordinate_system": "original_image_pixels",
+    "drone_id": null,
+    "camera_frame": null,
+    "bbox_format": "xyxy"
+  },
+  {
+    "image": "negative.png",
+    "image_timestamp_ns": null,
+    "width": 640,
+    "height": 480,
+    "inference_latency_ms": 9.773044999747071,
+    "detections": [],
+    "status": "COMPLETE",
+    "coordinate_system": "original_image_pixels",
+    "drone_id": null,
+    "camera_frame": null,
+    "bbox_format": "xyxy"
+  }
+]

@@ -1,7 +1,7 @@
 # Collaborative UAV Search — Group 4
 
-A shared Gazebo room and a basic drone for individual development. No search,
-SLAM, mission controller, dashboard or experiment results are included.
+A shared robotics workspace with a basic Gazebo drone and a standalone MA52
+Mission Planner demo.
 
 ## Setup
 
@@ -34,6 +34,19 @@ For three separate drones, start with `python3 start.py --drones 3`.
 Test one at a time with `python3 test_drone.py --drone 1` (or 0 / 2).
 Use `--no-gui` for server-only Gazebo; sensor rendering still needs a working renderer.
 Keep the same ROS_DOMAIN_ID in both terminals; use different IDs for simultaneous team tests.
+
+## MA52 Mission Planner and Computer Vision
+
+Start with the [Mission Planner README](mission_planner_handoff/README.md) for setup
+and [start_search.sh](mission_planner_handoff/start_search.sh) for the single-room Gazebo demo.
+The [Computer Vision README](mission_planner_handoff/Computer_Vision/README.md) covers the
+standalone detector and ROS 2 adapter.
+
+Download the source ZIP and the complete demonstration ZIP with its scene and
+model checkpoint from the [team release](https://github.com/Auerlian/Collaborative-UAV-Search/releases/tag/mission-planner-final-2026-11-27).
+See the [validation report](mission_planner_handoff/docs/VALIDATION_REPORT.md)
+for results and the [integration boundaries](mission_planner_handoff/docs/INTEGRATION_BOUNDARIES.md)
+for the team interfaces.
 
 ## Shared mission records
 
