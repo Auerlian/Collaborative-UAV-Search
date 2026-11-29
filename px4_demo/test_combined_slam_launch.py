@@ -25,7 +25,6 @@ class GeneratedSlamLaunchTests(unittest.TestCase):
         self.assertEqual(one[0], three[0])
         command = launch_command(self.world, 3, True)
         self.assertIn("drones:=drone1,drone2,drone3", command)
-        self.assertIn("px4_height_fusion:=true", command)
         self.assertEqual(sum(item.startswith("drone") and "_spawn:=" in item for item in command), 3)
 
     def test_rejects_non_generated_world_and_invalid_count(self):

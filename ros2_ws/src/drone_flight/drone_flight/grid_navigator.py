@@ -39,6 +39,7 @@ from rclpy.qos import (qos_profile_sensor_data, QoSDurabilityPolicy, QoSHistoryP
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Empty
+from tf2_ros import Buffer, TransformException, TransformListener
 
 NEIGHBOURS = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
 
@@ -261,19 +262,33 @@ class GridNavigator(Node):
                              durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
         cells_topic = p('cells_topic', '/octomap_point_cloud_centers').value
         pose_topic = p('pose_topic', '/mission_planner/drone1/slam_pose').value
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
         self.create_subscription(PointCloud2, cells_topic, self.on_cells, latched)
         self.create_subscription(Odometry, pose_topic, self.on_pose, qos_profile_sensor_data)
         self.create_subscription(PointStamped, '/grid_navigator/goal', self.on_goal, 10)
         self.create_subscription(Empty, '/grid_navigator/cancel', self.on_cancel, 10)
-        self.create_subscription(Keyframe, p('scan_topic', '/map_scan').value, self.on_scan, 10)
+        self.create_subscription(Keyframe, p('scan_topic', '/keyframe_result').value, self.on_scan, 10)
         self.action = ActionClient(self, TargetSetpointCoordinates,
-                                   p('action', 'target_setpoint_coordinates').value)
+                                   p('action', '/drone1/target_setpoint_coordinates').value)
         self.grid, self.drone, self.goal, self.cells, self.quat = None, None, None, None, None
         self.seen_keys = set()
         self.waypoints, self.active, self.goal_handle = [], -1, None
         self.status = 'waiting for the SLAM map'
         self.run = 0  # bumped on every new goal or cancel, so stale callbacks are ignored
+        self.create_timer(0.1, self._poll_tf_pose)
         self.create_timer(float(p('snapshot_period', 0.5).value), self.write_snapshot)
+
+    def _poll_tf_pose(self):
+        try:
+            tf = self.tf_buffer.lookup_transform('map', f'{self.drone_name}/base_link', rclpy.time.Time())
+        except TransformException:
+            return
+        t, q = tf.transform.translation, tf.transform.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        self.drone = {'x': t.x, 'y': t.y, 'z': t.z, 'yaw': yaw}
+        self.quat = (q.x, q.y, q.z, q.w)
+        self.seen_keys.update(map(tuple, cell_keys([(t.x, t.y)], self.resolution).tolist()))
 
     def on_cells(self, msg):
         self.cells = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'))

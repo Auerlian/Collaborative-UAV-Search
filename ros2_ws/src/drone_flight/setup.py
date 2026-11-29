@@ -5,7 +5,7 @@ package_name = 'drone_flight'
 setup(
     name=package_name,
     version='0.0.0',
-    packages=find_packages(exclude=['test']),
+    packages=find_packages(exclude=['test', 'bayesian_optimization', 'bayesian_optimization.*']),
     data_files=[
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
@@ -25,8 +25,10 @@ setup(
     entry_points={
         'console_scripts': [
             'drone_flight = drone_flight.flight_publisher:main',
-            'slam_pose_adapter = drone_flight.slam_pose_adapter:main',
+            'drone_flight_2 = drone_flight.flight_publisher_2:main',
+            'drone_flight_3 = drone_flight.flight_publisher_3:main',
             'grid_navigator = drone_flight.grid_navigator:main',
+            'slam_pose_adapter = drone_flight.slam_pose_adapter:main',
         ],
     },
 )

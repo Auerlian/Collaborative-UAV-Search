@@ -37,7 +37,7 @@ for _key, _value in _CALLER_ENV.items():
     else:
         os.environ[_key] = _value
 
-PX4_DRONE_SDF = ROOT / 'px4_demo' / 'drone.sdf'
+PX4_DRONE_SDF = ROOT / 'drones' / 'drone_1.sdf'
 # Search at one height, in the frame PX4 and the navigation pose report (Gazebo's model frame, 0 on the
 # ground). The X500 hangs from that frame: landing gear at +0.00 m, base_link at +0.24 m, rotors at +0.30 m
 # (`merge` include of x500 with its 0.24 m model pose). So the gear must clear furniture tops and the rotors

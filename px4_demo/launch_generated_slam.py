@@ -27,9 +27,10 @@ def spawn_arguments(world_path: Path, count: int) -> list[str]:
             raise ValueError(f"invalid pose for {name}") from error
         if len(values) != 6 or not all(math.isfinite(value) for value in values):
             raise ValueError(f"{name} must contain six finite SDF pose values")
-        # The SLAM backend consumes x,y,z,yaw, while generated SDF frames store
-        # x,y,z,roll,pitch,yaw.
-        result.append(f"{values[0]:.9g},{values[1]:.9g},{values[2]:.9g},{values[5]:.9g}")
+        # The SLAM backend consumes x,y,z,yaw in map frame. x500_06 base_link rests at z=0.136 m
+        # above the floor (z=0), aligning OctoMap floor/furniture/lamp Z 1:1 with Gazebo world.sdf.
+        base_link_resting_z = 0.136
+        result.append(f"{values[0]:.9g},{values[1]:.9g},{base_link_resting_z:.9g},{values[5]:.9g}")
     return result
 
 
@@ -38,12 +39,8 @@ def launch_command(world_path: Path, count: int, height_fusion: bool = True,
     spawns = spawn_arguments(world_path, count)
     drones = ",".join(f"drone{index + 1}" for index in range(count))
     command = ["ros2", "launch", "slam_backend", "multi_slam_stack.launch.py",
-               f"auto_install_deps:=false", f"drones:={drones}", "rviz:=false",
-               f"px4_height_fusion:={'true' if height_fusion else 'false'}"]
+               "auto_install_deps:=false", f"drones:={drones}", "rviz:=false"]
     command.extend(f"drone{index + 1}_spawn:={spawn}" for index, spawn in enumerate(spawns))
-    if map_scan_period is not None:
-        # Scans between keyframes for OctoMap (drone_frontend map_scan_period); 0 = keyframes only.
-        command.append(f"map_scan_period:={map_scan_period:g}")
     return command
 
 

@@ -1,14 +1,9 @@
 float32 x
 float32 y
 float32 z
-# Optional. With use_yaw, turn in place to `yaw` (radians, map/ENU, counter-clockwise from +x) after arrival.
-bool use_yaw false
 float32 yaw 0.0
-# Optional. With direct, fly a straight line at low speed without 3D-VFH: only for short legs on a known clear
-# line, e.g. through a doorway centre line (3D-VFH inflates obstacles by 0.72 m, so a 1.0 m door looks closed).
+bool use_yaw false
 bool direct false
-# Optional. Speed limit for this goal in m/s (0: the node's max_speed_mps). Straight legs fly at it,
-# slowing within max(0.6 m, 1.2 s of flight) of the goal; 3D-VFH legs are capped by it.
 float32 max_speed 0.0
 ---
 string result

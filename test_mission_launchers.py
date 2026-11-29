@@ -537,12 +537,10 @@ class CompatibilityPolicyTests(unittest.TestCase):
         navigation = combined["steps"][-3:]
         self.assertEqual([step.name for step in navigation],
                          ["navigation_1", "navigation_2", "navigation_3"])
-        self.assertIn("__ns:=/drone1", navigation[0].argv)
-        self.assertIn("base_frame:=drone2/base_link", navigation[1].argv)
-        self.assertIn("pose_topic:=/mission_planner/drone2/slam_pose", navigation[1].argv)
-        self.assertIn("status_topic:=/px4_2/fmu/out/vehicle_status_v1", navigation[2].argv)
-        self.assertIn("peer_pose_topics:=/mission_planner/drone1/slam_pose,/mission_planner/drone3/slam_pose",
-                      navigation[1].argv)
+        self.assertIn("drone_flight", navigation[0].argv)
+        self.assertIn("drone_flight_2", navigation[1].argv)
+        self.assertIn("drone_flight_3", navigation[2].argv)
+        self.assertIn("--n-drones", navigation[1].argv)
         self.assertTrue({"px4-sitl:0", "px4-sitl:1", "px4-sitl:2"}.issubset(combined["resources"]))
         self.assertEqual(len(launches), 3)
         conflict = self.pair(("combined", "setup"), ("px4", "start"))

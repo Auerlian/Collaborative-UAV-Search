@@ -19,7 +19,7 @@ TARGET_HEIGHT_M = 0.43         # the chameleon figure (generate_world.TARGET): a
 SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
 TWIN_M = 2.0                   # sightings this close to a confirmed target are that target
 TARGET_MATCH_M = 1.5           # a confirmed target this close to a true one matches it
-BASE_LINK_HEIGHT_M = 0.24      # X500 base_link (the camera's parent) above the frame the navigation pose reports
+BASE_LINK_HEIGHT_M = 0.0       # SLAM TF map -> droneN/base_link already reports base_link height above z=0 floor
 OCTOMAP_STEP_M = 0.05          # OctoMap cells are given in steps of this
 
 

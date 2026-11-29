@@ -47,6 +47,7 @@ from nav_msgs.msg import Odometry  # noqa: E402
 from sensor_msgs.msg import CameraInfo, PointCloud2  # noqa: E402
 from sensor_msgs_py import point_cloud2  # noqa: E402
 from std_msgs.msg import ColorRGBA, String  # noqa: E402
+from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 import room_mission as rm  # noqa: E402
@@ -67,25 +68,51 @@ class RosTransport:
         self.handles, self.param_clients, self.tilts = {}, {}, {}
         self.history = {uav: deque(maxlen=300) for uav in fleet}   # (stamp s, x, y, z, yaw): detections' poses
         self.land_pubs, self.system_ids = {}, {}
+        self.fleet = list(fleet)
+        self._last_tf_stamp = {}
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, node)
+        status_ver = int(getattr(VehicleStatus, 'MESSAGE_VERSION', 0) or 0)
+        status_suffix = f'_v{status_ver}' if status_ver > 0 else ''
+        cmd_ver = int(getattr(VehicleCommand, 'MESSAGE_VERSION', 0) or 0)
+        cmd_suffix = f'_v{cmd_ver}' if cmd_ver > 0 else ''
         for index, uav in enumerate(fleet):
             n = uav.removeprefix('drone')
+            self.system_ids[uav] = int(n)
             # PX4's own attitude: the runner takes a drone that tips over out of the mission (CrashWatch).
-            px4 = '/fmu' if index == 0 else f'/px4_{index}/fmu'
+            px4 = f'/drone{n}/fmu'
             node.create_subscription(VehicleAttitude, f'{px4}/out/vehicle_attitude',
                                      lambda m, u=uav: self._attitude(u, m), qos_profile_sensor_data)
             # Landing: mission control's "landed" and the mission's end land the drone for real.
-            node.create_subscription(VehicleStatus, f'{px4}/out/vehicle_status_v1',
-                                     lambda m, u=uav: self.system_ids.__setitem__(u, int(m.system_id)),
+            node.create_subscription(VehicleStatus, f'{px4}/out/vehicle_status{status_suffix}',
+                                     lambda m, u=uav, d_num=int(n): self.system_ids.__setitem__(
+                                         u, int(getattr(m, 'system_id', 0) or d_num)),
                                      qos_profile_sensor_data)
-            self.land_pubs[uav] = node.create_publisher(VehicleCommand, f'{px4}/in/vehicle_command', 10)
-            node.create_subscription(Odometry, f'/mission_planner/drone{n}/slam_pose',
-                                     lambda m, u=uav: self._pose(u, m), qos_profile_sensor_data)
+            self.land_pubs[uav] = node.create_publisher(VehicleCommand, f'{px4}/in/vehicle_command{cmd_suffix}', 10)
             # camera_info comes with every frame and is tiny; subscribing to three image streams is wasted load.
             node.create_subscription(CameraInfo, f'/drone_{n}/camera_info', lambda m, u=uav: self._camera(u),
                                      qos_profile_sensor_data)
             self.clients[uav] = ActionClient(node, TargetSetpointCoordinates, f'/drone{n}/target_setpoint_coordinates')
-            # The navigator's parameters: mission control sets each drone's speed limit (risk profile).
-            self.param_clients[uav] = node.create_client(SetParameters, f'/drone{n}/drone_flight/set_parameters')
+            self.param_clients[uav] = node.create_client(SetParameters, f'/drone_flight_{n}/set_parameters')
+        node.create_timer(0.05, self._poll_tf_poses)
+
+    def _poll_tf_poses(self):
+        for uav in self.fleet:
+            try:
+                tf = self.tf_buffer.lookup_transform('map', f'{uav}/base_link', rclpy.time.Time())
+            except TransformException:
+                continue
+            stamp = tf.header.stamp.sec * 1_000_000_000 + tf.header.stamp.nanosec
+            if stamp <= 0:
+                stamp = self.node.get_clock().now().nanoseconds
+            if self._last_tf_stamp.get(uav) == stamp:
+                continue
+            self._last_tf_stamp[uav] = stamp
+            t, q = tf.transform.translation, tf.transform.rotation
+            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            with self.lock:
+                self.poses[uav] = ((t.x, t.y, t.z), (q.x, q.y, q.z, q.w), stamp, time.monotonic())
+                self.history[uav].append((stamp * 1e-9, t.x, t.y, t.z, yaw))
 
     def _pose(self, uav, msg):
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
@@ -184,14 +211,8 @@ class RosTransport:
             handle.cancel_goal_async()
 
     def set_max_speed(self, uav, mps):
-        client = self.param_clients[uav]
-        if not client.service_is_ready():
-            self.node.get_logger().warning(f'{uav}: navigator parameters not reachable; speed limit not set')
-            return
-        request = SetParameters.Request()
-        request.parameters = [Parameter('max_speed_mps', Parameter.Type.DOUBLE, float(mps)).to_parameter_msg()]
-        client.call_async(request)
-        self.node.get_logger().info(f'{uav}: speed limit {mps:.2f} m/s (risk profile)')
+        # Intentionally ignored: drone_flight uses its Bayesian-optimized adaptive speed equation.
+        return
 
     def goal_result(self, uav):
         with self.lock:
@@ -254,12 +275,12 @@ class MissionNode(Node):
         runner = ExploreRunner(self.fleet, self.transport, run_id=args.run_id, out_dir=Path(args.out),
                                clock=self.sim_seconds, targets_total=total, full_search=args.full_search,
                                mission_control=control, environment=environment)
-        runner.set_camera(camera_from_sdf(ROOT / 'px4_demo' / 'drone.sdf'))     # the drone's own camera
+        runner.set_camera(camera_from_sdf(ROOT / 'drones' / 'drone_1.sdf'))     # the drone's own camera
         latched = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
                              durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(PointCloud2, '/octomap_point_cloud_centers', self.on_octomap, latched)
         from drone_measurements.msg import Keyframe
-        self.create_subscription(Keyframe, '/map_scan', self.on_scan, 10)
+        self.create_subscription(Keyframe, '/keyframe_result', self.on_scan, 10)
         self.create_subscription(String, '/mission_live/detections', self.on_detections, 10)
         return runner
 

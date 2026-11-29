@@ -114,7 +114,7 @@ def world_layers(world: Path, drones: int) -> dict:
                  'room': room_of.reshape(-1).tolist(), 'occupied': occupied.reshape(-1).astype(int).tolist()},
         # The camera of the drone that flies (px4_demo/drone.sdf, 1.2 rad), not the planning model's (Fan's map
         # uses runtime_project/drone.sdf): with the planning model's focal length targets were placed ~20% off.
-        'camera': camera_from_sdf(Path(__file__).resolve().parent / 'px4_demo' / 'drone.sdf'),
+        'camera': camera_from_sdf(Path(__file__).resolve().parent / 'drones' / 'drone_1.sdf'),
         'targets': true_targets(world),
         'spawn': [round(float(v), 3) for v in grid.spawn],
     }
@@ -241,11 +241,33 @@ def main(argv=None) -> int:
                 for box in d.get('boxes', []):
                     targets.add(name, float(d.get('stamp', 0.0)), pose, box, int(d.get('w', 0)), int(d.get('h', 0)))
 
+    from tf2_ros import Buffer, TransformException, TransformListener
+
+    tf_buf = Buffer()
+    TransformListener(tf_buf, node)
+    last_tf_ns = {}
+
+    def poll_slam_tf():
+        for name in names:
+            try:
+                tf = tf_buf.lookup_transform('map', f'{name}/base_link', rclpy.time.Time())
+            except TransformException:
+                continue
+            stamp_ns = tf.header.stamp.sec * 1_000_000_000 + tf.header.stamp.nanosec
+            if last_tf_ns.get(name) == stamp_ns and stamp_ns > 0:
+                continue
+            last_tf_ns[name] = stamp_ns
+            t_tr, q = tf.transform.translation, tf.transform.rotation
+            pose = (t_tr.x, t_tr.y, t_tr.z, yaw_of((q.x, q.y, q.z, q.w)))
+            t_s = (stamp_ns * 1e-9) if stamp_ns > 0 else sim_now()
+            with lock:
+                nav[name] = pose
+                nav_history[name].append((t_s, pose))
+
+    node.create_timer(0.05, poll_slam_tf)
     for n, name in enumerate(names, start=1):
         node.create_subscription(Odometry, f'/evaluation/drone_{n}/ground_truth',
                                  lambda m, name=name: on_truth(m, name), qos_profile_sensor_data)
-        node.create_subscription(Odometry, f'/mission_planner/{name}/slam_pose',
-                                 lambda m, name=name: on_nav(m, name), qos_profile_sensor_data)
         node.create_subscription(Image, f'/drone_{n}/image', lambda m, name=name: on_image(m, name),
                                  qos_profile_sensor_data)
     latched = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.RELIABLE,

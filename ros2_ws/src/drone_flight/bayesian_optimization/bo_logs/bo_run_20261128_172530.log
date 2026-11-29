@@ -1,0 +1,9 @@
+=== BO Run Started 20261128_172530 | epochs=40 | headless=False ===
+Text log : /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_run_20261128_172530.log
+JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_run_20261128_172530.jsonl
+
+[17:25:30] === BO Trial 1/40 (1->2->3 drones): v_max=1.800, kr=0.255, kd=0.380, kdelta=4.293, kndrone=1.000, kddrone=0.500 ===
+  [1d] drone1: status=fail wps=12/24 time=153.58s clear=0.027 fail=6000.0 pen=6153.631 | impact=True(lat=2.1, total=3.3, az=-2.6 m/s^2, gyro=19.2 rad/s), flipped=True, roll=92.8deg, pitch=78.1deg, alt=-0.65m, nav=14, offboard_lost=0
+  --- 1-drone stage penalty: 6153.631 ---
+
+=== INTERRUPTED at trial 1 | Best So Far: inf (None) ===

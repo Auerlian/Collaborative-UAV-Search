@@ -19,7 +19,6 @@
 
   <!-- Custom message package -->
   <depend>drone_measurements</depend>
-  <exec_depend>px4_msgs</exec_depend>   <!-- optional: PX4 attitude for map scans -->
 
   <!-- System / Python dependencies -->
   <depend>python3-numpy</depend>

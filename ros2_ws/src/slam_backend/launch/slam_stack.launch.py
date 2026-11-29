@@ -1,20 +1,21 @@
-"""Environment-independent launch file for the full 3D LiDAR SLAM stack.
+"""Environment-independent launch file for the single-drone 3D LiDAR SLAM stack.
 
 Automatically checks for required Python libraries (open3d, gtsam, scipy, numpy)
 and installs any missing ones via pip before starting:
-  1. KISS-ICP LiDAR odometry (kiss_icp / kiss_icp_node)
+  1. FAST-LIO2 LiDAR-Inertial odometry (fast_lio / fastlio_mapping)
   2. Keyframe + Scan Context processor (drone_frontend / keyframe_processor)
   3. GTSAM Pose-Graph + Loop-Closure backend (slam_backend / slam_backend_node)
   4. OctoMap 3D occupancy server (octomap_server / octomap_server_node)
   5. Optional RViz2 viewer
 
 Launch the simulation (or real drone driver) separately, e.g.:
-  Terminal 1 (sim):   ros2 launch drone_slam_sim sim.launch.py publish_gt_tf:=false rviz:=false
-  Terminal 2 (SLAM):  ros2 launch slam_backend slam_stack.launch.py
+  Terminal 1 (sim):   ros2 launch drone_slam_sim single_fullness_sim.launch.py
+  Terminal 2 (SLAM):  ros2 launch slam_backend slam_stack.launch.py \
+                        drone1_spawn:="-0.70,6.20,0.08,-1.570796" \
+                        rviz:=true
 """
 
 import importlib.util
-import math
 import os
 import subprocess
 import sys
@@ -26,7 +27,6 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-# Map import module name -> pip package name
 REQUIRED_PYTHON_LIBS = {
     'numpy': 'numpy',
     'scipy': 'scipy',
@@ -34,9 +34,7 @@ REQUIRED_PYTHON_LIBS = {
     'gtsam': 'gtsam',
 }
 
-# Map ROS 2 package name -> apt package suffix (or None for workspace packages)
 REQUIRED_APT_ROS_PACKAGES = {
-    'kiss_icp': ['ros-{distro}-kiss-icp'],
     'octomap_server': [
         'ros-{distro}-octomap-server',
         'ros-{distro}-octomap-msgs',
@@ -51,17 +49,16 @@ def _as_bool(context, name: str) -> bool:
 
 def _parse_xyzyaw(context, name: str) -> list[float]:
     raw = LaunchConfiguration(name).perform(context)
-    values = [float(value.strip()) for value in raw.split(',') if value.strip()]
-    if len(values) == 3:
-        values.append(0.0)
-    if len(values) != 4 or not all(math.isfinite(value) for value in values):
-        raise ValueError(f'Launch argument "{name}" must be finite "x,y,z" or "x,y,z,yaw" (got "{raw}")')
-    return values
+    vals = [float(v.strip()) for v in raw.split(',') if v.strip()]
+    if len(vals) == 3:
+        vals.append(0.0)
+    if len(vals) != 4:
+        raise ValueError(f'Launch argument "{name}" must be "x,y,z" or "x,y,z,yaw" (got "{raw}")')
+    return vals
 
 
 def _ensure_dependencies(frontend_pkg: str, backend_pkg: str, auto_install: bool = True) -> None:
     """Check required Python libraries and ROS 2 packages; auto-install if missing."""
-    # 1. Check & auto-install Python libraries via pip
     missing_py = [
         pip_pkg
         for mod_name, pip_pkg in REQUIRED_PYTHON_LIBS.items()
@@ -78,12 +75,10 @@ def _ensure_dependencies(frontend_pkg: str, backend_pkg: str, auto_install: bool
         try:
             subprocess.check_call(cmd)
         except subprocess.CalledProcessError:
-            # Fallback for older pip versions that do not have --break-system-packages
             subprocess.check_call([sys.executable, '-m', 'pip', 'install', *missing_py])
         importlib.invalidate_caches()
         print('[slam_stack.launch.py] Python libraries installed successfully.')
 
-    # 2. Check & optionally auto-install apt ROS 2 packages
     distro = os.environ.get('ROS_DISTRO', 'jazzy')
     missing_apt = []
     for ros_pkg, apt_templates in REQUIRED_APT_ROS_PACKAGES.items():
@@ -102,8 +97,7 @@ def _ensure_dependencies(frontend_pkg: str, backend_pkg: str, auto_install: bool
         subprocess.check_call(['sudo', 'apt-get', 'update'])
         subprocess.check_call(['sudo', 'apt-get', 'install', '-y', *missing_apt])
 
-    # 3. Verify workspace packages are built
-    for ws_pkg in ('drone_measurements', frontend_pkg, backend_pkg):
+    for ws_pkg in ('drone_measurements', 'fast_lio', frontend_pkg, backend_pkg):
         try:
             get_package_share_directory(ws_pkg)
         except PackageNotFoundError as exc:
@@ -116,6 +110,17 @@ def _ensure_dependencies(frontend_pkg: str, backend_pkg: str, auto_install: bool
           'and ROS 2 packages are ready.')
 
 
+def _default_rviz_args() -> list[str]:
+    try:
+        sim_share = get_package_share_directory('drone_slam_sim')
+        cfg = os.path.join(sim_share, 'config', 'multi_slam_stress.rviz')
+        if os.path.isfile(cfg):
+            return ['-d', cfg]
+    except PackageNotFoundError:
+        pass
+    return []
+
+
 def _launch_setup(context):
     frontend_pkg = LaunchConfiguration('frontend_pkg').perform(context)
     frontend_exec = LaunchConfiguration('frontend_executable').perform(context)
@@ -125,49 +130,47 @@ def _launch_setup(context):
 
     _ensure_dependencies(frontend_pkg, backend_pkg, auto_install=auto_install)
 
-    drone_name = LaunchConfiguration('drone_name').perform(context)
-    points_topic = LaunchConfiguration('points_topic').perform(context)
-    base_frame = LaunchConfiguration('base_frame').perform(context)
-    odom_frame = LaunchConfiguration('odom_frame').perform(context)
+    drone_name = LaunchConfiguration('drone_name').perform(context).strip() or 'drone1'
+    points_topic = LaunchConfiguration('points_topic').perform(context).strip() or f'/{drone_name}/points'
+    imu_topic = LaunchConfiguration('imu_topic').perform(context).strip() or f'/{drone_name}/imu'
+    base_frame = LaunchConfiguration('base_frame').perform(context).strip() or f'{drone_name}/base_link'
+    odom_frame = LaunchConfiguration('odom_frame').perform(context).strip() or f'{drone_name}/odom'
     map_frame = LaunchConfiguration('map_frame').perform(context)
     use_sim_time = _as_bool(context, 'use_sim_time')
-    deskew = _as_bool(context, 'deskew')
-    max_range = float(LaunchConfiguration('max_range').perform(context))
-    min_range = float(LaunchConfiguration('min_range').perform(context))
     octomap_res = float(LaunchConfiguration('octomap_resolution').perform(context))
     octomap_max_range = float(LaunchConfiguration('octomap_max_range').perform(context))
+    kf_dist = float(LaunchConfiguration('keyframe_distance').perform(context))
+    kf_voxel = float(LaunchConfiguration('keyframe_voxel_size').perform(context))
     drone1_spawn = _parse_xyzyaw(context, 'drone1_spawn')
+
+    fastlio_config = os.path.join(
+        get_package_share_directory('fast_lio'),
+        'config',
+        'sim_drone.yaml',
+    )
 
     sim_time_param = {'use_sim_time': use_sim_time}
 
-    # 1. Front-end: KISS-ICP Odometry (launched directly so all parameters apply)
-    kiss_icp_node = Node(
-        package='kiss_icp',
-        executable='kiss_icp_node',
+    # 1. Front-end: FAST-LIO2 LiDAR-Inertial Odometry
+    fastlio_node = Node(
+        package='fast_lio',
+        executable='fastlio_mapping',
         namespace=drone_name,
-        name='kiss_icp_node',
+        name='fastlio_mapping',
         output='screen',
-        remappings=[
-            ('pointcloud_topic', points_topic),
-        ],
         parameters=[
+            fastlio_config,
             sim_time_param,
             {
+                'common.lid_topic': points_topic,
+                'common.imu_topic': imu_topic,
+                'odom_frame': odom_frame,
                 'base_frame': base_frame,
-                'lidar_odom_frame': odom_frame,
-                'publish_odom_tf': True,
-                'invert_odom_tf': False,
-                'publish_debug_clouds': False,
-                'max_range': max_range,
-                'min_range': min_range,
-                'deskew': deskew,
-                'data.max_range': max_range,
-                'data.min_range': min_range,
-                'data.deskew': deskew,
-                'max_points_per_voxel': 20,
-                'initial_threshold': 2.0,
-                'min_motion_th': 0.1,
             },
+        ],
+        remappings=[
+            ('Odometry', f'/{drone_name}/kiss/odometry'),
+            ('/Odometry', f'/{drone_name}/kiss/odometry'),
         ],
     )
 
@@ -179,8 +182,11 @@ def _launch_setup(context):
         output='screen',
         parameters=[
             sim_time_param,
-            {'drone_name': drone_name, 'min_range': min_range, 'max_range': max_range,
-             'map_scan_period': float(LaunchConfiguration('map_scan_period').perform(context))},
+            {
+                'drone_name': drone_name,
+                'keyframe_distance': kf_dist,
+                'voxel_size': kf_voxel,
+            },
         ],
     )
 
@@ -190,7 +196,10 @@ def _launch_setup(context):
         executable=backend_exec,
         name='slam_backend',
         output='screen',
-        parameters=[sim_time_param, {'drone1_spawn': drone1_spawn}],
+        parameters=[
+            sim_time_param,
+            {f'{drone_name}_spawn': drone1_spawn},
+        ],
     )
 
     # 4. OctoMap 3D Occupancy Server (octomap_server)
@@ -205,7 +214,11 @@ def _launch_setup(context):
                 'frame_id': map_frame,
                 'resolution': octomap_res,
                 'sensor_model.max_range': octomap_max_range,
-                    'latch': True,
+                'sensor_model.hit': 0.65,
+                'sensor_model.miss': 0.35,
+                'sensor_model.min': 0.12,
+                'sensor_model.max': 0.90,
+                'latch': True,
             },
         ],
         remappings=[
@@ -213,31 +226,11 @@ def _launch_setup(context):
         ],
     )
 
-    pose_adapter = Node(
-        package='drone_flight',
-        executable='slam_pose_adapter',
-        name=f'{drone_name}_slam_pose_adapter',
-        output='screen',
-        parameters=[sim_time_param, {
-            'odom_topic': f'/{drone_name}/kiss/odometry',
-            'output_topic': f'/mission_planner/{drone_name}/slam_pose',
-            'map_frame': map_frame,
-            'base_frame': base_frame,
-            'map_origin_x': drone1_spawn[0],
-            'map_origin_y': drone1_spawn[1],
-            'map_origin_z': drone1_spawn[2],
-            'px4_local_position_topic': LaunchConfiguration('px4_local_position_topic'),
-            'require_px4_position': (_as_bool(context, 'require_px4_position')
-                                     or _as_bool(context, 'require_px4_height')),
-        }],
-    )
-
     actions = [
-        kiss_icp_node,
+        fastlio_node,
         keyframe_node,
         backend_node,
         octomap_node,
-        pose_adapter,
     ]
 
     if _as_bool(context, 'rviz'):
@@ -247,6 +240,7 @@ def _launch_setup(context):
                 executable='rviz2',
                 name='slam_rviz2',
                 output='screen',
+                arguments=_default_rviz_args(),
                 parameters=[sim_time_param],
             )
         )
@@ -261,51 +255,26 @@ def generate_launch_description():
             default_value='true',
             description='Automatically pip/apt install missing dependencies before launching',
         ),
-        DeclareLaunchArgument(
-            'frontend_pkg',
-            default_value='drone_frontend',
-            description='ROS 2 package containing the KeyframeProcessor executable',
-        ),
-        DeclareLaunchArgument(
-            'frontend_executable',
-            default_value='keyframe_processor',
-            description='Console script name in drone_frontend/setup.py',
-        ),
-        DeclareLaunchArgument(
-            'backend_pkg',
-            default_value='slam_backend',
-            description='ROS 2 package containing the SlamBackendNode executable',
-        ),
-        DeclareLaunchArgument(
-            'backend_executable',
-            default_value='slam_backend_node',
-            description='Console script name in slam_backend/setup.py',
-        ),
+        DeclareLaunchArgument('frontend_pkg', default_value='drone_frontend'),
+        DeclareLaunchArgument('frontend_executable', default_value='keyframe_processor'),
+        DeclareLaunchArgument('backend_pkg', default_value='slam_backend'),
+        DeclareLaunchArgument('backend_executable', default_value='slam_backend_node'),
         DeclareLaunchArgument('drone_name', default_value='drone1'),
         DeclareLaunchArgument('points_topic', default_value='/drone1/points'),
+        DeclareLaunchArgument('imu_topic', default_value='/drone1/imu'),
         DeclareLaunchArgument('base_frame', default_value='drone1/base_link'),
         DeclareLaunchArgument('odom_frame', default_value='drone1/odom'),
-        DeclareLaunchArgument('map_frame', default_value='map'),
-        DeclareLaunchArgument(
-            'px4_local_position_topic', default_value='',
-            description='Optional PX4 VehicleLocalPosition topic; set require_px4_position:=true to require fresh valid XYZ'),
-        DeclareLaunchArgument('require_px4_position', default_value='false'),
-        # Deprecated launch argument retained for existing run commands.
-        DeclareLaunchArgument('require_px4_height', default_value='false'),
-        DeclareLaunchArgument('use_sim_time', default_value='true'),
-        DeclareLaunchArgument('deskew', default_value='false'),
-        DeclareLaunchArgument('max_range', default_value='40.0'),
-        DeclareLaunchArgument('min_range', default_value='0.5'),
-        DeclareLaunchArgument('octomap_resolution', default_value='0.20'),
-        DeclareLaunchArgument('octomap_max_range', default_value='20.0'),
-        DeclareLaunchArgument(
-            'map_scan_period', default_value='0.5',
-            description='Seconds between scans sent to OctoMap between keyframes (0 = keyframes only)'),
         DeclareLaunchArgument(
             'drone1_spawn',
             default_value='0.0,0.0,0.0,0.0',
-            description='Initial [x,y,z,yaw] of drone1 in the SLAM map frame',
+            description='Initial [x,y,z,yaw] (m, rad) of drone1 relative to map frame',
         ),
+        DeclareLaunchArgument('map_frame', default_value='map'),
+        DeclareLaunchArgument('use_sim_time', default_value='true'),
+        DeclareLaunchArgument('keyframe_distance', default_value='0.35'),
+        DeclareLaunchArgument('keyframe_voxel_size', default_value='0.20'),
+        DeclareLaunchArgument('octomap_resolution', default_value='0.20'),
+        DeclareLaunchArgument('octomap_max_range', default_value='20.0'),
         DeclareLaunchArgument('rviz', default_value='false'),
         OpaqueFunction(function=_launch_setup),
     ])

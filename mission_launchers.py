@@ -619,7 +619,7 @@ def search_generated_checks(action: str, options: dict) -> list:
                        "(inside mission_planner_handoff)")]
 
 
-SLAM_PACKAGES = ("drone_measurements", "drone_frontend", "slam_backend", "drone_slam_sim")
+SLAM_PACKAGES = ("drone_measurements", "fast_lio", "drone_frontend", "slam_backend", "drone_slam_sim")
 
 
 def slam_plan(action: str, options: dict, runs: Path) -> dict:
@@ -642,11 +642,11 @@ def slam_plan(action: str, options: dict, runs: Path) -> dict:
 
 def slam_checks(action: str, options: dict) -> list:
     return [linux(), ros_installed(), ros_tool("gz", "sudo apt install ros-jazzy-ros-gz"), display(),
-            built(*SLAM_PACKAGES), ros_package("kiss_icp", "ros-jazzy-kiss-icp"),
+            built(*SLAM_PACKAGES),
             ros_package("octomap_server", "ros-jazzy-octomap-server"), path_check("RViz layout", SLAM_RVIZ, "restore mission_control_slam.rviz")]
 
 
-PX4_PACKAGES = ("drone_measurements", "drone_frontend", "slam_backend", "px4_msgs", "custom_action_interfaces", "drone_flight")
+PX4_PACKAGES = ("drone_measurements", "fast_lio", "drone_frontend", "slam_backend", "px4_msgs", "custom_action_interfaces", "drone_flight")
 ACTION_TYPE = "custom_action_interfaces/action/TargetSetpointCoordinates"
 
 
@@ -659,9 +659,8 @@ def software_rendering() -> bool:
 def px4_dir(options: dict) -> Path:
     value = options.get("px4_dir", "")
     if value in (None, ""):
-        # Match px4_demo/start.py's default checkout location, so the setup
-        # check and launcher agree when the standard sibling checkout exists.
-        return (ROOT.parent / "PX4-Autopilot").resolve()
+        import setup_env
+        return setup_env.locate_px4_dir()
     if not isinstance(value, str) or len(value) > 400 or "\0" in value:
         raise LaunchError("Give the path of the PX4-Autopilot checkout")
     return Path(value).expanduser().resolve()
@@ -683,12 +682,12 @@ def px4_plan(action: str, options: dict, runs: Path) -> dict:
         domain = ros_domains()["px4"]
         env = isolated(domain, None)  # px4_demo/start.py chooses its own Gazebo partition (robotics_starter_<pid>).
         return {"steps": [
-            Step("px4_world", ["python3", "px4_demo/start.py", "--px4-dir", str(folder)] + ([] if gui else ["--no-gui"])
+            Step("px4_world", ["python3", "start.py", "--px4-dir", str(folder)] + ([] if gui else ["--no-gui"])
                  + (["--lidar", "light"] if slow else []),
                  ros=True, delay_s=1, stop_timeout_s=30, env=env),
             Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py", "rviz:=false"], ros=True, delay_s=15, env=env),
             Step("rviz", ["rviz2", "-d", str(SLAM_RVIZ), "--ros-args", "-p", "use_sim_time:=true"], ros=True, delay_s=2, env=env),
-            Step("navigator", ["ros2", "run", "drone_flight", "drone_flight"], ros=True, delay_s=5, env=env),
+            Step("navigator", ["ros2", "run", "drone_flight", "drone_flight", "--n-drones", "1"], ros=True, delay_s=5, env=env),
             # Click-a-cell navigation: A* on a 2D grid from the SLAM map, flown through the navigator.
             Step("grid", ["ros2", "run", "drone_flight", "grid_navigator", "--ros-args", "-p", "use_sim_time:=true",
                           "-p", f"snapshot_path:={px4_grid_path(runs)}"], ros=True, delay_s=1, env=env),
@@ -702,7 +701,7 @@ def px4_plan(action: str, options: dict, runs: Path) -> dict:
         text = "{x: %s, y: %s, z: %s}" % (goal["x"], goal["y"], goal["z"])
         domain = ros_domains()["px4"]
         # Sent in the PX4 demo's own domain; it uses no resource of its own.
-        return {"steps": [Step("goal", ["ros2", "action", "send_goal", "/target_setpoint_coordinates", ACTION_TYPE, text, "--feedback"],
+        return {"steps": [Step("goal", ["ros2", "action", "send_goal", "/drone1/target_setpoint_coordinates", ACTION_TYPE, text, "--feedback"],
                                ros=True, stop_timeout_s=10, env=isolated(domain, None))], "resources": set(), "attach": "px4",
                 "record": {"goal": goal, "ros_domain": domain}}
     if action in ("grid_goal", "grid_cancel"):
@@ -838,32 +837,21 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
     # The PX4 launcher owns its Gazebo partition and the XRCE agent. SLAM joins
     # the same ROS domain and reads exact spawn poses from the generated world.
     return {"steps": world["steps"] + [
-                Step("px4_fleet", ["python3", "px4_demo/start.py", "--drones", str(drones),
+                Step("px4_fleet", ["python3", "start.py", "--drones", str(drones),
                                     "--world", "world.sdf", "--px4-dir", str(folder)]
                      + ([] if gui else ["--no-gui"]) + (["--lidar", "light"] if slow else []),
                      ros=True, delay_s=1, stop_timeout_s=30,
                      env=isolated(domain, None)),
-                # On a slow machine three drones' map scans (2 Hz each) cost about a core; 2 s is enough
-                # for the OctoMap the navigators avoid (the fleet flies at most 1 m/s).
                 Step("multi_drone_slam", ["python3", "px4_demo/launch_generated_slam.py",
-                                           "--world", "world.sdf", "--drones", str(drones),
-                                           "--px4-height-fusion"] + (["--map-scan-period", "2"] if slow else []),
-                     ros=True, delay_s=20,
+                                           "--world", "world.sdf", "--drones", str(drones)],
+                     ros=True, delay_s=15,
                      stop_timeout_s=20, env=isolated(domain, None)),
                 *[
                     Step(
                         f"navigation_{index + 1}",
-                        ["ros2", "run", "drone_flight", "drone_flight", "--ros-args",
-                         "-r", f"__ns:=/drone{index + 1}",
-                         "-p", f"base_frame:=drone{index + 1}/base_link",
-                         "-p", f"pose_topic:=/mission_planner/drone{index + 1}/slam_pose",
-                         "-p", f"status_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/out/vehicle_status_v1",
-                         "-p", f"offboard_mode_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/offboard_control_mode",
-                         "-p", f"trajectory_setpoint_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/trajectory_setpoint",
-                         "-p", f"vehicle_command_topic:={('/fmu' if index == 0 else f'/px4_{index}/fmu')}/in/vehicle_command",
-                         # Teammates' poses: drone_flight treats them as obstacles and gives way (no other deconfliction).
-                         "-p", "peer_pose_topics:=" + ",".join(f"/mission_planner/drone{peer + 1}/slam_pose"
-                                                            for peer in range(drones) if peer != index)],
+                        ["ros2", "run", "drone_flight",
+                         ("drone_flight" if index == 0 else f"drone_flight_{index + 1}"),
+                         "--n-drones", str(drones)],
                         ros=True, delay_s=2, stop_timeout_s=20,
                         env=isolated(domain, None))
                     for index in range(drones)
