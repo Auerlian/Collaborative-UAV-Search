@@ -1,0 +1,8 @@
+=== BO Speed Test 2 (seed=602) Started 20261129_050318 | epochs=29 | headless=False ===
+Text log : /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_test2_20261129_050318.log
+JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_test2_20261129_050318.jsonl
+
+[05:03:18] === BO Test 2 Trial 1/29 (stages=(1, 2, 3), seed=602): v_max=1.650, kr=1.500, kd=1.500, kdelta=5.200, kndrone=0.120, kddrone=1.500 ===
+  --- 1-drone stage BOOT FAILED (+15000.0) ---
+
+=== INTERRUPTED at trial 1 | Best So Far: inf (None) ===

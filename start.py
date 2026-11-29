@@ -120,7 +120,29 @@ def make_world(model_path, count, base_idx=0, world_override=None):
             drone = ET.fromstring(drone_xml)
         drone.find('pose').text = spawns.get(f'drone_spawn_{offset}', f'1.5 {2.0 + offset * 1.5} 0.06 0 0 0')
         world.append(drone)
-    return tree, world_name
+    extra_image_topics = []
+    for m in world.findall('model'):
+        if (m.get('name') or '').startswith('viz_cam_'):
+            for sensor in m.findall('.//sensor'):
+                if sensor.get('type') == 'camera':
+                    t_txt = (sensor.findtext('topic') or '').strip()
+                    if t_txt:
+                        extra_image_topics.append(t_txt)
+    return tree, world_name, extra_image_topics
+
+
+def write_lazy_viz_bridge_yaml(path: Path, extra_image_topics):
+    """Write a ros_gz_bridge YAML with lazy: true so room cameras only render when subscribed."""
+    lines = []
+    for img_topic in extra_image_topics:
+        lines.extend([
+            f'- topic_name: "{img_topic}"',
+            '  ros_type_name: "sensor_msgs/msg/Image"',
+            '  gz_type_name: "gz.msgs.Image"',
+            '  direction: "GZ_TO_ROS"',
+            '  lazy: true',
+        ])
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 def bridge_topics(count, base_idx=0, world_name='team_room'):
@@ -192,7 +214,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='robotics-starter-') as folder:
             world_path = Path(folder) / 'world.sdf'
-            world_tree, world_name = make_world(model_path, args.drones, base_idx, args.world)
+            world_tree, world_name, extra_image_topics = make_world(model_path, args.drones, base_idx, args.world)
             world_tree.write(world_path, encoding='unicode')
             gz_cmd = ['gz', 'sim', '-r']
             if args.no_gui:
@@ -204,11 +226,27 @@ def main():
             gz_cmd.append(str(world_path))
             processes.append(subprocess.Popen(gz_cmd, env=env))
             processes.append(subprocess.Popen(
-                ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge'] + bridge_topics(args.drones, base_idx, world_name),
+                ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge']
+                + bridge_topics(args.drones, base_idx, world_name),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
             ))
+            if extra_image_topics:
+                viz_bridge_yaml = Path(folder) / 'viz_bridge.yaml'
+                write_lazy_viz_bridge_yaml(viz_bridge_yaml, extra_image_topics)
+                processes.append(subprocess.Popen(
+                    [
+                        'ros2', 'run', 'ros_gz_bridge', 'parameter_bridge',
+                        '--ros-args',
+                        '-r', '__node:=viz_cam_bridge',
+                        '-p', f'config_file:={viz_bridge_yaml}',
+                        '-p', 'subscription_heartbeat:=250',
+                    ],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                ))
             for offset in range(args.drones):
                 processes.append(subprocess.Popen(
                     [

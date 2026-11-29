@@ -1185,7 +1185,10 @@ class DroneFlightTest2(Node):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if slam_proc.poll() is not None or sim_proc.poll() is not None or agent_proc.poll() is not None:
-                self.get_logger().error("A background stack process exited while waiting for readiness.")
+                self.get_logger().error(
+                    f"A background stack process exited while waiting for readiness "
+                    f"(slam_rc={slam_proc.poll()}, sim_rc={sim_proc.poll()}, agent_rc={agent_proc.poll()})."
+                )
                 return False
             ready = True
             for node in active_nodes:

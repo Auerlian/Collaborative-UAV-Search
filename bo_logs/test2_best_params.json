@@ -1,0 +1,56 @@
+{
+  "source_run": "bo_logs/bo_shared_test2_20261129_051333.jsonl",
+  "world_seed": 602,
+  "completed_trials": 29,
+  "best_trial": {
+    "trial": 23,
+    "worker_id": "laptop3",
+    "total_penalty": 824.6173,
+    "all_stages_zero_crash": true,
+    "stage_penalties": {
+      "1d": 241.2,
+      "2d": 266.6,
+      "3d": 316.8
+    },
+    "params": {
+      "v_max": 1.8082,
+      "kr": 1.427,
+      "kd": 1.1784,
+      "kdelta": 4.4456,
+      "kndrone": 0.114,
+      "kddrone": 1.5262
+    }
+  },
+  "top_runners_up": [
+    {
+      "rank": 2,
+      "trial": 19,
+      "worker_id": "laptop3",
+      "total_penalty": 2810.88,
+      "stage_penalties": {"1d": 2232.8, "2d": 264.4, "3d": 313.7},
+      "params": {
+        "v_max": 1.9327,
+        "kr": 1.4244,
+        "kd": 1.1115,
+        "kdelta": 4.1143,
+        "kndrone": 0.1173,
+        "kddrone": 0.8371
+      }
+    },
+    {
+      "rank": 3,
+      "trial": 24,
+      "worker_id": "laptop1",
+      "total_penalty": 4795.19,
+      "stage_penalties": {"1d": 4233.2, "2d": 257.0, "3d": 305.1},
+      "params": {
+        "v_max": 1.9175,
+        "kr": 1.4327,
+        "kd": 1.1144,
+        "kdelta": 4.4206,
+        "kndrone": 0.119,
+        "kddrone": 2.1895
+      }
+    }
+  ]
+}

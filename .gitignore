@@ -8,4 +8,5 @@ log/
 generated_world.sdf
 world.sdf
 world_test2.sdf
+viz_runs/
 .control_panel.json

@@ -1,0 +1,51 @@
+=== BO Run Started 20261129_033003 | epochs=20 | headless=True ===
+Text log : /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_run_20261129_033003.log
+JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_run_20261129_033003.jsonl
+
+[03:30:05] === BO Trial 17/23 (1->2->3 drones): v_max=1.651, kr=1.500, kd=1.464, kdelta=5.216, kndrone=0.141, kddrone=1.403 ===
+  [1d] drone1: status=fail wps=14/24 time=110.38s clear=0.016 fail=5000.0 pen=5110.416 | impact=True(lat=0.7, total=7.1, az=-7.1 m/s^2, gyro=10.9 rad/s), flipped=False, roll=-1.2deg, pitch=-1.1deg, alt=1.15m, nav=14, offboard_lost=0
+  --- 1-drone stage penalty: 5110.416 ---
+  [2d] drone1: status=success wps=6/6 time=57.71s clear=0.045 fail=0.0 pen=57.801
+  [2d] drone2: status=success wps=20/20 time=140.77s clear=0.241 fail=0.0 pen=141.251
+  --- 2-drone stage penalty: 199.052 ---
+  [3d] drone1: status=success wps=6/6 time=53.66s clear=0.106 fail=0.0 pen=53.868
+  [3d] drone2: status=success wps=10/10 time=46.93s clear=0.003 fail=0.0 pen=46.937
+  [3d] drone3: status=fail wps=10/17 time=60.11s clear=0.149 fail=3500.0 pen=3560.405 | impact=False(), flipped=False, roll=0.1deg, pitch=0.0deg, alt=0.24m, nav=14, offboard_lost=0
+  --- 3-drone stage penalty: 3661.210 ---
+=== Trial 17 Total Penalty: 8970.678 | Best So Far: 8970.678 ({'v_max': 1.6511, 'kr': 1.4998, 'kd': 1.4635, 'kdelta': 5.2158, 'kndrone': 0.1405, 'kddrone': 1.4028}) ===
+
+[03:46:44] === BO Trial 22/23 (1->2->3 drones): v_max=1.696, kr=1.501, kd=1.513, kdelta=5.200, kndrone=0.125, kddrone=1.589 ===
+  [1d] drone1: status=fail wps=11/24 time=89.43s clear=0.013 fail=6500.0 pen=6589.455 | impact=True(lat=1.0, total=7.2, az=-7.2 m/s^2, gyro=22.4 rad/s), flipped=False, roll=12.0deg, pitch=10.3deg, alt=1.13m, nav=14, offboard_lost=0
+  --- 1-drone stage penalty: 6589.455 ---
+  [2d] drone1: status=fail wps=0/6 time=5.91s clear=0.004 fail=3000.0 pen=3005.915 | impact=True(lat=133.1, total=133.9, az=14.1 m/s^2, gyro=9.2 rad/s), flipped=False, roll=5.7deg, pitch=8.9deg, alt=1.27m, nav=14, offboard_lost=0
+  [2d] drone2: status=success wps=20/20 time=180.58s clear=0.198 fail=0.0 pen=180.973
+  --- 2-drone stage penalty: 3186.888 ---
+  [3d] drone1: status=success wps=6/6 time=60.24s clear=0.083 fail=0.0 pen=60.410
+  [3d] drone2: status=success wps=10/10 time=47.44s clear=0.004 fail=0.0 pen=47.443
+  [3d] drone3: status=fail wps=10/17 time=63.59s clear=0.152 fail=3500.0 pen=3563.893 | impact=False(), flipped=False, roll=0.2deg, pitch=0.1deg, alt=0.25m, nav=14, offboard_lost=0
+  --- 3-drone stage penalty: 3671.746 ---
+=== Trial 22 Total Penalty: 13448.089 | Best So Far: 8970.678 ({'v_max': 1.6511, 'kr': 1.4998, 'kd': 1.4635, 'kdelta': 5.2158, 'kndrone': 0.1405, 'kddrone': 1.4028}) ===
+
+[04:05:11] === BO Trial 25/23 (1->2->3 drones): v_max=1.673, kr=1.466, kd=2.184, kdelta=6.022, kndrone=0.154, kddrone=3.529 ===
+  [1d] drone1: status=fail wps=9/24 time=72.55s clear=0.011 fail=7500.0 pen=7572.573 | impact=True(lat=114.4, total=114.9, az=-10.5 m/s^2, gyro=5.9 rad/s), flipped=False, roll=-10.7deg, pitch=-2.6deg, alt=1.02m, nav=14, offboard_lost=0
+  --- 1-drone stage penalty: 7572.573 ---
+  [2d] drone1: status=success wps=6/6 time=60.15s clear=0.062 fail=0.0 pen=60.273
+  [2d] drone2: status=fail wps=13/20 time=85.81s clear=0.104 fail=3500.0 pen=3586.017 | impact=False(), flipped=False, roll=0.1deg, pitch=0.0deg, alt=0.24m, nav=14, offboard_lost=0
+  --- 2-drone stage penalty: 3646.290 ---
+  [3d] drone1: status=fail wps=1/6 time=16.93s clear=0.061 fail=2500.0 pen=2517.054 | impact=True(lat=2.7, total=9.5, az=-9.1 m/s^2, gyro=25.0 rad/s), flipped=False, roll=-0.5deg, pitch=-1.7deg, alt=1.22m, nav=14, offboard_lost=0
+  [3d] drone2: status=success wps=10/10 time=58.23s clear=0.040 fail=0.0 pen=58.308
+  [3d] drone3: status=success wps=17/17 time=96.66s clear=0.008 fail=0.0 pen=96.676
+  --- 3-drone stage penalty: 2672.038 ---
+=== Trial 25 Total Penalty: 13890.901 | Best So Far: 8970.678 ({'v_max': 1.6511, 'kr': 1.4998, 'kd': 1.4635, 'kdelta': 5.2158, 'kndrone': 0.1405, 'kddrone': 1.4028}) ===
+
+[04:21:05] === BO Trial 27/23 (1->2->3 drones): v_max=1.280, kr=1.418, kd=2.247, kdelta=5.378, kndrone=0.064, kddrone=1.873 ===
+  [1d] drone1: status=fail wps=6/24 time=61.26s clear=0.010 fail=9000.0 pen=9061.284 | impact=True(lat=162.2, total=164.1, az=-25.1 m/s^2, gyro=23.9 rad/s), flipped=False, roll=-1.5deg, pitch=-2.5deg, alt=1.08m, nav=14, offboard_lost=0
+  --- 1-drone stage penalty: 9061.284 ---
+  [2d] drone1: status=success wps=6/6 time=59.11s clear=0.016 fail=0.0 pen=59.140
+  [2d] drone2: status=success wps=20/20 time=131.44s clear=0.031 fail=0.0 pen=131.501
+  --- 2-drone stage penalty: 190.641 ---
+  [3d] drone1: status=success wps=6/6 time=62.50s clear=0.052 fail=0.0 pen=62.603
+  [3d] drone2: status=success wps=10/10 time=48.04s clear=0.003 fail=0.0 pen=48.046
+  [3d] drone3: status=success wps=17/17 time=107.95s clear=0.030 fail=0.0 pen=108.007
+  --- 3-drone stage penalty: 218.656 ---
+=== Trial 27 Total Penalty: 9470.581 | Best So Far: 8970.678 ({'v_max': 1.6511, 'kr': 1.4998, 'kd': 1.4635, 'kdelta': 5.2158, 'kndrone': 0.1405, 'kddrone': 1.4028}) ===

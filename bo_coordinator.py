@@ -34,7 +34,10 @@ BOUNDS = [
     (0.5, 4.0),    # kddrone
 ]
 INITIAL_PARAMS = [
-    [1.65, 1.50, 1.50, 5.20, 0.12, 1.50],
+    [1.6500, 1.5000, 1.5000, 5.2000, 0.1200, 1.5000],  # Test 1 Winner #1 (T#4:  593.3, balanced 1d/2d/3d pass)
+    [1.9310, 1.3804, 1.7032, 4.1505, 0.2641, 3.4413],  # Test 1 Winner #2 (T#26: 599.1, fast + strong multi-drone damping)
+    [1.9152, 1.4983, 1.1603, 3.9651, 0.1206, 2.2598],  # Diverse Good #3  (T#11: 1131.9, fast + agile low kdelta/kndrone)
+    [1.3143, 1.4988, 0.7580, 5.3757, 0.1206, 2.3341],  # Diverse Good #4  (T#10: 3122.3, cautious low v_max/kd, high kdelta)
 ]
 
 
@@ -53,12 +56,13 @@ def _params_dict(x: list[float]) -> dict[str, float]:
 class BOCoordinator:
     def __init__(
         self,
-        total_epochs: int = 20,
-        n_initial_points: int = 3,
+        total_epochs: int = 29,
+        n_initial_points: int = 4,
         seed: int = 42,
         lease_timeout: float = 2700.0,
         log_dir: Path | None = None,
         warm_start_files: list[str] | None = None,
+        log_prefix: str = "bo_shared_test2",
     ):
         self.lock = threading.Lock()
         self.ask_lock = threading.Lock()
@@ -89,8 +93,8 @@ class BOCoordinator:
         self.log_dir = Path(log_dir).expanduser() if log_dir else (root_dir / "bo_logs")
         self.log_dir.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.log_file = self.log_dir / f"bo_shared_{ts}.log"
-        self.jsonl_file = self.log_dir / f"bo_shared_{ts}.jsonl"
+        self.log_file = self.log_dir / f"{log_prefix}_{ts}.log"
+        self.jsonl_file = self.log_dir / f"{log_prefix}_{ts}.jsonl"
 
         self._append_log(
             f"=== Shared Distributed BO Started {ts} | target_epochs={self.total_epochs} | seed={self.seed} ===\n"
@@ -537,11 +541,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (default: 8765)")
-    parser.add_argument("--epochs", type=int, default=20, help="Number of new BO trials to run (default: 20)")
-    parser.add_argument("--initial-points", type=int, default=3, help="Initial exploration points before GP (default: 3)")
+    parser.add_argument("--epochs", type=int, default=29, help="Total BO trials to run (default: 29 = 4 warm-up + 25 BO epochs)")
+    parser.add_argument("--initial-points", type=int, default=4, help="Initial warm-up points before GP (default: 4)")
     parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
     parser.add_argument("--lease-timeout", type=float, default=2700.0, help="Worker lease timeout in seconds (default: 2700)")
     parser.add_argument("--log-dir", type=str, default=None, help="Directory for shared logs (default: ./bo_logs)")
+    parser.add_argument("--prefix", type=str, default="bo_shared_test2",
+                        help="Output log filename prefix (default: bo_shared_test2)")
     parser.add_argument("--warm-start", nargs="*", default=None, help="Optional prior .jsonl log file(s) to preload")
     args = parser.parse_args()
 
@@ -552,6 +558,7 @@ def main():
         lease_timeout=args.lease_timeout,
         log_dir=args.log_dir,
         warm_start_files=args.warm_start,
+        log_prefix=args.prefix,
     )
 
     server = ThreadingHTTPServer((args.host, args.port), make_handler(coord))
