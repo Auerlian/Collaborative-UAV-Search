@@ -28,7 +28,6 @@ setup(
             'drone_flight_2 = drone_flight.flight_publisher_2:main',
             'drone_flight_3 = drone_flight.flight_publisher_3:main',
             'grid_navigator = drone_flight.grid_navigator:main',
-            'slam_pose_adapter = drone_flight.slam_pose_adapter:main',
         ],
     },
 )
