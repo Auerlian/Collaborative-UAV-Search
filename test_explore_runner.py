@@ -345,7 +345,7 @@ def test_stalled_goal_waits_for_cancel_result_and_returns_frontier():
     runner._advance(drone, 5.0, sim.pose('drone1'))
     assert drone.goal is None
     assert (4.0, 0.0) not in runner.map.visited_frontiers
-    assert drone.blacklist
+    assert drone.skipped
 
 
 def test_progress_and_stale_pose_do_not_cancel_goal():

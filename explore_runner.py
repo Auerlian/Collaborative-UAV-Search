@@ -31,7 +31,8 @@ TEAM_APART_M = 1.5             # ... nor a goal this close to where a flying tea
 PROGRESS_CHECK_S = 1.0
 PROGRESS_MIN_M = 0.12          # cumulative progress towards the active waypoint
 PROGRESS_MISSES = 3            # consecutive checks without enough progress
-BLACKLIST_S = 60.0             # a goal that kept failing is not offered to that drone again for this long
+# A task a drone could not finish is skipped by that drone until it finishes another one; it takes the next best
+# task at once, and the skipped one stays open to the others (no time-based blocking).
 NOTHING_LEFT_S = 20.0          # no goal for any drone this long (sim): everything reachable is explored and searched
 CHECK_STANDOFF_M = 1.5
 VERIFY_RANGE_M = (1.8, 3.2)    # a target sighted but not confirmed is looked at again from this far ...
@@ -41,6 +42,11 @@ OBSERVE_S = 3.0
 FINISH_LOOKING_S = 2.0         # If they're already looking, give them their last second.
 SWITCH_GAIN_S = 3.0            # A small shortcut isn't worth turning a teammate around.
 ROLE_PREFERENCE = 0.65        # Preferred work looks closer, but any drone can help.
+EXPLORE_DEPTH_M = 3.0          # each metre of reachable frontier stands for this much unseen floor (a room behind a
+                               # door is often more): explore work and search work are both compared in m^2
+MIN_EXPLORERS = 1              # while a frontier is reachable, a fleet of 2+ keeps at least this many explorers
+EXPLORERS_ONLY_EXPLORE = True  # an explorer searches only when it has no frontier to go to (with the 0.65 preference
+                               # alone, a search view 1 m away beat a doorway frontier 2 m away: nobody left the room)
 TASK_PRIORITY = {'check': 100, 'confirm': 80, 'search': 50, 'explore': 50, 'home': 0}
 ROLE_TASK = {'explorer': 'explore', 'searcher': 'search'}
 APPROACH_M = 6.0               # a frontier no drone can reach is looked at once from the reachable place nearest it
@@ -102,7 +108,9 @@ class XDrone:
     yield_to: tuple | None = None
     sent_xy: tuple | None = None
     decided_at: float = -1e9
-    blacklist: list = field(default_factory=list)     # [(xy, until)]
+    skipped: list = field(default_factory=list)       # [xy] of tasks it could not finish (until it finishes one)
+    call_back: bool = False                           # just finished or gave up a task: ask for the next one
+    free_since: float = 0.0                           # when it last became free (idle drones are served oldest first)
     home: tuple | None = None
     last_xyz: tuple | None = None
     last_t: float | None = None
@@ -255,12 +263,11 @@ class ExploreRunner:
         return HOME_SPEED_MPS if kind == 'home' else SEARCH_SPEED_MPS
 
     def _excluded(self, drone, now, *, check=False, owner=None):
-        drone.blacklist = [(xy, until) for xy, until in drone.blacklist if until > now]
         others = [d.goal.xy for d in self.drones.values() if d is not drone and d is not owner and d.goal is not None]
         mates = [d.last_xyz[:2] for d in self._flying_mates(drone)]
 
         def exclude(xy):
-            if any(math.dist(xy, b) < 1.0 for b, _ in drone.blacklist):
+            if any(math.dist(xy, b) < 1.0 for b in drone.skipped):
                 return True
             if any(math.dist(xy, o) < GOAL_SPACING_M for o in others):
                 return True
@@ -331,7 +338,7 @@ class ExploreRunner:
                     self._switch_task(drone, task, now, poses[drone.id])
                     ready.remove(drone)
             did_work = False
-            for drone in ready:
+            for drone in sorted(ready, key=lambda d: (d.goal is not None, d.free_since)):
                 field = fields[drone.id]
                 if all_found or field is None or not self._can_switch(drone, 'search', now):
                     continue
@@ -395,31 +402,34 @@ class ExploreRunner:
                    for task in (drone.goal, drone.switch_to))
 
     def _set_roles(self, ready, fields, frontiers):
-        # Count useful frontiers, and estimate how many camera views the known floor still needs.
-        count = sum(any(field is not None and math.isfinite(field[0][self.map.cell(f['xy'])])
-                        for field in fields.values()) for f in frontiers)
+        """
+        Split the fleet between exploring and searching by the work left, both in m^2 of floor: unseen floor behind
+        the reachable frontiers (EXPLORE_DEPTH_M per metre of frontier) against seen floor not yet searched. A big
+        start room has far more floor to search than frontier to explore, but rooms are only found by exploring: while
+        any frontier is reachable, a fleet of 2+ keeps MIN_EXPLORERS explorers (and a fleet of 3+ keeps a searcher
+        while there is floor to search).
+        """
+        reachable = [f for f in frontiers if any(field is not None and math.isfinite(field[0][self.map.cell(f['xy'])])
+                                                 for field in fields.values())]
+        explore_m2 = sum(f.get('cells', ex.FRONTIER_MIN_CELLS) * ex.RES for f in reachable) * EXPLORE_DEPTH_M
         stats = self.map.stats()
-        search = max(0, stats['explored_m2'] - stats['searched_m2']) / TARGET_MIN_VIEW_M2
-        if count + search:
-            self.explore_share = count / (count + search)
-        else:
-            self.explore_share = 0.5
+        search_m2 = max(0.0, stats['explored_m2'] - stats['searched_m2'])
+        total = explore_m2 + search_m2
+        self.explore_share = explore_m2 / total if total else 0.5
         available = [d for d in ready if not any(task and task.kind == 'check'
                                                  for task in (d.goal, d.switch_to))]
         size = len(available)
-        share = max(self.explore_share, 1 - self.explore_share)
-        lead, other = ('explorer', 'searcher') if self.explore_share >= 0.5 else ('searcher', 'explorer')
-        work = count if lead == 'explorer' else math.ceil(search)
-        if share >= 0.9:
-            roles = [lead] * min(size, work)
-        elif share >= 0.66:
-            roles = [lead] * min(2 if size == 3 else 1, size, work)
-            if size == 3 and len(roles) == 2:
-                roles.append(other)
-        elif not self.history and not self.incident_xy and size == 3:
-            roles = ['explorer', 'standard', 'searcher']
-        else:
-            roles = []
+        views = math.ceil(search_m2 / TARGET_MIN_VIEW_M2)
+        # Round halves down, so an even split leaves a standard drone in the middle.
+        explorers = min(math.ceil(self.explore_share * size - 0.5), len(reachable))
+        if reachable and size >= 2:
+            explorers = max(explorers, MIN_EXPLORERS)
+        if views and size >= 3:
+            explorers = min(explorers, size - 1)
+        searchers = min(math.ceil((1 - self.explore_share) * size - 0.5), views, size - explorers)
+        if views and size >= 3:
+            searchers = max(searchers, 1)
+        roles = ['explorer'] * explorers + ['searcher'] * searchers
         roles += ['standard'] * (size - len(roles))
         # Keep existing roles where they fit the new mix.
         for drone in available:
@@ -430,6 +440,38 @@ class ExploreRunner:
         for drone in available:
             if not drone.role:
                 drone.role = roles.pop(0)
+
+    def _next_task(self, drone, now, pose) -> bool:
+        """
+        The drone has just finished a task or given one up and calls back for the next one: its next best task from
+        where it is now, straight away. Tasks it skipped are left out unless nothing else is left. Check and Confirm
+        are still handed out fleet-wide every decision, to the nearest drone.
+        """
+        if self.phase != 'search' or self.finished or pose is None or pose[3] > POSE_MAX_AGE_S:
+            return False
+        if not self.full_search and self.targets.summary()['found_count'] >= self.targets_total:
+            return False
+        with self.map.lock:
+            field = self.map.costs_from(pose[0][:2])
+            if field is None:
+                return False
+            # The frontier tasks are rebuilt every decision; refresh them now so the answer is current.
+            frontiers = self.map.frontiers()
+            ids = {f['id'] for f in frontiers}
+            for task_id in [t for t, task in self.tasks.items()
+                            if task.kind == 'explore' and t not in ids and not self._claimed(t)]:
+                del self.tasks[task_id]
+            for f in frontiers:
+                self.tasks.setdefault(f['id'], Goal(f['id'], 'explore', f['xy'],
+                                                    title=f'Explore {self._compass(f["xy"])} frontier'))
+            task = self._ordinary_task(drone, field, now)
+            if task is None and drone.skipped:
+                drone.skipped.clear()            # nothing else it can do: try the skipped tasks again
+                task = self._ordinary_task(drone, field, now)
+        if task is None:
+            return False
+        self._switch_task(drone, task, now, pose)
+        return True
 
     def _ordinary_task(self, drone, field, now):
         exclude = self._excluded(drone, now)
@@ -453,6 +495,14 @@ class ExploreRunner:
                 choices.append((cost, task))
         if not choices:
             return self._approach_goal(drone, field, exclude)
+        if drone.role == 'explorer' and EXPLORERS_ONLY_EXPLORE:
+            explore = [c for c in choices if c[1].kind == 'explore']
+            if explore:
+                choices = explore
+            else:
+                approach = self._approach_goal(drone, field, exclude)    # a frontier seen only through a door
+                if approach is not None:
+                    return approach
 
         def preference(choice):
             cost, task = choice
@@ -659,6 +709,10 @@ class ExploreRunner:
                 goal = Goal(f'takeoff-{drone.id}', 'takeoff', tuple(pose[0][:2]), title='Take off')
                 self._start(drone, goal, now, pose)
             elif drone.airborne:
+                if drone.call_back:
+                    drone.call_back = False
+                    if self._next_task(drone, now, pose):
+                        return
                 self._idle(drone, now, pose)
             return
         if drone.hover_until:
@@ -981,22 +1035,25 @@ class ExploreRunner:
                 self.note(f'{drone.id}: the sighting at ({t["xy"][0]:.1f}, {t["xy"][1]:.1f}) was not seen again; '
                           'not counted as a target')
         if goal.kind == 'check':
-            self.checked[goal.incident] = 'unknown'
-            self.note(f'{drone.id} checked {goal.incident}: flight readiness still unknown')
+            self.checked[goal.incident] = 'crashed'       # in the sim a downed drone is never relaunched
+            self.note(f'{drone.id} checked {goal.incident}: crashed; not relaunched')
         self._history(drone, goal, 'completed', now)
         self._release(drone)
         drone.decided_at = -1e9
+        drone.skipped.clear()          # finished something: what it skipped before may work from here
+        drone.call_back = True
 
     def _fail_goal(self, drone, now, why):
         goal = drone.goal
-        self.note(f'{drone.id}: {goal.title.lower()} dropped ({why})')
-        drone.blacklist.append((goal.xy, now + BLACKLIST_S))
-        # Another drone may still have a way in.
+        self.note(f'{drone.id}: {goal.title.lower()} dropped ({why}); switching to its next best task')
+        drone.skipped.append(goal.xy)
+        # Another drone may still have a way in: the task stays open to the others.
         self.blocked[goal.id] = why
         if goal.kind == 'search':
             self.waiting_tasks[goal.id] = goal
         self._history(drone, goal, 'blocked', now)
         self._release(drone)
+        drone.call_back = True
 
     def _finish_home(self, drone, now, where='home'):
         if drone.goal is not None:
@@ -1010,7 +1067,7 @@ class ExploreRunner:
         """Stop the drone's goal now (a new one is chosen next decision)."""
         if drone.goal is not None:
             if blacklist:
-                drone.blacklist.append((drone.goal.xy, self.now() + BLACKLIST_S))
+                drone.skipped.append(drone.goal.xy)
             self._history(drone, drone.goal, 'failed' if failed else 'cancelled', self.now())
         if hasattr(self.transport, 'cancel'):
             self.transport.cancel(drone.id)
@@ -1027,6 +1084,7 @@ class ExploreRunner:
         drone.cancel_requested, drone.cancelling_blocked = False, False
         drone.observing_since = None
         drone.wait_until = 0.0
+        drone.free_since = self.now()
 
     def _land(self, drone):
         if hasattr(self.transport, 'land') and not drone.landed:
