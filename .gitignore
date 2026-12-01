@@ -12,3 +12,6 @@ mission_runs/
 # Captured datasets and YOLO training runs: data, kept out of git
 /dataset/
 /runs/
+
+# Rendered presentation videos and stills: made by animate_generation.py and render_generation_3d.py
+/presentation/

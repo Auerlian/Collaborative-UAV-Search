@@ -1,6 +1,6 @@
 """Generate a seeded indoor world of rooms, corridors and doors using BSP: python3 generate_world.py --seed 7."""
 import argparse
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 import json
 import math
 from pathlib import Path
@@ -219,6 +219,15 @@ use_hiding_spots()
 # paint, floor colours, rugs, mats and posters; full also adds the props.
 DETAIL_LEVELS = ('basic', 'decorated', 'full')
 
+# The step-by-step record written by --trace, for animating how a world is built (see GENERATION_TRACE.md).
+# None means off. Tracing only reads what the generator does and draws no random numbers, so worlds are the same.
+TRACE = None
+
+
+def trace(event, **data):
+    if TRACE is not None:
+        TRACE.append({'event': event, **data})
+
 
 @dataclass
 class Settings:
@@ -303,6 +312,8 @@ class Placed:
     view: tuple = None
     roll: float = 0.0
     hiding: str = None  # for a hidden target: the HidingSpot pose ('poke', 'stand', 'lie'), or 'placed'
+    placement: str = None  # the catalogue rule that placed it ('wall', 'centre', 'on', ...), for --trace
+    tries: int = 1  # positions tried before this one fitted, for --trace
 
     @property
     def top(self):
@@ -356,7 +367,7 @@ def cut(rect, axis, at, walls):
     return Rect(rect.x, rect.y, rect.w, at - rect.y), Rect(rect.x, at, rect.w, rect.y + rect.h - at)
 
 
-def bsp(rect, rng, s, rooms, walls):
+def bsp(rect, rng, s, rooms, walls, depth=0):
     """Recursively split rect, appending leaf rooms and the wall made by each split.
 
     Areas larger than max_room are always split. Smaller areas that could still be split are
@@ -366,6 +377,8 @@ def bsp(rect, rng, s, rooms, walls):
     axis = split_axis(rect, rng, s.min_room)
     fits = rect.w <= s.max_room and rect.h <= s.max_room
     if axis is None or (fits and rng.random() >= s.split_chance):
+        trace('room', room=len(rooms), rect=rect_list(rect), depth=depth,
+              why='too small to split' if axis is None else 'left whole by chance')
         rooms.append(rect)
         return
     start, span, length = (rect.x, rect.w, rect.h) if axis == 'x' else (rect.y, rect.h, rect.w)
@@ -375,14 +388,23 @@ def bsp(rect, rng, s, rooms, walls):
         first, rest = cut(rect, axis, at, walls)
         corridor, second = cut(rest, axis, at + CORRIDOR_WIDTH, walls)
         corridor.corridor = True
-        bsp(first, rng, s, rooms, walls)
+        trace('split', rect=rect_list(rect), axis=axis, at=[at, at + CORRIDOR_WIDTH], corridor=True, depth=depth,
+              walls=[walls[-2].name, walls[-1].name])
+        bsp(first, rng, s, rooms, walls, depth + 1)
+        trace('room', room=len(rooms), rect=rect_list(corridor), depth=depth + 1, why='corridor')
         rooms.append(corridor)
-        bsp(second, rng, s, rooms, walls)
+        bsp(second, rng, s, rooms, walls, depth + 1)
         return
     at = snap(rng.uniform(start + s.min_room, start + span - s.min_room), s.grid)
     first, second = cut(rect, axis, at, walls)
-    bsp(first, rng, s, rooms, walls)
-    bsp(second, rng, s, rooms, walls)
+    trace('split', rect=rect_list(rect), axis=axis, at=[at], corridor=False, depth=depth, walls=[walls[-1].name],
+          forced=not fits)
+    bsp(first, rng, s, rooms, walls, depth + 1)
+    bsp(second, rng, s, rooms, walls, depth + 1)
+
+
+def rect_list(rect):
+    return [rect.x, rect.y, rect.w, rect.h]
 
 
 def generate_layout(seed, s):
@@ -391,6 +413,7 @@ def generate_layout(seed, s):
         raise ValueError('max_room must be at least twice min_room so oversized rooms can be split')
     rng = random.Random(seed)
     rooms, walls = [], []
+    first_event = len(TRACE) if TRACE is not None else 0
     # Split from a corner at (0, 0) so cuts snap to the grid relative to the building edge.
     bsp(Rect(0.0, 0.0, s.width, s.depth), rng, s, rooms, walls)
     # Outer walls are lengthened by one thickness so the corners close.
@@ -411,6 +434,11 @@ def generate_layout(seed, s):
         wall.x1 += dx
         wall.y0 += dy
         wall.y1 += dy
+    for e in TRACE[first_event:] if TRACE is not None else []:  # the splits were traced before the shift
+        e['rect'][0] += dx
+        e['rect'][1] += dy
+        if e['event'] == 'split':
+            e['at'] = [at + (dx if e['axis'] == 'x' else dy) for at in e['at']]
     return rooms, walls
 
 
@@ -472,8 +500,10 @@ def assign_room_types(rooms, shared, rng, s):
     for i, room in enumerate(rooms):
         if room.corridor:
             types[i] = CORRIDOR
+            trace('type', room=i, kind=CORRIDOR, why='corridor strip')
         elif room.w * room.h <= s.cupboard_area:
             types[i] = CUPBOARD
+            trace('type', room=i, kind=CUPBOARD, why=f'small ({room.w * room.h:.1f} m2)')
 
     def open_neighbours(i):
         return [j for j in neighbours[i] if types[j] != CUPBOARD]
@@ -485,23 +515,29 @@ def assign_room_types(rooms, shared, rng, s):
                     break
                 if types[j] == CUPBOARD:
                     types[j] = None
+                    trace('type', room=j, kind=None, why='a corridor needs it for a door')
             if len(open_neighbours(i)) < 2:
                 types[i] = None
+                trace('type', room=i, kind=None, why='corridor without two rooms to open into')
 
     while True:
         cupboards = [i for i in range(len(rooms)) if types[i] == CUPBOARD]
         core = {i for i in range(len(rooms)) if types[i] != CUPBOARD}
         if not core and cupboards:
             types[cupboards[0]] = None
+            trace('type', room=cupboards[0], kind=None, why='every room was a cupboard')
             continue
         group = components(core, neighbours)
         stranded = [i for i in cupboards if not open_neighbours(i)]
         if len(set(group.values())) > 1:
             # Prefer a cupboard that joins two groups; otherwise grow a group so a bridge appears.
             bridges = [i for i in cupboards if len({group[j] for j in open_neighbours(i)}) >= 2]
-            types[(bridges or [i for i in cupboards if open_neighbours(i)])[0]] = None
+            freed = (bridges or [i for i in cupboards if open_neighbours(i)])[0]
+            types[freed] = None
+            trace('type', room=freed, kind=None, why='only link between parts of the building')
         elif stranded:
             types[stranded[0]] = None
+            trace('type', room=stranded[0], kind=None, why='only borders cupboards')
         else:
             break
 
@@ -554,6 +590,7 @@ def fill_general_types(rooms, types, neighbours, rng):
     """
     general = [i for i, kind in enumerate(types) if kind is None]
     counts = pick_type_counts(len(general), rng)
+    trace('type_counts', rooms=general, counts={kind: n for kind, n in counts.items() if n})
     by_area = sorted(general, key=lambda i: (rooms[i].w * rooms[i].h, i))
     rank = {i: k / (len(by_area) - 1) if len(by_area) > 1 else 0.5 for k, i in enumerate(by_area)}
     for kind in (LIVING_ROOM, BATHROOM, KITCHEN, DINING_ROOM):
@@ -568,8 +605,13 @@ def fill_general_types(rooms, types, neighbours, rng):
             if kind == DINING_ROOM:
                 weights = [w * DINING_NEXT_TO_KITCHEN_BOOST if any(types[j] == KITCHEN for j in neighbours[i])
                            else w for w, i in zip(weights, candidates)]
-            types[rng.choices(candidates, weights)[0]] = kind
+            choice = rng.choices(candidates, weights)[0]
+            types[choice] = kind
+            trace('type', room=choice, kind=kind, why='weighted by size', candidates=candidates,
+                  weights=[round(w, 4) for w in weights])
     for i in general:
+        if types[i] is None:
+            trace('type', room=i, kind=BEDROOM, why='left over')
         types[i] = types[i] or BEDROOM
 
 
@@ -601,26 +643,37 @@ def plan_doors(rooms, types, shared, rng, s):
         return sum(i in (shared[k].a, shared[k].b) for k in chosen)
 
     chosen = set()
+    why = {}  # wall -> why it got a door, in the order doors were chosen, for --trace
     weight = [rng.random() + BEDROOM_DOOR_PENALTY * bedrooms(k) for k in range(len(shared))]
+    trace('shared_walls', walls=[{'rooms': [w.a, w.b], 'axis': w.axis, 'coord': w.coord, 'lo': w.lo, 'hi': w.hi,
+                                  'weight': round(weight[k], 4), 'open': open_wall(k)} for k, w in enumerate(shared)])
     for k in sorted(range(len(shared)), key=lambda k: weight[k]):
         ra, rb = root(shared[k].a), root(shared[k].b)
-        if open_wall(k) and ra != rb:
+        joins = open_wall(k) and ra != rb
+        trace('tree_edge', wall=k, rooms=[shared[k].a, shared[k].b], weight=round(weight[k], 4), taken=joins,
+              why='joins two groups' if joins else 'already joined' if open_wall(k) else 'one-door room')
+        if joins:
             parent[ra] = rb
             chosen.add(k)
+            why.setdefault(k, 'spanning tree')
 
     for i, kind in enumerate(types):
         if kind in LEAF_TYPES:
             options = [k for k, w in enumerate(shared)
                        if i in (w.a, w.b) and types[w.b if w.a == i else w.a] not in LEAF_TYPES]
-            chosen.add(rng.choice(options))
+            k = rng.choice(options)
+            chosen.add(k)
+            why.setdefault(k, f'only door of the {kind}')
 
     for k, w in enumerate(shared):
         if {types[w.a], types[w.b]} == {KITCHEN, DINING_ROOM}:
             chosen.add(k)
+            why.setdefault(k, 'kitchen to dining room')
 
     for k in range(len(shared)):
         if k not in chosen and open_wall(k) and not bedrooms(k) and rng.random() < s.extra_door_chance:
             chosen.add(k)
+            why.setdefault(k, 'extra door, makes a loop')
 
     for i, kind in enumerate(types):
         if kind == CORRIDOR:
@@ -628,13 +681,20 @@ def plan_doors(rooms, types, shared, rng, s):
             rng.shuffle(options)
             options.sort(key=lambda k: -bedrooms(k))  # pop() takes walls that avoid bedrooms first
             while door_count(i) < 2:
-                chosen.add(options.pop())
+                k = options.pop()
+                chosen.add(k)
+                why.setdefault(k, 'corridor needs two doors')
 
     doors = []
     for k in sorted(chosen):
         w = shared[k]
         offset = DOOR_MARGIN + DOOR_WIDTH / 2
         doors.append(Door(w.a, w.b, w.axis, w.coord, rng.uniform(w.lo + offset, w.hi - offset)))
+    by_wall = dict(zip(sorted(chosen), doors))
+    for k in why:  # in the order they were chosen
+        d = by_wall[k]
+        trace('door', door=doors.index(d), wall=k, rooms=[d.a, d.b], axis=d.axis, coord=d.coord, centre=d.centre,
+              why=why[k])
     return doors
 
 
@@ -809,13 +869,16 @@ def place_one(item, inside, placed, zones, rng):
     Items on something else, or hanging from the ceiling, may be above a doorway area; everything else
     keeps out of them, including pictures, so nothing hangs beside a door.
     """
+    tries = 0
     for model in (item.model,) + item.alternatives:
         for _ in range(PLACEMENT_ATTEMPTS):
+            tries += 1
             p = propose(item, model, inside, placed, rng)
             if (p and inside[0] - EPS <= p.rect[0] and inside[1] - EPS <= p.rect[1]
                     and p.rect[2] <= inside[2] + EPS and p.rect[3] <= inside[3] + EPS
                     and not any(clashes(p, q) for q in placed)
                     and (item.placement in ('on', 'ceiling') or not any(overlaps(p.rect, z) for z in zones))):
+                p.placement, p.tries = item.placement, tries
                 return p
     return None
 
@@ -872,6 +935,7 @@ def furnish_rooms(rooms, types, doors, rng, props=True):
                     items = furnish(room, kind, zones, rng, props)
                     if items is not None:
                         notes.append(f'room_{i}: {types[i]} furniture did not fit, now a {kind}')
+                        trace('type', room=i, kind=kind, why=f'{types[i]} furniture did not fit')
                         types[i] = kind
                         break
             else:
@@ -887,6 +951,7 @@ def furnish_rooms(rooms, types, doors, rng, props=True):
             items = furnish(rooms[i], kind, zones, rng, props)
             if items is not None:
                 notes.append(f'room_{i}: {types[i]} changed to {kind} so the map has one')
+                trace('type', room=i, kind=kind, why=f'the map needs a {kind}')
                 types[i], furniture[i] = kind, items
                 break
         else:
@@ -1448,23 +1513,104 @@ def generate(seed, s, colour_rooms=False):
 
     Each stage uses its own seeded random stream, so changing a later stage leaves earlier ones alone.
     """
+    trace('stage', name='layout')
     rooms, walls = generate_layout(seed, s)
     shared = find_shared_walls(rooms)
+    trace('stage', name='types')
     types = assign_room_types(rooms, shared, random.Random(f'{seed}:types'), s)
+    trace('stage', name='doors')
     doors = plan_doors(rooms, types, shared, random.Random(f'{seed}:doors'), s)
     if s.detail not in DETAIL_LEVELS:
         raise ValueError(f'detail must be one of {", ".join(DETAIL_LEVELS)}')
+    trace('stage', name='walls')
+    for wall in walls if TRACE is not None else []:
+        trace('wall', name=wall.name, line=[wall.x0, wall.y0, wall.x1, wall.y1], outer=wall.colour == OUTER_WALL_COLOUR,
+              boxes=[[list(c), list(size)] for c, size in wall_boxes(wall, doors)])
+    trace('stage', name='furniture')
     furniture, notes = furnish_rooms(rooms, types, doors, random.Random(f'{seed}:furniture'), s.detail == 'full')
+    trace_furniture(furniture)
     # Drones first, so the targets can be kept out of their start room.
+    trace('stage', name='spawns')
     spawns = choose_spawns(rooms, types, walls, doors, furniture, random.Random(f'{seed}:spawns'))
+    for k, spawn in enumerate(spawns):
+        trace('spawn', drone=k, room=spawn.room, x=spawn.x, y=spawn.y, yaw=spawn.yaw)
+    trace('stage', name='targets')
     targets = place_targets(rooms, furniture, doors, spawns[0].room, random.Random(f'{seed}:targets'), s)
+    for k, (i, p) in enumerate(targets):
+        trace('target', target=k, room=i, difficulty=s.target_difficulty, **placed_info(p, f'target_{k}', furniture))
+    trace('stage', name='decor')
     decor = []
     if s.detail != 'basic':
         decor = decorate(rooms, types, doors, furniture, random.Random(f'{seed}:decor'), colour_rooms)
     elif colour_rooms:
         decor = [Decor(f'room_{i}_floor', [((r.x + r.w / 2, r.y + r.h / 2, FLOOR_LAYER / 2), (r.w, r.h, FLOOR_LAYER),
                                             ROOM_COLOURS_RGB[kind])]) for i, (r, kind) in enumerate(zip(rooms, types))]
+    for item in decor if TRACE is not None else []:
+        trace('decor', name=item.name, room=int(item.name.split('_')[1]), kind=item.name.split('_')[2],
+              boxes=[[list(c), list(size), list(colour)] for c, size, colour in item.boxes])
     return rooms, types, walls, doors, furniture, targets, spawns, decor, notes
+
+
+def furniture_name(i, k, p):
+    """The model name build_sdf gives the k-th piece of furniture in room i."""
+    return f'room_{i}_{p.model.name.lower().replace(" ", "_")}_{k}'
+
+
+def placed_info(p, name, furniture):
+    """A placed item for the trace: its pose as the SDF has it, its footprint and what it stands on or hides in."""
+    on = next((furniture_name(i, k, q) for i, items in enumerate(furniture) for k, q in enumerate(items) if q is p.on),
+              None)
+    origin_z = p.origin_z if p.origin_z is not None else p.z - p.model.base
+    return {'name': name, 'model': p.model.name, 'pose': [p.x, p.y, origin_z, p.roll, p.pitch, p.yaw],
+            'rect': list(p.rect), 'bottom': p.z, 'top': p.top, 'on': on, 'hiding': p.hiding}
+
+
+def trace_furniture(furniture):
+    """One event per piece of furniture or prop, room by room in the order they were placed."""
+    if TRACE is None:
+        return
+    for i, items in enumerate(furniture):
+        for k, p in enumerate(items):
+            trace('furniture', room=i, prop=p.model not in FURNITURE, placement=p.placement, tries=p.tries,
+                  **placed_info(p, furniture_name(i, k, p), furniture))
+
+
+def model_info(m):
+    """How to draw a model: its Fuel link or local mesh, and its measured bounding box."""
+    return {'size': list(m.size), 'centre': list(m.centre), 'base': m.base, 'back': m.back, 'top': m.top,
+            'fuel': None if m.path else m.uri, 'mesh': m.path, 'roll': m.roll, 'scale': m.scale}
+
+
+def write_trace(path, seed, s, world):
+    """Write the step-by-step record of the world to path as JSON (format in GENERATION_TRACE.md).
+
+    targets_by_difficulty holds the targets this same world gets at each difficulty, for comparing them.
+    """
+    rooms, types, walls, doors, furniture, targets, spawns, decor, notes = world
+    variants = {}
+    for difficulty in TARGET_DIFFICULTIES:
+        try:
+            found = place_targets(rooms, furniture, doors, spawns[0].room, random.Random(f'{seed}:targets'),
+                                  replace(s, target_difficulty=difficulty))
+        except ValueError:
+            continue
+        variants[difficulty] = [{'room': i, **placed_info(p, f'target_{k}', furniture)}
+                                for k, (i, p) in enumerate(found)]
+    used = {p.model for items in furniture for p in items} | {TARGET}
+    doc = {
+        'generator_version': GENERATOR_VERSION, 'seed': seed, 'settings': asdict(s),
+        'building': {'width': s.width, 'depth': s.depth, 'wall_height': WALL_HEIGHT, 'wall_thickness': WALL_THICKNESS,
+                     'door_width': DOOR_WIDTH, 'door_height': DOOR_HEIGHT, 'door_clearance': DOOR_CLEARANCE},
+        'room_colours': {kind: list(rgb) for kind, rgb in ROOM_COLOURS_RGB.items()},
+        'models': {m.name: model_info(m) for m in sorted(used, key=lambda m: m.name)},
+        'events': TRACE,
+        'final': {'rooms': [{'room': i, 'rect': rect_list(r), 'type': kind} for i, (r, kind) in enumerate(zip(rooms, types))],
+                  'doors': [{'rooms': [d.a, d.b], 'axis': d.axis, 'coord': d.coord, 'centre': d.centre} for d in doors],
+                  'notes': notes},
+        'targets_by_difficulty': variants,
+    }
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(doc, f, indent=1)
 
 
 def main():
@@ -1501,6 +1647,8 @@ def main():
     parser.add_argument('--hiding-spots', type=Path, default=HIDING_SPOTS_FILE,
                         help='hand-placed hiding spots for hard mode, from hiding_spot_editor.py')
     parser.add_argument('--output', type=Path, default=ROOT / 'generated_world.sdf')
+    parser.add_argument('--trace', type=Path,
+                        help='also write every generation step to this JSON file, for animating (GENERATION_TRACE.md)')
     args = parser.parse_args()
     if args.hiding_spots != HIDING_SPOTS_FILE:
         if not args.hiding_spots.is_file():
@@ -1508,8 +1656,15 @@ def main():
         use_hiding_spots(args.hiding_spots)
     s = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
 
-    rooms, types, walls, doors, furniture, targets, spawns, decor, notes = generate(args.seed, s, args.colour_rooms)
+    global TRACE
+    if args.trace:
+        TRACE = []
+    world = generate(args.seed, s, args.colour_rooms)
+    rooms, types, walls, doors, furniture, targets, spawns, decor, notes = world
     door_count = validate(rooms, types, doors)
+    if args.trace:
+        write_trace(args.trace, args.seed, s, world)
+        print(f'Wrote the generation steps to {args.trace} ({len(TRACE)} events).')
     if args.no_furniture:
         furniture = [[] for _ in rooms]
     tree = build_sdf(rooms, types, walls, doors, furniture, targets, spawns, decor, s, 'generated_world')

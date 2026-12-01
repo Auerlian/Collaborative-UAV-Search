@@ -182,7 +182,7 @@ rule except where noted.
 | --- | --- | --- |
 | `easy` (default) | Anywhere on free floor, upright at a random angle: inside the room, at least 0.1 m from furniture, and out of the doorway areas. Exactly as before difficulty levels existed | median 0.58 m from the nearest furniture; 26% within 0.3 m |
 | `medium` | Free floor with the same rules, but 40 possible spots are compared and ones close to furniture are much more likely (a spot 0.25 m further away is 2.7 times less likely) | median 0.25 m; 60% within 0.3 m |
-| `hard` | Hidden in or under furniture where the room has somewhere to hide, otherwise as `medium`. Rooms with a hiding place are visited first | 89% hidden |
+| `hard` | Hidden in or under furniture where the room has somewhere to hide, otherwise as `medium`. Rooms with a hiding place are visited first | 94% hidden, with the hand-placed spots in `hiding_spots.json` (89% with the measured spots alone) |
 
 Hiding places for `hard`, measured from each model's mesh:
 
@@ -255,19 +255,25 @@ upright; if it is moved or turned about the vertical, spots are still saved rela
   the seed.
   Changing the target settings moves no walls, doors, furniture or drone start positions.
 - The generator version, seed and settings are written at the top of each SDF.
+- `--trace FILE` also writes every step to a JSON file for animating, and leaves the SDF unchanged
+  (see `GENERATION_TRACE.md`).
 
 ## Not enforced yet
 
-Figures are from 1,000 seeds with default settings, at generator version 0.8. Targets, added in 0.9, are
-not counted as furniture in these figures.
+Unless a point says otherwise, figures are from 1,000 seeds with default settings, at generator version 0.8.
+Targets, added in 0.9, are not counted as furniture in these figures.
 
 - **Furniture can cut off rooms.** Doorways stay clear, but furniture can still block the way between a doorway
-  and the rest of a room. Maps with an unreachable room: 13% when flying at 1 m (furniture taller than 0.9 m
-  blocks), 39% if all furniture blocks.
+  and the rest of a room. At version 0.16, for the x500 (about 0.8 m across its rotor tips) starting from its spawn,
+  maps with an unreachable room: 15% when flying at 1 m (furniture taller than 0.9 m and not hanging above 1 m
+  blocks), 85% if all furniture blocks. Walls and doorways alone cut off no room, so all of these are furniture. If
+  the drone is treated as a point, no map has an unreachable room at 1 m. (At version 0.8, measured differently: 13%
+  and 39%.)
 - **Bedrooms can be walkways.** The bedroom door rule is only a preference, and about 23% of bedrooms have doors
   to two or more rooms other than cupboards and bathrooms (measured at version 0.5).
-- **Some seeds have no start position.** Seeds 824 and 948 stop with an error. Small maps fail more often: 19%
-  at 9 × 7 m and about 50% at 6 × 6 m.
-- **Doorway clearance is unconfirmed.** The drone is about 0.64 m across its rotors, leaving about 18 cm each side
-  in a 1 m door when flying straight through.
-- **Not built yet:** difficulty settings.
+- **Small maps often fail.** At version 0.16, none of 1,000 seeds fail with default settings (at 0.8, seeds 824 and
+  948 had no room for the drones). At 9 × 7 m, 69% of seeds stop with an error: 22% because no room fits the three
+  drones, and 48% because there is not enough free floor for the targets outside the drones' start room. At 6 × 6 m,
+  99% fail (300 seeds each). A failed seed writes no world, and the dataset tools skip it.
+- **Doorway clearance is unconfirmed.** The x500 is about 0.78 m across its rotor tips (they reach 0.39 m from its
+  centre), leaving about 11 cm each side in a 1 m door when flying straight through.
