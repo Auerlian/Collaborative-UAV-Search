@@ -2,15 +2,11 @@
 
     python3 mission_server.py --open
 
-It serves the Mission Control page, runs strategy experiments through
-strategy_jobs.StrategyJobs (feature 7) and serves saved recordings. Mission and
-optimisation decisions stay in the team's Python modules; this file only checks
-requests and moves records. Nothing here talks to ROS, Gazebo or a real UAV.
+Serves live missions and opens saved runs for replay.
 """
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -27,10 +23,10 @@ import webbrowser
 
 from mission_achievements import achievements, mission_results
 from mission_launchers import DEMOS, LaunchError, LaunchManager, px4_grid_path, world_layout, world_preview
-from strategy_jobs import StrategyJobs
-from fleet_jobs import FleetJobs, parse_config as parse_fleet_config
-from strategy_race import GENES, SCENARIOS, parse_settings
-from strategy_search import DIAGNOSTICS, FORMAT, MAX_PROPOSALS, RaceConfig, load_run, parse_config, rank
+from fleet_replays import FleetReplays
+from strategy_race import rank
+
+FORMAT = "strategy-race-v1"
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "mission_runs"  # Saved experiments and recordings. Not committed.
@@ -95,6 +91,13 @@ PAGE_POLICY = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-
                "base-uri 'none'; frame-ancestors 'none'")
 
 
+def load_run(path: Path) -> dict:
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or record.get("format") != FORMAT:
+        raise ValueError("Not a saved strategy run")
+    return record
+
+
 def run_summary(path: Path) -> dict | None:
     """A short description of one saved strategy-race-v1 run for the run list."""
     try:
@@ -120,28 +123,6 @@ def ranking(record: dict) -> list:
     """Candidate IDs in the feature-7 rank order, so the page never re-implements scoring."""
     candidates = [c for c in record.get("candidates") or [] if "development" in c]
     return [c["id"] for c in sorted(candidates, key=lambda c: (rank(c["development"]), c["id"]))]
-
-
-def parse_start(request: object) -> tuple:
-    """Check a start request: {config, proposals?, previous?}. Feature 7 checks the values."""
-    if not isinstance(request, dict) or set(request) - {"config", "proposals", "previous"}:
-        raise ValueError("Expected config, optional proposals and optional previous run ID")
-    config = parse_config(request.get("config", {}))
-    proposals = request.get("proposals", [])
-    if not isinstance(proposals, list) or len(proposals) > MAX_PROPOSALS:
-        raise ValueError(f"proposals must be a list of at most {MAX_PROPOSALS} items")
-    checked = []
-    for item in proposals:
-        if not isinstance(item, dict) or set(item) - {"settings", "hypothesis"}:
-            raise ValueError("Each proposal needs settings and an optional hypothesis")
-        hypothesis = item.get("hypothesis", "")
-        if not isinstance(hypothesis, str) or len(hypothesis) > 1000:
-            raise ValueError("Proposal hypothesis must be text up to 1000 characters")
-        checked.append((parse_settings(item.get("settings")), hypothesis))
-    previous = request.get("previous")
-    if previous is not None and (not isinstance(previous, str) or not RUN_ID.fullmatch(previous)):
-        raise ValueError("previous must be a saved run ID")
-    return config, checked, previous
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -321,21 +302,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError(f"Request must be 1–{MAX_REQUEST_BYTES} bytes")
             request = json.loads(self.rfile.read(length))
             path = urlsplit(self.path).path
-            if path == "/api/runs":
-                config, proposals, previous = parse_start(request)
-                run_id = self.server.jobs.start(config, proposals, previous)
-                self.reply(202, {"id": run_id, "epoch": self.server.epoch})
-            elif path == "/api/evolution":
-                if not isinstance(request, dict) or set(request) - {"config"}:
-                    raise ValueError("Expected a config object")
-                run_id = self.server.fleet.start(parse_fleet_config(request.get("config", {})))
-                self.reply(202, {"id": run_id})
-            elif path == "/api/evolution/stop":
-                self.server.fleet.stop()
-                self.reply(202, {"status": "stopping"})
-            elif path == "/api/stop":
-                self.reply(202, self.server.stop(request))
-            elif path == "/api/live/pause":
+            if path == "/api/live/pause":
                 if not isinstance(request, dict) or set(request) != {"paused"} or not isinstance(request["paused"], bool):
                     raise ValueError("Expected {paused: true|false}")
                 self.reply(200, self.server.pause_sim(request["paused"]))
@@ -374,20 +341,11 @@ class MissionServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.token = secrets.token_urlsafe(32)
         self.epoch = secrets.token_hex(8)  # Changes on every server start, so the page notices a restart.
-        self.jobs = StrategyJobs(directory)
-        self.fleet = FleetJobs(directory / "evolution")  # James: evolved roles, tasks and risk profiles
+        self.directory = directory
+        self.fleet = FleetReplays(directory / "evolution")
         self.recordings = directory / "recordings"
-        self.stop_requested = set()
         self.launches = LaunchManager(directory)
         self.paused = {}   # launch id -> Gazebo paused from Mission Control
-
-    def active(self) -> dict | None:
-        with self.jobs.lock:
-            current = self.jobs.current
-            if current is None:
-                return None
-            return {"id": current["id"], "status": current["status"],
-                    "stop_requested": current["id"] in self.stop_requested}
 
     def live_folder(self, run: str | None) -> tuple:
         """The live/ folder of a recorded mission run, or of the current Combined Mission launch."""
@@ -472,42 +430,27 @@ class MissionServer(ThreadingHTTPServer):
         return data
 
     def meta(self) -> dict:
-        return {
-            "server": "mission_server", "token": self.token, "epoch": self.epoch,
-            "active": self.active(), "defaults": asdict(RaceConfig()),
-            "scenarios": [name for name in SCENARIOS if name not in DIAGNOSTICS],
-            "genes": {key: list(values) for key, values in GENES.items()},
-            "max_proposals": MAX_PROPOSALS, "format": FORMAT,
-        }
+        return {"server": "mission_server", "token": self.token, "epoch": self.epoch}
 
     def list_runs(self) -> list:
-        paths = sorted(self.jobs.directory.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        paths = sorted(self.directory.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         summaries = (run_summary(path) for path in paths if RUN_ID.fullmatch(path.stem))
         return [summary for summary in summaries if summary][:MAX_LISTED]
 
     def read_run(self, run_id: str) -> dict:
         if not RUN_ID.fullmatch(run_id):
             raise ValueError("Invalid run ID")
-        record = self.jobs.read(run_id)
+        path = self.directory / f"{run_id}.json"
+        if not path.is_file():
+            raise FileNotFoundError(run_id)
+        record = load_run(path)
         record["ranking"] = ranking(record)
         record["served_epoch"] = self.epoch
-        record["stop_requested"] = run_id in self.stop_requested
         return record
-
-    def stop(self, request: object) -> dict:
-        """Stop the named running experiment. This cancels a Python job, not a UAV mission."""
-        if not isinstance(request, dict) or set(request) != {"id"} or not isinstance(request["id"], str):
-            raise ValueError("Expected the ID of the running experiment")
-        active = self.active()
-        if active is None or active["id"] != request["id"] or active["status"] != "running":
-            raise RuntimeError("That experiment is not running on this server")
-        self.stop_requested.add(request["id"])
-        self.jobs.stop()
-        return {"id": request["id"], "status": "stop requested", "epoch": self.epoch}
 
     def list_setups(self) -> list:
         """Saved combined-mission setups (resolved world seed, settings and fleet)."""
-        folder = self.jobs.directory / "combined"
+        folder = self.directory / "combined"
         found = []
         paths = sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.is_dir() else []
         for path in paths[:MAX_LISTED]:
@@ -557,7 +500,7 @@ def main() -> int:
         from viewer_fixture import ensure_fixture
         print(f"Labelled viewer fixture (synthetic, not live): {ensure_fixture(server.recordings)}", flush=True)
     url = f"http://127.0.0.1:{server.server_port}"
-    print(f"Mission Control running at {url}\nRuns saved in {server.jobs.directory}\nCtrl+C to stop.",
+    print(f"Mission Control running at {url}\nRuns saved in {server.directory}\nCtrl+C to stop.",
           flush=True)
     if args.open:
         # Give the HTTP server a moment to enter its request loop before the
@@ -587,9 +530,6 @@ def main() -> int:
     except KeyboardInterrupt:
         print("Stopping demos started from Mission Control...", flush=True)
         server.launches.stop_all()
-        server.jobs.stop()
-        if server.jobs.worker_thread is not None:
-            server.jobs.worker_thread.join(timeout=10)
     finally:
         server.server_close()
     return 0

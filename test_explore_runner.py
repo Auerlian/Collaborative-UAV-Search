@@ -65,7 +65,9 @@ class Sim:
         return r
 
     def cancel(self, u):
-        self.goal.pop(u, None)
+        if u in self.goal:
+            self.goal.pop(u)
+            self.result[u] = 'CANCELED'
 
     def land(self, u):
         self.goal.pop(u, None)
@@ -234,7 +236,7 @@ class ExploreRunnerTest(unittest.TestCase):
         end = fly(runner, sim, 1500, each=lambda: crossed.extend(u for u, p in sim.pos.items() if 5.8 < p[0] < 6.2))
         self.assertIsNotNone(end, f'mission did not finish: {runner.notes[-5:]}')
         self.assertFalse(crossed, 'a drone flew into the 0.7 m gap')
-        self.assertIn('approach', [h['kind'] for h in runner.history])
+        self.assertTrue(any('from closer' in h['title'] and h['kind'] == 'explore' for h in runner.history))
         notes = ' '.join(n['note'] for n in runner.notes)
         self.assertIn('frontiers no drone can reach', notes)
         for u, p in sim.pos.items():
@@ -258,6 +260,21 @@ class ExploreRunnerTest(unittest.TestCase):
         for u, p in sim.pos.items():
             self.assertLess(p[0], 1.6, f'{u} should have flown as near base as it could before landing')
             self.assertEqual(p[2], 0.0)
+
+    def test_no_goal_next_to_a_flying_teammate(self):
+        # Small-building run, 1 Dec: a goal 0.4 m from a hovering teammate, then a leg straight through its spot.
+        starts = {'drone1': (1.0, 1.0), 'drone2': (1.6, 1.0)}
+        sim = Sim([], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='test', targets_total=1)
+        for u, (x, y) in starts.items():
+            d = runner.drones[u]
+            d.airborne, d.last_xyz = True, (x, y, 1.15)
+        exclude = runner._excluded(runner.drones['drone1'], 0.0)
+        self.assertTrue(exclude((1.8, 1.4)), 'a goal 0.45 m from a flying teammate')
+        self.assertFalse(exclude((4.0, 3.0)))
+        runner.drones['drone2'].crashed = 'down'
+        exclude = runner._excluded(runner.drones['drone1'], 0.0)
+        self.assertFalse(exclude((2.9, 1.0)), 'a downed drone is kept away from as a crash site, not a teammate')
 
     def test_two_drones_never_meet_head_on_in_a_corridor(self):
         # Two rooms joined by a 6 m corridor 2 m wide: too narrow for two drones to pass (Gazebo run 092205).
@@ -305,3 +322,137 @@ class ExploreRunnerTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_stalled_goal_waits_for_cancel_result_and_returns_frontier():
+    from explore_runner import Goal
+
+    sim = Sim([], {'drone1': (0, 0)})
+    runner = ExploreRunner(['drone1'], sim, run_id='progress', targets_total=1)
+    drone = runner.drones['drone1']
+    drone.goal = Goal('frontier-1', 'explore', (4.0, 0.0), title='Explore frontier')
+    drone.points, drone.narrow, drone.single = [(4.0, 0.0)], [False], [False]
+    drone.in_flight, drone.sent_at, drone.leg_limit = True, 0.0, 100.0
+    drone.progress_distance, drone.altitude = 4.0, 1.15
+    sim.pos['drone1'][2] = 1.15
+    for t in (1.0, 2.0, 3.0):
+        runner._advance(drone, t, sim.pose('drone1'))
+    assert drone.cancelling_blocked
+    assert drone.goal is not None
+    runner._advance(drone, 4.0, sim.pose('drone1'))
+    assert drone.goal is not None  # No replacement until the action has ended.
+    sim.result['drone1'] = 'ABORTED'
+    runner._advance(drone, 5.0, sim.pose('drone1'))
+    assert drone.goal is None
+    assert (4.0, 0.0) not in runner.map.visited_frontiers
+    assert drone.blacklist
+
+
+def test_progress_and_stale_pose_do_not_cancel_goal():
+    from explore_runner import Goal
+
+    sim = Sim([], {'drone1': (0, 0)})
+    runner = ExploreRunner(['drone1'], sim, run_id='progress', targets_total=1)
+    drone = runner.drones['drone1']
+    drone.goal = Goal('frontier-1', 'explore', (4.0, 0.0))
+    drone.points, drone.narrow, drone.single = [(4.0, 0.0)], [False], [False]
+    drone.in_flight, drone.sent_at, drone.leg_limit = True, 0.0, 100.0
+    drone.progress_distance, drone.altitude = 4.0, 1.15
+    sim.pos['drone1'][2] = 1.15
+    for t in range(1, 6):
+        sim.pos['drone1'][0] += 0.08
+        runner._advance(drone, float(t), sim.pose('drone1'))
+    assert not drone.cancelling_blocked
+    stale = (*sim.pose('drone1')[:3], 999.0)
+    for t in range(6, 12):
+        runner._advance(drone, float(t), stale)
+    assert not drone.cancelling_blocked
+
+
+def test_investigation_standoff_respects_excluded_points():
+    sim = Sim([], {'drone1': (0, 0)})
+    runner = ExploreRunner(['drone1'], sim, run_id='standoff', targets_total=1)
+    runner.map._ensure(np.array([[-40, -40], [40, 40]]))
+    runner.map.seen[:] = True
+    field = runner.map.costs_from((0.0, 0.0))
+    first = runner._standoff(field, (0.0, 0.0))
+    assert first is not None
+    other = runner._standoff(field, (0.0, 0.0), exclude=lambda p: math.dist(p, first) < 1.0)
+    assert other is not None and math.dist(other, first) >= 1.0
+    assert runner._standoff(field, (0.0, 0.0), exclude=lambda p: True) is None
+
+
+def ready_fleet(starts):
+    sim = Sim([], starts)
+    runner = ExploreRunner(list(starts), sim, run_id='tasks', targets_total=1)
+    runner.map._ensure(np.array([[-40, -40], [100, 80]]))
+    runner.map.seen[:] = True
+    for name, drone in runner.drones.items():
+        sim.pos[name][2] = 1.15
+        drone.airborne = True
+        drone.home = starts[name]
+    return runner, sim
+
+
+def test_new_search_turns_a_returning_drone_around_after_cancel():
+    from explore_runner import Goal
+
+    runner, sim = ready_fleet({'drone1': (0, 0)})
+    drone = runner.drones['drone1']
+    home = Goal('home-drone1', 'home', (0.5, 0.0), title='Home')
+    runner._start(drone, home, 0, sim.pose(drone.id))
+    runner._send(drone, 0, sim.pose(drone.id))
+    runner._assign_tasks(1, {drone.id: sim.pose(drone.id)})
+    assert drone.goal is home
+    assert drone.switch_to.kind == 'search'
+    runner._advance(drone, 1.5, sim.pose(drone.id))
+    assert drone.goal is home
+    runner._advance(drone, 2, sim.pose(drone.id))
+    runner._advance(drone, 2.5, sim.pose(drone.id))
+    assert drone.goal.kind == 'search'
+
+
+def test_check_interrupts_search_and_gives_confirm_its_last_second():
+    from explore_runner import Goal
+
+    runner, sim = ready_fleet({'drone1': (0, 0), 'drone2': (0, 4)})
+    search, confirm = runner.drones.values()
+    search.goal = Goal('search-1', 'search', (3.0, 1.0), title='Search')
+    confirm.goal = Goal('confirm-1', 'confirm', (3.0, 3.0), title='Confirm')
+    confirm.observing_since, confirm.hover_until = 1.5, 4.5
+    runner.incident_xy['lost'] = (5.0, 2.0)
+    runner.map.add_incident((5.0, 2.0))
+    runner._assign_tasks(4, {u: sim.pose(u) for u in runner.drones})
+    assert search.goal.kind == 'check' and search.role == 'standard'
+    assert confirm.goal.kind == 'confirm'
+
+
+def test_closer_drone_waits_for_the_search_it_is_taking_over():
+    from explore_runner import Goal
+
+    runner, sim = ready_fleet({'drone1': (0, 0), 'drone2': (4, 2)})
+    old, new = runner.drones.values()
+    task = Goal('search-1', 'search', (6.0, 3.0), 0.0, title='Search')
+    runner._start(old, task, 0, sim.pose(old.id))
+    runner._send(old, 0, sim.pose(old.id))
+    fields = {u: runner.map.costs_from(sim.pose(u)[0][:2]) for u in runner.drones}
+    assert runner._take_over_search(new, fields[new.id], fields, 1) is task
+    runner._advance(new, 1.5, sim.pose(new.id))
+    assert new.goal is None
+    runner._advance(old, 2, sim.pose(old.id))
+    runner._advance(old, 2.5, sim.pose(old.id))
+    runner._advance(new, 3, sim.pose(new.id))
+    assert old.goal is None and new.goal is task
+
+
+def test_role_mix_follows_work_and_rebalances_after_loss():
+    runner, sim = ready_fleet({'drone1': (0, 0), 'drone2': (0, 4), 'drone3': (4, 0)})
+    drones = list(runner.drones.values())
+    fields = {u: runner.map.costs_from(sim.pose(u)[0][:2]) for u in runner.drones}
+    runner.map.searched[:] = True
+    frontiers = [{'xy': xy} for xy in ((1.0, 1.0), (4.0, 4.0), (7.0, 7.0))]
+    runner._set_roles(drones, fields, frontiers)
+    assert [d.role for d in drones] == ['explorer'] * 3
+    runner.incident_xy['drone3'] = (4.0, 0.0)
+    runner._set_roles(drones[:2], {u: fields[u] for u in ('drone1', 'drone2')}, [])
+    assert [d.role for d in drones[:2]] == ['standard'] * 2

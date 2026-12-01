@@ -523,7 +523,7 @@
       const role = h('span', {class: 'drone-role'});
       const task = h('strong', {class: 'drone-task'});
       const meta = h('span', {class: 'drone-meta'});
-      const metrics = ['Speed', 'Speed limit', 'Height', 'Max height'].map((label) =>
+      const metrics = ['Speed', 'Requested speed', 'Height', 'Max height'].map((label) =>
         ({label, value: h('b', {}, '—')}));
       const el = h('button', {class: 'drone-card', type: 'button', 'aria-pressed': 'false',
         style: `--c:${droneInk(this.world, name)}`, onclick: () => this.selectDrone(this.selected === name ? null : name)},
@@ -639,6 +639,7 @@
       if (x.state === 'lost') return ['LOST', 'lost'];
       if (x.state === 'landed' || (s.finished && !x.job)) return ['LANDED', 'landed'];
       const jobs = {explore: ['EXPLORING', 'explore'], approach: ['EXPLORING', 'explore'], search: ['SEARCHING', 'search'],
+        confirm: ['CONFIRMING', 'verify'], check: ['CHECKING', 'verify'],
         verify: ['VERIFYING', 'verify'], investigate: ['INVESTIGATING', 'verify'], home: ['RETURNING', 'home'], takeoff: ['TAKING OFF', 'home']};
       if (x.job && jobs[x.job]) return jobs[x.job];
       if (x.state === 'returning') return ['RETURNING', 'home'];

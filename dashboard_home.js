@@ -20,12 +20,13 @@
     {id: 'search', owner: 'Fan', level: 3, crew: '#a7f432', title: 'Room Search', text: 'Search a room with the planner (generated world, or MA52 when provisioned); watch coverage in RViz.', short: 'Plan and execute autonomous room search strategies.'},
     {id: 'slam', owner: 'Ahmad', level: 4, crew: '#9b5de5', title: 'SLAM', text: 'Fly the scripted three-room route and build the LiDAR map in RViz.', short: 'Build a map of an unknown environment using LiDAR.'},
     {id: 'px4', owner: 'Abdal', level: 5, crew: '#ff9b54', title: 'PX4 Navigation', text: 'Send one PX4 drone to a waypoint with 3D-VFH on the SLAM map.', short: 'Navigate a drone autonomously through a mapped environment.'},
-    {id: 'coordination', owner: 'James', level: 6, crew: '#ff5d8f', title: 'Fleet Coordination', text: 'Evolve roles, tasks and risk profiles for the fleet on test maps, then replay the best plan.', short: 'Optimise drone roles, task allocation and fleet risk profiles.'},
+    {id: 'coordination', owner: 'James', level: 6, crew: '#ff5d8f', title: 'Fleet Coordination', text: 'Watch how drones share a map and take turns at narrow passages.', short: 'Watch drones share work and space.'},
     {id: 'combined', owner: 'Team', level: 7, crew: '#ff5d8f', title: 'Final Mission', text: 'Three PX4 drones explore and search an unknown building together: SLAM, camera search, fleet roles and risk, and YOLO target detection, live in Mission Control.', short: 'Three drones search an unknown building together.'},
   ];
 
   // Pages without a home card, still reachable by link (Fleet Coordination links to the Strategy Race).
-  const EXTRA_PAGES = [{id: 'strategy', owner: 'James', title: 'Strategy Race', text: 'Run or replay strategy experiments and their lane timelines.'}];
+  const EXTRA_PAGES = [{id: 'strategy', owner: 'James', title: 'Strategy Race', text: 'Replay saved strategy experiments and their lane timelines.'},
+    {id: 'fleet-replays', owner: 'James', title: 'Saved fleet experiments', text: 'Replay a saved fleet plan.'}];
   const pageInfo = (id) => BUTTONS.find((b) => b.id === id) || EXTRA_PAGES.find((b) => b.id === id);
 
   const ART = {
@@ -106,7 +107,6 @@
           }
         }
         if (demo === 'combined') { const r = await fetch('/api/combined', {cache: 'no-store'}); this.setups = r.ok ? await r.json() : []; }
-        if (demo === 'combined' || route.view === 'home') await this.loadPlans();
         if (route.view === 'demo' && demo === 'px4') this.pollGrid(); else { clearInterval(this.gridTimer); this.gridTimer = null; }
       } catch (error) { this.error = error.message; }
       if (['home', 'demo'].includes(root.MCApp.state.route.view)) this.rerender();
@@ -357,7 +357,7 @@
     // The demo page's banner: level, crew member, state light and the one-line goal.
     briefing(name, intro, extra) {
       const button = pageInfo(name) || {owner: '', title: name, level: '', crew: '#4cc9f0'};
-      const state = name === 'strategy' || name === 'coordination' ? (this.served() ? {label: 'Ready (Python)', tone: 'live'} : {label: 'Needs the server', tone: 'neutral'}) : this.stateOf(name);
+      const state = name === 'strategy' || name === 'coordination' ? (this.served() ? {label: 'Saved runs', tone: 'live'} : {label: 'Needs the server', tone: 'neutral'}) : this.stateOf(name);
       const el = h('div', {}, h('section', {class: 'briefing'},
         h('div', {class: 'avatar'}, name === 'combined' ? '★' : (button.owner || '?')[0]),
         h('div', {}, h('div', {class: 'level-no'}, button.level === 7 ? 'Final mission' : button.level ? `Level ${button.level} · ${button.owner}` : button.owner),
@@ -459,7 +459,7 @@
       };
     },
     modalState(id, setup) {
-      if (setup.python) return {running: false, ready: this.served(), state: this.served() ? {label: 'Ready (Python)', tone: 'live'} : {label: 'Needs the server', tone: 'neutral'}, missing: []};
+      if (setup.python) return {running: false, ready: this.served(), state: this.served() ? {label: 'Saved runs', tone: 'live'} : {label: 'Needs the server', tone: 'neutral'}, missing: []};
       const s = this.status && this.status[id]; const launch = s && s.launch;
       const running = !!(launch && ['starting', 'running', 'stopping'].includes(launch.state));
       return {running, stopping: !!(launch && launch.state === 'stopping'), ready: !!(s && s.ready), state: this.stateOf(id), launch,
@@ -629,10 +629,9 @@
     },
     async launchFinal() {
       const c = this.form.combined;
-      const options = {seed_mode: 'random', drones: 3, detector: true, mode: c.search === 'full' ? 'explore' : c.search === 'rooms' ? 'rooms' : 'explore',
+      const options = {seed_mode: 'random', drones: 3, detector: true, mode: 'explore',
         full_search: c.search === 'full', target_difficulty: c.target_difficulty || 'easy', min_targets: Number(c.min_targets || 3),
         extra_target_chance: 0, ...this.slowOption('combined')};
-      if (c.fleet_plan) options.fleet_plan = c.fleet_plan;
       if (this.busy) return;
       this.busy = true; this.messages.home = 'Generating the building and starting the fleet…'; root.MCApp.render();
       try {
@@ -643,22 +642,11 @@
       } catch (error) { this.messages.home = `Not started: ${error.message}`; this.busy = false; root.MCApp.render(); }
       this.refresh();
     },
-    async loadPlans() {      // James's evolved fleet plans: the final mission flies the best 3-drone one by default
-      if (this.plans) return;
-      try {
-        const e = await fetch('/api/evolution', {cache: 'no-store'});
-        this.plans = e.ok ? (await e.json()).filter((p) => p.state === 'finished') : [];
-      } catch (error) { this.plans = []; }
-      if (this.form.combined.fleet_plan === undefined) {
-        const best = this.plans.filter((p) => p.config && p.config.drones === 3).sort((a, b) => a.best_val - b.best_val)[0];
-        this.form.combined.fleet_plan = best ? best.id : '';
-      }
-    },
-
     // ---------- Pages ----------
     viewDemo(name) {
       const views = {world: this.viewWorld, vision: this.viewVision, search: this.viewSearch, slam: this.viewSlam, px4: this.viewPx4,
-        strategy: this.viewStrategy, combined: this.viewCombined, coordination: () => root.MCCoordination.view(this)};
+        strategy: this.viewStrategy, combined: this.viewCombined, coordination: () => root.MCCoordination.view(),
+        'fleet-replays': () => root.MCCoordination.viewSaved(this)};
       if (!views[name]) return h('div', {}, h('h1', {}, 'Unknown demo'));
       return views[name].call(this);
     },
@@ -913,11 +901,11 @@
 
     viewStrategy() {
       const lab = root.MCLab;
-      return h('div', {}, h('div', {class: 'head-row'}, h('h1', {}, 'James · Strategy Race'), chip(this.served() ? 'Ready (Python)' : 'Replays only', this.served() ? 'live' : 'neutral')),
-        h('p', {class: 'muted'}, 'Runs strategy_search through strategy_jobs.StrategyJobs (mock missions in Python, no ROS). The optimiser seed drives breeding; the development and validation timing seeds choose the scenario variants.'),
+      return h('div', {}, h('div', {class: 'head-row'}, h('h1', {}, 'James · Strategy Race'), chip(this.served() ? 'Saved runs' : 'Replays only', this.served() ? 'live' : 'neutral')),
+        h('p', {class: 'muted'}, 'Open a saved strategy experiment to replay its missions and compare the results.'),
         h('div', {class: 'chips'}, h('a', {class: 'btn primary', href: '#/all', style: 'text-decoration:none'}, 'Open race lanes (role and task timeline)'),
           h('a', {class: 'btn', href: '#/opt', style: 'text-decoration:none'}, 'Race results and promotion')),
-        lab ? lab.panel(true) : null);
+        lab ? lab.panel() : null);
     },
 
     viewCombined() {
@@ -925,12 +913,8 @@
       const launch = s && s.launch; const live = launch && ['starting', 'running'].includes(launch.state);
       const seedRadio = (mode, label) => { const input = h('input', {type: 'radio', name: 'combined_seed', value: mode, onchange: () => { c.seed_mode = mode; root.MCApp.render(); }}); input.checked = c.seed_mode === mode; return h('label', {class: 'toggle'}, input, label); };
       const missionOptions = () => {
-        const text = (c.rooms || 'all').trim();
-        const rooms = text.toLowerCase() === 'all' ? 'all' : text.split(',').map((r) => r.trim()).filter(Boolean);
         const o = {seed_mode: c.seed_mode, drones: Number(c.drones), detector: !!c.detector, ...this.slowOption('combined'),
-          mode: c.search === 'rooms' ? 'rooms' : 'explore', full_search: c.search === 'full'};
-        if (c.search === 'rooms') o.rooms = rooms;
-        if (c.fleet_plan) o.fleet_plan = c.fleet_plan;
+          mode: 'explore', full_search: c.search === 'full'};
         if (c.seed_mode === 'explicit') o.seed = Number(c.seed);
         return o;
       };
@@ -939,21 +923,12 @@
         h('h2', {}, 'Mission settings'),
         h('div', {class: 'form-grid'},
           h('label', {class: 'field'}, 'Mission', (() => {
-            const choices = [['targets', 'Find hidden targets'], ['full', 'Full search'], ['rooms', 'Known floor plan']];
+            const choices = [['targets', 'Find hidden targets'], ['full', 'Full search']];
             const select = h('select', {id: 'combined-mission-mode', 'aria-label': 'Mission', onchange: () => { c.search = select.value; root.MCApp.render(); }},
               choices.map(([value, label]) => new Option(label, value, false, c.search === value)));
             return select;
           })()),
-          this.field('combined', 'drones', 'Drones', {options: [1, 3], number: true}),
-          c.search === 'rooms' ? this.field('combined', 'rooms', 'Rooms', {placeholder: 'All, or a comma-separated list'}) : null,
-          h('label', {class: 'field'}, 'Fleet plan', (() => {
-            const select = h('select', {'aria-label': 'Fleet plan', onchange: () => { c.fleet_plan = select.value; }},
-              new Option('Default roles and profiles', ''),
-              (this.plans || []).map((plan) => new Option(
-                `${plan.id.slice(0, 8)} · ${plan.config.drones} drones · score ${plan.best_val}`,
-                plan.id, false, plan.id === c.fleet_plan)));
-            return select;
-          })())),
+          this.field('combined', 'drones', 'Drones', {options: [1, 3], number: true})),
         h('div', {class: 'chips', role: 'radiogroup', 'aria-label': 'World seed'},
           seedRadio('random', 'Fresh random world'), seedRadio('explicit', 'Fixed seed'),
           c.seed_mode === 'explicit' ? this.field('combined', 'seed', 'Seed', {type: 'number', min: '0'}) : null),

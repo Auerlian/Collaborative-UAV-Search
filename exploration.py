@@ -37,8 +37,11 @@ FLOWN_CLEAR_M = 0.2            # (sanity floor for the door centre lines below)
 # 0.39 m; + 0.15 m margin; + 0.05 m from a cell centre to its face), except along a door's centre line, flown square.
 # Before: routes could pass 0.3 m from a wall and goals could sit in doorways; 7 of 10 drones lost on 2026-11-25
 # touched a wall or a door jamb that way (Gazebo runs 100651, 103611, 114655).
-CLEAR_SAFE_M = 0.6
-UNKNOWN_CLEAR_M = 0.6          # an unmapped wall is unknown, not free (run 103611: a goal 0.15 m from an unseen wall)
+# Sized for the 0.6x drones Ahmad's stack flies (x500_06: rotor tips reach 0.24 m, so 0.24 + 0.15 + 0.05 = 0.45 m).
+# 0.6 m (sized for the full X500) kept them out of rooms seen through a 1.0 m doorway: on the small test building
+# (1 Dec, seed 303) the mission ended with the kitchen and bedroom unreachable and 0/3 targets found.
+CLEAR_SAFE_M = 0.45
+UNKNOWN_CLEAR_M = 0.45         # an unmapped wall is unknown, not free (run 103611: a goal 0.15 m from an unseen wall)
 DOOR_FLY_WIDTH_M = (0.9, 1.5)  # a doorway (from the lidar's wall hits) this wide gets a centre line the drones may fly
 DOOR_LINE_M = 0.9              # the centre line runs this far either side of the door ...
 DOOR_LINE_MAX_M = 2.0          # ... and on through space the lidar saw empty straight ahead (the room beyond is often
@@ -60,7 +63,7 @@ NEAR_FURNITURE_M = 0.6         # fly higher (RAISED_ALTITUDE_M) this close to fu
 NEAR_HANGING_M = 0.8           # ... unless something hangs this close (the rotors would reach it)
 RAISED_ALTITUDE_M = 1.3
 FRONTIER_GOAL_M = 1.2          # a frontier's goal is the safe cell nearest its middle within this distance
-CLEAR_GOOD_M = 0.6             # below this clearance a route is narrow (a doorway): slow, one drone at a time
+CLEAR_GOOD_M = 0.45            # below this clearance a route is narrow (a doorway): slow, one drone at a time
 PASS_CLEAR_M = 1.0             # below this two drones cannot pass each other (2.0 m corridors; X500 0.78 m across,
                                # drone_flight keeps teammates 1 m apart): single file (Gazebo run 092205: two drones
                                # met head-on in a corridor, hovered face to face for 70 s and collided)
@@ -72,11 +75,11 @@ CAM_NEAR_M, CAM_FAR_M = 1.3, 4.0   # floor the camera sees from 1.15 m (mount pi
 CAM_HALF_FOV = 0.55            # rad (the camera's 1.2 rad, less a margin at the edges)
 CAM_YAWS = 16                  # viewpoint headings tried
 VIEW_SPACING_M = 0.6           # viewpoint candidates on this lattice
-VIEW_CLEARANCE_M = 0.6
+VIEW_CLEARANCE_M = 0.45
 MIN_GAIN_M2 = 0.6              # a viewpoint must show at least this much unsearched floor
 VIEW_CANDIDATES = 150          # viewpoints tried per decision: the nearest ones (CPU)
 MAX_LEG_M = 3.0                # legs are replanned at every waypoint with the map seen since
-GHOST_M = 0.55                 # new OctoMap cells this close to a drone are the drone (X500 reach 0.39 m + a cell)
+GHOST_M = 0.4                  # new OctoMap cells this close to a drone are the drone (0.6x reach 0.24 m + a cell)
 GOAL_SNAP_M = 0.5              # a goal no longer flyable is moved to the nearest flyable cell this close
 DOOR_STANDOFF_M = (0.8, 0.6, 0.45)   # a doorway is flown square: from this far in front of its centre straight
                                # through to as far behind (the room mission's door legs). Gazebo run 100651: two
@@ -498,7 +501,10 @@ class ExploreMap:
         lines = np.zeros_like(free)
         safe = self.safe(d)
         doors = []
-        labels, n = ndimage.label(narrow, structure=np.ones((3, 3), bool))
+        # A corridor and several doorways can form one connected narrow region. Pick local clearance peaks,
+        # rather than a single maximum for the entire region, so each doorway can get its own centre line.
+        peaks = narrow & (clearance == ndimage.maximum_filter(np.where(narrow, clearance, 0.0), size=7, mode='constant'))
+        labels, n = ndimage.label(peaks, structure=np.ones((3, 3), bool))
         if n:
             middle = ndimage.maximum_position(clearance, labels, index=np.arange(1, n + 1))
             for cell in middle:
@@ -506,6 +512,8 @@ class ExploreMap:
                 if door is None or not DOOR_FLY_WIDTH_M[0] <= door[2] <= DOOR_FLY_WIDTH_M[1]:
                     continue
                 centre, normal, _ = door
+                if any(np.linalg.norm(centre - previous) < 0.35 for previous, _ in doors):
+                    continue
                 doors.append((centre, normal))
                 side = np.array([-normal[1], normal[0]])
                 for sign in (1.0, -1.0):
@@ -780,6 +788,34 @@ class ExploreMap:
                            key=lambda name: -RISK_LEVEL[next(k for k, v in RISK_KINDS.items() if v == name)])
             altitude = RAISED_ALTITUDE_M if r['raise'][ci, cj].any() and not r['hold'][ci, cj].any() else None
             return {'level': level, 'kinds': kinds, 'speed': RISK_SPEED_MPS.get(level), 'altitude': altitude}
+
+    def waiting_spot(self, here, clear_of, *, radius=1.5, gap=1.2):
+        """Find a nearby low-risk place to pull aside, through seen free space."""
+        with self.lock:
+            safe = self.safe()
+            risks = self.risk()['level']
+            start = self.cell(here)
+            if not self.inside(start):
+                return None
+            choices = []
+            r = math.ceil(radius / RES)
+            for i in range(max(0, start[0] - r), min(safe.shape[0], start[0] + r + 1)):
+                for j in range(max(0, start[1] - r), min(safe.shape[1], start[1] + r + 1)):
+                    if not safe[i, j] or risks[i, j] > 1:
+                        continue
+                    point = self.centre((i, j))
+                    distance = math.dist(here, point)
+                    if 0.25 <= distance <= radius and all(math.dist(point, p) >= gap for p in clear_of):
+                        choices.append((risks[i, j], distance, point))
+            for _, distance, point in sorted(choices):
+                steps = math.ceil(distance / (RES / 2))
+                leg = [tuple(a + (b - a) * k / steps for a, b in zip(here, point)) for k in range(1, steps + 1)]
+                # If we're already in the way, allow a retreat that only increases separation.
+                if all(self.inside(c) and safe[c] for c in map(self.cell, leg)) and all(
+                        math.dist(q, p) + 1e-6 >= min(gap, math.dist(here, p))
+                        for q in leg for p in clear_of):
+                    return point
+            return None
 
     def risk_stats(self) -> dict:
         """Zones (connected areas) per level and their areas, for Mission Control."""

@@ -2,7 +2,7 @@
 
 Needs the optional Playwright package with Chromium (pip install playwright;
 playwright install chromium). The tests are skipped when it is missing. They use
-the labelled viewer fixture and the feature-7 mock races; no ROS or Gazebo.
+the labelled viewer fixture and saved strategy records; no ROS or Gazebo.
 """
 from __future__ import annotations
 
@@ -25,11 +25,6 @@ except ImportError:  # pragma: no cover - optional tool
 
 ROOT = Path(__file__).resolve().parent
 GL_ARGS = ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
-SMALL = {"generations": 2, "population": 4}
-LONG = {"generations": 10, "population": 12, "development": ["nominal", "blocked", "offline"],
-        "development_seeds": [0, 101, 7, 9]}
-
-
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -68,9 +63,6 @@ class BrowserJourneys(unittest.TestCase):
 
     @classmethod
     def stop_server(cls):
-        cls.server.jobs.stop()
-        if cls.server.jobs.worker_thread is not None:
-            cls.server.jobs.worker_thread.join(timeout=10)
         cls.server.shutdown()
         cls.server.server_close()
         cls.thread.join()
@@ -110,20 +102,15 @@ class BrowserJourneys(unittest.TestCase):
     def view_text(self) -> str:
         return self.page.inner_text("#view")
 
-    def start_run(self, config: dict) -> str:
-        return self.page.evaluate("""async (config) => {
-          const r = await fetch('/api/runs', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Lab-Token': MCLab.token},
-            body: JSON.stringify({config})}); return (await r.json()).id; }""", config)
+    def save_run(self, run_id):
+        race = json.loads((ROOT / "viewer_fixtures" / "clearance-race-demo.json").read_text())
+        lanes = race["lanes"]
+        record = {"format": "strategy-race-v1", "id": run_id, "run_id": run_id,
+                  "status": "complete", "config": {"seed": 0}, "candidates": [],
+                  "generation_replays": [{"generation": 0, "lanes": lanes}]}
+        (self.runs / f"{run_id}.json").write_text(json.dumps(record))
+        return run_id
 
-    def wait_run(self, run_id: str, status: str = "complete"):
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            if self.server.jobs.current and self.server.jobs.current["id"] == run_id and self.server.jobs.current["status"] == status:
-                return
-            time.sleep(0.05)
-        self.fail(f"run {run_id} did not reach {status}")
-
-    # ---------- journeys ----------
     def test_all_simulations_switcher_and_return(self):
         self.open("?recording=fixture-four-room")
         cards = self.page.locator("article.card")
@@ -332,10 +319,8 @@ class BrowserJourneys(unittest.TestCase):
 
     def test_late_response_cannot_replace_selection(self):
         self.open()
-        first = self.start_run({"generations": 0, "population": 3})
-        self.wait_run(first)
-        second = self.start_run({"generations": 0, "population": 3, "seed": 9})
-        self.wait_run(second)
+        first = self.save_run("11" * 16)
+        second = self.save_run("22" * 16)
         self.page.route(f"**/api/runs/{first}", lambda route: (time.sleep(1.2), route.continue_()))
         self.page.evaluate("(id) => { MCLab.openSaved(id); }", first)
         self.page.wait_for_timeout(100)
@@ -344,52 +329,16 @@ class BrowserJourneys(unittest.TestCase):
         self.assertEqual(self.page.evaluate("MCApp.state.dataset.runId"), second)
         self.page.unroute(f"**/api/runs/{first}")
 
-    def test_live_job_generation_switch_stop_and_partial_save(self):
-        self.open()
-        run_id = self.start_run(SMALL)
-        self.page.evaluate("(id) => MCLab.openSaved(id)", run_id)
-        self.wait_run(run_id)
-        self.page.wait_for_function("MCApp.state.dataset.record.status === 'complete'", timeout=20000)
-        self.assertIn("Experiment complete", self.page.inner_text("#job-chip"))
-        self.go("#/s/g2-leader/uav/uav-1/status")
-        self.page.select_option("#generation", "1")
-        self.page.wait_for_timeout(300)
-        self.assertTrue(self.page.url.endswith("#/s/g1-leader/uav/uav-1/status"))  # Same lane, new generation.
-        self.go("#/opt")
-        opt = self.view_text()
-        self.assertIn("Order from the feature-7 rank function", opt)
-        self.assertIn("Recorded decision", opt)
-        # Long job: stop is pending, duplicate launch is refused, partial run is saved.
-        long_id = self.start_run(LONG)
-        self.page.evaluate("(id) => MCLab.openSaved(id)", long_id)
-        self.page.wait_for_selector("#stop-experiment:not([hidden])", timeout=10000)
-        self.page.click("#stop-experiment")
-        self.assertTrue(self.page.is_disabled("#stop-experiment"))
-        self.assertIn("not a mission abort", self.page.inner_text("[data-banner=stopping]"))
-        self.wait_run(long_id, "stopped")
-        self.page.wait_for_selector("[data-banner=stopped]", timeout=10000)
-        self.assertIn("no UAV mission abort was sent", self.page.inner_text("[data-banner=stopped]"))
-        self.assertIn("partial run saved", self.page.inner_text("#job-chip"))
-        self.assertTrue((self.runs / f"{long_id}.json").is_file())
-
     def test_server_loss_and_restart(self):
         self.allowed = ("ERR_CONNECTION_REFUSED", "ERR_EMPTY_RESPONSE", "status of 404")
         self.open("?recording=fixture-four-room", "#/s/handoff/overview")
-        run_id = self.start_run(LONG)
-        self.page.evaluate("(id) => MCLab.track(id, false)", run_id)
-        self.page.wait_for_selector("#stop-experiment:not([hidden])", timeout=10000)
         type(self).stop_server()
-        self.page.wait_for_selector("[data-banner=interrupted]", timeout=10000)
-        self.assertIn("Server interrupted", self.page.inner_text("#connection"))
-        self.assertIn("Job status unknown", self.page.inner_text("#job-chip"))
-        self.assertTrue(self.page.is_hidden("#stop-experiment"))
-        self.assertIn("Teammate handoff", self.view_text())  # Last valid view kept.
-        (self.runs / f"{run_id}.json").unlink(missing_ok=True)  # The stopped job's save, as if it never happened.
-        type(self).start_server()
-        self.page.wait_for_selector("[data-banner=restart]", timeout=10000)
-        self.assertIn("not on the restarted server", self.page.inner_text("[data-banner=restart]"))
-        self.assertIn("Server connected", self.page.inner_text("#connection"))
-        self.assertIn("lost", self.page.inner_text("#job-chip"))
+        try:
+            self.page.wait_for_selector("[data-banner=interrupted]", timeout=10000)
+            self.assertIn("Teammate handoff", self.view_text())
+        finally:
+            type(self).start_server()
+        self.page.wait_for_function("MCApp.state.connection.state === 'connected'", timeout=10000)
 
     def test_lifecycle_states(self):
         self.open("?recording=fixture-four-room", "#/s/handoff/overview")
@@ -452,8 +401,7 @@ class BrowserJourneys(unittest.TestCase):
 
     def test_export_current_run(self):
         self.open()
-        run_id = self.start_run({"generations": 0, "population": 3})
-        self.wait_run(run_id)
+        run_id = self.save_run("33" * 16)
         self.page.evaluate("(id) => MCLab.openSaved(id)", run_id)
         self.page.wait_for_function("MCApp.state.dataset && MCApp.state.dataset.runId !== null")
         with self.page.expect_download() as info:
@@ -519,7 +467,7 @@ class BrowserJourneys(unittest.TestCase):
         self.assertTrue(self.page.url.endswith("#/all"))
         self.assertIn("All simulations", self.view_text())
 
-    def test_world_preview_generate_and_strategy_seeds(self):
+    def test_world_preview_and_generate(self):
         self.open(route="#/demo/world")
         self.page.click("text=Explicit seed")
         self.page.fill("label:has-text('Seed') >> input[type=number]", "4242")
@@ -532,11 +480,10 @@ class BrowserJourneys(unittest.TestCase):
         self.page.wait_for_timeout(2200)
         self.assertIn("4242 (explicit)", self.view_text())
         self.assertIn("world-seed4242.sdf", self.view_text())
-        self.go("#/demo/strategy")
-        text = self.view_text()
-        self.assertIn("Optimiser seed (breeding and random candidates)", text)
-        self.assertIn("Development scenario seeds", text)
-        self.assertIn("Validation scenario seeds", text)
+    def test_strategy_page_opens_saved_runs(self):
+        self.open(route="#/demo/strategy")
+        self.assertIn("Saved runs and recordings", self.view_text())
+        self.assertEqual(self.page.locator("text=Start a strategy experiment").count(), 0)
 
     def test_narrow_drawer_and_keyboard(self):
         self.page.set_viewport_size({"width": 390, "height": 844})

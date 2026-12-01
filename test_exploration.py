@@ -65,13 +65,15 @@ class ExploreMapTest(unittest.TestCase):
         self.assertTrue(fronts, 'the doorway to the unseen room should lead to a frontier')
         goal = max(fronts, key=lambda f: f['cells'])['xy']
         self.assertGreater(goal[0], 6.0, f'frontiers: {fronts}')      # beyond the door, in the wedge seen through it
-        # Seen only as a narrow wedge through the door, it is not safe to fly yet: the nearest safe place towards it
-        # is in front of the door, on its centre line. From there the drone sees the room, and the route opens.
+        # Seen only as a wedge through the door, only that wedge is safe to fly: the nearest safe place towards the
+        # frontier is on the door's centre line, at most as far as the seen wedge is wide enough for a 0.6x drone
+        # (CLEAR_SAFE_M from unseen space). From there the drone sees the room, and the route opens.
         near, _ = self.m.nearest_reachable(self.m.costs_from((2.0, 2.0)), goal)
         self.assertLess(abs(near[1] - 2.0), 0.15, near)
-        self.assertTrue(4.0 < near[0] < 5.6, near)
+        self.assertTrue(4.0 < near[0] < 9.0, near)
         sense(self.m, self.world, near)
-        goal = max(self.m.frontiers(), key=lambda f: f['cells'])['xy']
+        fronts = self.m.frontiers()                    # from inside the wedge the room may be seen whole: no frontier
+        goal = max(fronts, key=lambda f: f['cells'])['xy'] if fronts else goal
         route = self.m.route(self.m.costs_from((2.0, 2.0)), goal)
         self.assertIsNotNone(route, self.m.why)
         self.assertGreater(goal[0], 6.0)

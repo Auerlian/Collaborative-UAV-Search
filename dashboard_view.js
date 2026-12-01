@@ -52,7 +52,7 @@
   const App = {
     state: {
       dataset: null, route: {view: 'all'}, times: {}, playing: false, speed: 1, timer: null,
-      connection: {state: 'starting', text: 'Starting', tone: 'neutral'}, job: null, banners: new Map(),
+      connection: {state: 'starting', text: 'Starting', tone: 'neutral'}, banners: new Map(),
       selection: null, liveFollow: true, filters: {tasks: 'all', risks: 'active', eventType: '', eventUav: ''},
       lastArea: 'overview', payloadUrls: new Map(), previews: new Map(),
     },
@@ -104,7 +104,7 @@
     onRoute() {
       const previous = this.state.route;
       if (['#/demo/coordination/optimiser', '#/home/coordination-optimiser'].includes(location.hash)) {
-        history.replaceState(null, '', '#/demo/coordination');
+        history.replaceState(null, '', '#/demo/fleet-replays');
       }
       this.state.route = this.parse(location.hash);
       this.toggleSwitcher(false);
@@ -184,7 +184,6 @@
       this.render();
     },
     setConnection(connection) { this.state.connection = connection; this.renderTop(); this.renderBanners(); },
-    setJob(job) { this.state.job = job; this.renderTop(); this.renderBanners(); if (this.state.route.view === 'all' || this.state.route.area === 'optimisation') this.render(); },
     banner(key, value) { if (value) this.state.banners.set(key, value); else this.state.banners.delete(key); this.renderBanners(); },
 
     payloadUrl(dataset, name) {
@@ -309,7 +308,7 @@
     },
 
     renderTop() {
-      const ds = this.state.dataset; const c = this.state.connection; const job = this.state.job;
+      const ds = this.state.dataset; const c = this.state.connection;
       $('data-title').textContent = ds ? ds.title : 'No mission data loaded';
       const badge = $('source-badge');
       badge.hidden = !ds;
@@ -322,18 +321,6 @@
       const conn = $('connection');
       conn.className = `chip tone-${c.tone}`;
       conn.replaceChildren(h('span', {class: 'dot'}), h('span', {}, c.text));
-      const jobChip = $('job-chip');
-      jobChip.hidden = !job;
-      if (job) {
-        const tone = job.unknown ? 'warn' : job.status === 'running' ? (job.stopRequested ? 'warn' : 'live') : job.status === 'error' ? 'bad' : 'neutral';
-        jobChip.className = `chip tone-${tone}`;
-        jobChip.replaceChildren(h('span', {class: 'dot'}), h('span', {}, job.label));
-      }
-      const stop = $('stop-experiment');
-      stop.hidden = !job || job.unknown || job.status !== 'running';
-      stop.disabled = !!(job && (job.stopRequested || c.state !== 'connected'));
-      stop.textContent = job && job.stopRequested ? 'Stop requested…' : 'Stop experiment';
-      stop.title = c.state !== 'connected' ? 'Job status unavailable while the server is unreachable' : 'Cancel the Python experiment job. This is not a UAV mission abort.';
       const group = this.activeGroup();
       const clock = $('clock');
       clock.hidden = !group;
@@ -458,10 +445,9 @@
     },
 
     experimentSummary(ds) {
-      const r = ds.record; const job = this.state.job;
-      const live = job && !job.unknown && job.id === ds.runId && r.status === 'running';
+      const r = ds.record;
       return h('div', {class: 'panel', style: 'margin-bottom:14px'},
-        h('div', {class: 'head-row'}, h('h2', {}, live ? 'Experiment running' : `Experiment ${D.text(r.status, 30)}`),
+        h('div', {class: 'head-row'}, h('h2', {}, `Experiment ${D.text(r.status, 30)}`),
           h('a', {href: '#/opt'}, 'Open optimisation results →')),
         h('div', {class: 'stats'},
           h('div', {class: 'stat'}, h('b', {}, `${(r.generations || []).length} / ${(r.config && r.config.generations + 1) || '—'}`), 'generations logged'),
@@ -863,7 +849,7 @@
       if (!ds) return h('div', {}, head, h('p', {}, 'Load an experiment first.'));
       if (ds.kind === 'legacy-race') return h('div', {}, head, legacyOptimisation(ds.record));
       if (ds.kind !== 'strategy') return h('div', {}, head, h('div', {class: 'empty'}, h('strong', {}, 'No optimisation in this source'), h('span', {}, 'This recording has mission events only. Optimisation results come from strategy-race-v1 experiments.')));
-      const r = ds.record; const job = this.state.job;
+      const r = ds.record;
       const ranking = Array.isArray(r.ranking) ? r.ranking : null;
       const byId = new Map(r.candidates.map((c) => [c.id, c]));
       const ordered = ranking ? ranking.map((id) => byId.get(id)).filter(Boolean) : r.candidates;
@@ -879,9 +865,8 @@
       while (current && !seen.has(current.id) && lineage.length < 12) { seen.add(current.id); lineage.unshift(current.id); current = (current.parents || []).length ? byId.get(current.parents[0]) : null; }
       const replayButtons = (r.generation_replays || []).map((g) => h('button', {class: 'btn small', type: 'button', 'aria-pressed': ds.generation === g.generation ? 'true' : 'false',
         onclick: () => { this.setGeneration(g.generation); this.go('#/all'); }}, `Replay generation ${g.generation}`));
-      const live = job && !job.unknown && job.id === ds.runId && r.status === 'running';
       return h('div', {}, head,
-        h('p', {class: 'muted'}, `${ds.title} · status ${D.text(r.status, 30)}${live ? ' (live job)' : ''} · generation ${(r.generations || []).length ? r.generations[r.generations.length - 1].generation : '—'} of ${r.config ? r.config.generations : '—'} · population ${r.config ? r.config.population : '—'} · ${r.races_run} mock races`),
+        h('p', {class: 'muted'}, `${ds.title} · status ${D.text(r.status, 30)} · generation ${(r.generations || []).length ? r.generations[r.generations.length - 1].generation : '—'} of ${r.config ? r.config.generations : '—'} · population ${r.config ? r.config.population : '—'} · ${r.races_run} mock races`),
         r.status === 'running' && !(r.generations || []).length ? h('div', {class: 'notice info'}, h('div', {}, h('strong', {}, 'Evaluating candidates'), h('span', {}, 'No generation has been logged yet.'))) : null,
         h('div', {class: 'grid-2'},
           h('section', {class: 'panel table-wrap'}, h('h2', {}, 'Candidates'),

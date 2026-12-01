@@ -333,6 +333,13 @@ def main(argv=None) -> int:
                     rid, label = room_at(where[:2]) if where else (None, None)
                     md = (mission.get('drones') or {}).get(name) or {}
                     cd = (mc.get('drones') or {}).get(name) or {}
+                    state = cd.get('state')
+                    if md.get('crashed'):
+                        state = 'lost'
+                    elif md.get('landed'):
+                        state = 'landed'
+                    elif state is None and md.get('airborne'):
+                        state = 'flying'
                     drones[name] = {
                         'truth': [round(v, 3) for v in g] if g else None,
                         'nav': [round(v, 3) for v in p] if p else None,
@@ -340,8 +347,8 @@ def main(argv=None) -> int:
                         'room': rid, 'room_label': label,
                         'task': md.get('task'), 'task_label': labels.get(md.get('task')),
                         'job': md.get('job'), 'leg': md.get('leg'), 'legs': md.get('legs'), 'goal': md.get('goal'),
-                        'role': cd.get('role'), 'profile': cd.get('profile_name'), 'battery': cd.get('battery'),
-                        'state': cd.get('state'),
+                        'role': md.get('role') or cd.get('role'), 'profile': cd.get('profile_name'), 'battery': cd.get('battery'),
+                        'state': state,
                         # the mapped risk zone it is in, and what mission control allows on its leg
                         'zone': md.get('zone'), 'zone_level': md.get('zone_level'), 'leg_speed': md.get('leg_speed'),
                         'altitude': md.get('altitude'), 'leg_zones': md.get('leg_zones'),

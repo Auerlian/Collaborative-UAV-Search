@@ -306,55 +306,16 @@ while True:
         self.assertEqual(ml.descendants(10, table), {(11, 101), (12, 102), (14, 104)})
         self.assertEqual(ml.descendants(13, table), set())
 
-    def test_combined_mission_deploys_an_evolved_fleet_plan(self):
-        import fleet_sim as fs
-        px4 = self.runs / "PX4-Autopilot"
-        (px4 / "Tools" / "simulation" / "gz").mkdir(parents=True, exist_ok=True)
-        plan = fs.fixed_plan([("explorer", fs.RiskProfile(0.6, 0.3, 1.2, 1, 0.15))] * 3)
-        (self.runs / "evolution").mkdir(exist_ok=True)
-        run_id = "ab" * 16
-        record = {"state": "finished", "config": {"hazards": "some"}, "created": 1.0,
-                  "best": {"plan": plan.to_dict(), "val": {"score": 700.0}}}
-        (self.runs / "evolution" / f"{run_id}.json").write_text(json.dumps(record))
-        options = {"px4_dir": str(px4), "seed_mode": "explicit", "seed": 3, "fleet_plan": run_id}
-        with mock.patch.object(ml, "software_rendering", return_value=True):
-            out = ml.combined_plan("mission", options, self.runs)
-        step = next(st for st in out["steps"] if st.name == "room_mission")
-        deployment = Path(step.argv[step.argv.index("--deployment") + 1])
-        self.assertEqual(json.loads(deployment.read_text())["plan"], plan.to_dict())
-        self.assertIs(json.loads(deployment.read_text())["simulated_failures"], False)   # a full map run by default
-        with mock.patch.object(ml, "software_rendering", return_value=True):
-            dice = ml.combined_plan("mission", {**options, "simulated_failures": True}, self.runs)
-        dice_step = next(st for st in dice["steps"] if st.name == "room_mission")
-        dice_file = Path(dice_step.argv[dice_step.argv.index("--deployment") + 1])
-        self.assertIs(json.loads(dice_file.read_text())["simulated_failures"], True)
-        self.assertEqual(out["record"]["fleet_plan"], run_id)
-        fleet = next(st for st in out["steps"] if st.name == "px4_fleet")
-        self.assertEqual(fleet.argv[fleet.argv.index("--px4-dir") + 1], str(px4.resolve()))   # not the mission folder
-        for bad, why in (("not-an-id", "run ID"), ("cd" * 16, "not saved")):
-            with self.assertRaises(ml.LaunchError) as error:
-                ml.combined_plan("mission", {**options, "fleet_plan": bad}, self.runs)
-            self.assertIn(why, str(error.exception))
-        with self.assertRaises(ml.LaunchError):     # a 3-drone plan cannot fly one drone
-            ml.combined_plan("mission", {**options, "drones": 1}, self.runs)
-        with mock.patch.object(ml, "software_rendering", return_value=True):   # no plan: the fixed mission as before
-            plain = ml.combined_plan("mission", {k: v for k, v in options.items() if k != "fleet_plan"}, self.runs)
-        self.assertNotIn("--deployment", next(st for st in plain["steps"] if st.name == "room_mission").argv)
-
-    def test_combined_mission_adds_the_room_search_runner(self):
+    def test_combined_mission_starts_exploration(self):
         px4 = self.runs / "PX4-Autopilot"
         (px4 / "Tools" / "simulation" / "gz").mkdir(parents=True, exist_ok=True)
         with mock.patch.object(ml, "software_rendering", return_value=True):
-            plan = ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "seed_mode": "explicit", "seed": 5,
-                                                "rooms": ["bedroom", "kitchen 2", 7]}, self.runs)
+            plan = ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "seed_mode": "explicit", "seed": 5}, self.runs)
             names = [step.name for step in plan["steps"]]
             self.assertEqual(names[-4:], ["rviz", "room_mission", "live_feed", "target_detector"])
             mission = next(s.argv for s in plan["steps"] if s.name == "room_mission")
             self.assertEqual(mission[mission.index("--mode") + 1], "explore")     # the default: an unknown building
             self.assertNotIn("--full-search", mission)
-            rooms = ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "seed_mode": "explicit", "seed": 5,
-                                                 "mode": "rooms", "rooms": ["bedroom", "kitchen 2", 7]}, self.runs)
-            mission = next(s.argv for s in rooms["steps"] if s.name == "room_mission")
             full = ml.combined_plan("mission", {"drones": 3, "px4_dir": str(px4), "full_search": True}, self.runs)
             self.assertIn("--full-search", next(s.argv for s in full["steps"] if s.name == "room_mission"))
             with self.assertRaises(ml.LaunchError):       # no detector: nothing would ever end the mission
@@ -368,7 +329,7 @@ while True:
                                      self.runs)
             self.assertNotIn("target_detector", [step.name for step in quiet["steps"]])
             self.assertEqual(mission[:2], ["python3", "room_mission_node.py"])
-            self.assertEqual(mission[mission.index("--rooms") + 1], "bedroom,kitchen 2,7")
+            self.assertNotIn("--rooms", mission)
             self.assertEqual(mission[mission.index("--drones") + 1], "3")
             fleet = next(s.argv for s in plan["steps"] if s.name == "px4_fleet")
             self.assertIn("--no-gui", fleet)                  # headless by default on a slow machine
@@ -380,9 +341,8 @@ while True:
             names = [c.name for c in ml.combined_checks("mission", {"px4_dir": str(px4)})]
             self.assertIn("Room-search mission node", names)
             self.assertIn("Graphical desktop", names)         # RViz needs the desktop
-        for bad in ("bedroom", ["x;rm -rf /"], list(range(13))):
-            with self.assertRaises(ml.LaunchError):
-                ml.combined_plan("mission", {"px4_dir": str(px4), "rooms": bad}, self.runs)
+        with self.assertRaisesRegex(ml.LaunchError, "exploration mode"):
+            ml.combined_plan("mission", {"px4_dir": str(px4), "mode": "rooms"}, self.runs)
         with self.assertRaises(ml.LaunchError):
             ml.combined_plan("setup", {"px4_dir": str(px4), "rooms": "all"}, self.runs)  # rooms only for a mission
 

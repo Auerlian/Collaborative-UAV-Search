@@ -1,9 +1,4 @@
-/* Fleet Coordination (James): evolve roles, tasks and risk profiles on test maps, then replay the best plan.
- *
- * Talks to mission_server.py: POST /api/evolution starts a run, GET /api/evolution/<id> follows it,
- * GET /api/evolution/<id>/replay?plan=..&seed=.. returns one traced mission for the replay.
- * Charts and the replay are drawn by hand (SVG and canvas): the page policy allows no outside scripts.
- */
+/* Replay saved fleet plans and compare their recorded results. */
 (function (root) {
   'use strict';
   const {h, kv, chip} = root.MCView;
@@ -13,7 +8,6 @@
     finder: 'Finder: searches rooms viewpoint by viewpoint', investigator: 'Investigator: goes to crashed drones, otherwise searches'};
   const ROOM_FILL = {unknown: '#e9e9e9', known: '#ffffff', searched: '#dcefe2'};
   const HAZARD_FILL = ['', 'rgba(255,170,0,0.25)', 'rgba(255,96,77,0.30)', 'rgba(194,45,26,0.38)'];
-  const DEFAULTS = {seed: 1, drones: 3, generations: 30, population: 32, dev_maps: 24, val_maps: 24, hazards: 'some', difficulty: 'medium'};
 
   const svg = (tag, attrs, ...children) => {
     const node = document.createElementNS(SVG, tag);
@@ -45,9 +39,8 @@
   const seconds = (v) => (v === null || v === undefined ? '—' : `${Math.round(v)} s`);
 
   const C = {
-    home: null, form: {...DEFAULTS}, runs: [], record: null, runId: null, loaded: false, timer: null, message: '',
+    home: null, runs: [], record: null, runId: null, loaded: false, message: '',
     replay: null, replayKey: '', plan: 'best', seed: null, t: 0, playing: false, speed: 30, frame: null, last: 0,
-    deployed: null, deployTimer: null, deployMessage: '', simulatedFailures: false,
 
     async get(path) { const r = await fetch(path, {cache: 'no-store'}); const d = await r.json(); if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`); return d; },
     rerender() { root.MCApp.render(); },
@@ -63,100 +56,8 @@
     async open(id) {
       this.runId = id; this.replay = null; this.replayKey = ''; this.plan = 'best';
       try { this.record = await this.get(`/api/evolution/${id}`); } catch (error) { this.message = error.message; }
-      this.follow();
       this.rerender();
     },
-    follow() {
-      clearTimeout(this.timer);
-      if (!this.record || this.record.state !== 'running') return;
-      this.timer = setTimeout(async () => {
-        try { this.record = await this.get(`/api/evolution/${this.runId}`); } catch (error) { this.message = error.message; }
-        if (this.record && this.record.state !== 'running') this.runs = await this.get('/api/evolution').catch(() => this.runs);
-        if (root.MCApp.state.route.demo === 'coordination') { this.rerender(); this.follow(); }
-      }, 800);
-    },
-    async start() {
-      const config = {};
-      for (const [k, v] of Object.entries(this.form)) config[k] = ['hazards', 'difficulty'].includes(k) ? v : Number(v);
-      try {
-        const out = await this.home.post('/api/evolution', {config});
-        this.message = ''; this.runs = await this.get('/api/evolution');
-        await this.open(out.id);
-      } catch (error) { this.message = `Not started: ${error.message}`; this.rerender(); }
-    },
-    async stop() {
-      try { await this.home.post('/api/evolution/stop', {}); this.message = 'Stopping after this generation…'; } catch (error) { this.message = error.message; }
-      this.rerender();
-    },
-
-    // ---------- deploy to Gazebo ----------
-    async deploy() {
-      const plan = this.record.best.plan;
-      try {
-        // Headless Gazebo and the light lidar: with the Gazebo window and full lidar, three PX4 drones overloaded the
-        // 4-core ThinkBook (load 24), SLAM poses went stale and goals failed. RViz shows the whole mission.
-        await this.home.post('/api/demos/combined/start', {action: 'mission', options: {fleet_plan: this.runId, drones: plan.drones.length, slow_machine: true, gazebo_gui: false, simulated_failures: this.simulatedFailures}});
-        this.deployMessage = 'Starting the world, three PX4 drones, SLAM and RViz. The mission node starts about 30 s after the drones.';
-      } catch (error) { this.deployMessage = `Not started: ${error.message}`; }
-      this.watchDeployment(); this.rerender();
-    },
-    async stopDeployment() {
-      try { await this.home.post('/api/demos/combined/stop', {}); this.deployMessage = 'Stopping the Combined mission…'; } catch (error) { this.deployMessage = error.message; }
-      this.rerender();
-    },
-    watchDeployment() {
-      clearTimeout(this.deployTimer);
-      const tick = async () => {
-        try { const r = await fetch('/api/demos/combined/log', {cache: 'no-store'}); this.deployed = r.ok ? await r.json() : null; } catch (error) { this.deployed = null; }
-        if (root.MCApp.state.route.demo === 'coordination') {
-          this.rerender();
-          const live = this.deployed && ['starting', 'running', 'stopping'].includes(this.deployed.launch.state);
-          this.deployTimer = setTimeout(tick, live ? 2000 : 10000);
-        }
-      };
-      tick();
-    },
-    deployPanel(rec) {
-      const plan = rec.best.plan; const d = this.deployed; const launch = d && d.launch;
-      const ours = d && d.result && d.result.fleet_plan === this.runId;
-      const live = launch && ['starting', 'running', 'stopping'].includes(launch.state);
-      const flyable = [1, 3].includes(plan.drones.length);
-      const mission = ours && d.result.mission; const mc = mission && mission.mission_control;
-      const names = profileNames(plan, rec.model);
-      return h('section', {class: 'panel'}, h('h2', {}, '6 · Deploy to Gazebo'),
-        h('p', {class: 'small'}, 'Runs the Combined mission (generated world, three PX4 drones, multi-drone SLAM, RViz; Gazebo headless with the light lidar so a laptop keeps up) with this plan as mission control: each drone starts on its evolved role and risk profile, and the rules change them during the mission.'),
-        h('ul', {class: 'small'},
-          h('li', {}, h('strong', {}, 'Applied in Gazebo: '), 'roles (explorers peek from doorways, finders search rooms, investigators fly to a failed drone), speeds per leg (transit speed between rooms and home, search speed between viewpoints, 0.3 m/s through doors), observation dwell, which rooms each drone may enter, flights home at the battery reserve, and every rule.'),
-          h('li', {}, h('strong', {}, 'Modelled, not physical: '), 'hazard rooms come from the same test-map layer for this world\'s seed (shaded in RViz); the battery uses the model the plan evolved in. Simulated failures in hazard rooms are off unless ticked below (a failed drone then holds position, out of the mission).'),
-          h('li', {}, h('strong', {}, 'Real crashes: '), 'a drone PX4 measures tipping over (over 60\u00b0 for 1 s), or that comes down below 0.4 m without being landed, is taken out of the mission and its room handed on; with investigation rules, the nearest drone flies to it.'),
-          h('li', {}, h('strong', {}, 'Not applied: '), 'clearance (the navigator\'s obstacle inflation is fixed so doorways stay passable), blocked doors, and target detection (the Combined mission measures rooms searched, not targets found).')),
-        h('label', {class: 'small', style: 'display:flex;gap:8px;align-items:center;margin:8px 0'},
-          h('input', {type: 'checkbox', checked: this.simulatedFailures, disabled: live, onchange: (e) => { this.simulatedFailures = e.target.checked; this.rerender(); }}),
-          'Simulated hazard failures (off: a full map run with every drone)'),
-        h('div', {class: 'chips'}, h('button', {class: 'btn primary', type: 'button', disabled: !this.home.served() || live || !flyable || rec.state !== 'finished', onclick: () => this.deploy()}, 'Deploy to Gazebo'),
-          h('button', {class: 'btn', type: 'button', disabled: !live, onclick: () => this.stopDeployment()}, 'Stop mission'),
-          h('a', {href: '#/demo/combined', class: 'btn', style: 'text-decoration:none'}, 'Combined Mission page')),
-        !flyable ? h('p', {class: 'small', role: 'alert'}, `The Combined mission flies 1 or 3 drones; this plan has ${plan.drones.length}.`) : null,
-        this.deployMessage ? h('p', {class: 'small', role: 'status'}, this.deployMessage) : null,
-        launch && !ours && live ? h('p', {class: 'small', role: 'alert'}, 'A Combined mission without this plan is running.') : null,
-        ours ? h('div', {}, h('p', {class: 'small'}, chip(launch.state, live ? 'live' : 'neutral'), ` ${launch.detail || ''}`,
-          mission ? ` · mission time ${Math.round(mission.t)} s${mission.finished ? ' · finished' : ''}` : ' · waiting for the mission node'),
-          mc ? h('div', {}, h('div', {class: 'fleet-cards'}, Object.entries(mc.drones).map(([uav, s]) => h('article', {class: 'fleet-card', style: `border-top:4px solid ${ROLE_COLOUR[s.role]}`},
-            h('div', {class: 'head-row'}, h('h3', {}, uav), chip(s.state, s.state === 'flying' ? 'live' : s.state === 'lost' ? 'bad' : 'neutral')),
-            h('p', {class: 'small', style: 'margin:2px 0'}, h('strong', {style: `color:${ROLE_COLOUR[s.role]}`}, s.role), ' · ', h('span', {style: `color:${PROFILE_TONE[s.profile_name]}`}, s.profile_name)),
-            this.bar('Battery', s.battery * 100, 0, 100, '%', 0),
-            h('p', {class: 'small muted', style: 'margin:2px 0'}, (mission.drones[uav] || {}).job ? `job: ${mission.drones[uav].job}` : (mission.drones[uav] || {}).task ? `task: ${mission.drones[uav].task}` : 'idle')))),
-            h('div', {class: 'grid-2', style: 'margin-top:10px'},
-              h('div', {}, h('h3', {class: 'small'}, 'Rooms'), h('ul', {class: 'list small'}, (mission.tasks || []).map((t) => h('li', {}, `${t.label}: ${t.status}`,
-                mc.hazards[String(t.room)] ? h('span', {style: 'color:#c22d1a'}, ` ⚠${mc.hazards[String(t.room)]}${mc.revealed.includes(t.room) ? '' : ' (not revealed yet)'}`) : null,
-                t.uav ? ` · ${t.uav}` : '')))),
-              h('div', {}, h('h3', {class: 'small'}, `Mission control decisions (${mc.decisions.length})`),
-                h('ol', {class: 'event-log small'}, mc.decisions.slice(-14).reverse().map((e) => h('li', {class: e.change === 'failed' ? 'bad' : ['role', 'profile', 'caution'].includes(e.change) ? 'mc' : ''},
-                  h('span', {class: 'mono muted'}, `${Math.round(e.t)} s `), `${e.uav}: ${e.change === 'profile' ? `${names[e.from]} → ${names[e.to]} profile` : e.change === 'role' ? `${e.from} → ${e.to}` : e.change} (${e.why})`))))))
-            : null) : null);
-    },
-
-    // ---------- replay ----------
     async loadReplay() {
       const rec = this.record; if (!rec || !rec.best) return;
       const seed = this.seed !== null ? this.seed : rec.val_seeds[0];
@@ -189,7 +90,7 @@
         const slider = document.getElementById('fleet-time'); if (slider && document.activeElement !== slider) slider.value = String(this.t);
         const clock = document.getElementById('fleet-clock'); if (clock) clock.textContent = `${Math.round(this.t)} s`;
         const log = document.getElementById('fleet-log'); if (log) this.fillLog(log);
-        if (root.MCApp.state.route.demo === 'coordination') this.frame = requestAnimationFrame(tick);
+        if (root.MCApp.state.route.demo === 'fleet-replays') this.frame = requestAnimationFrame(tick);
       };
       this.frame = requestAnimationFrame(tick);
     },
@@ -373,37 +274,16 @@
     view() {
       return h('div', {class: 'coord-demo'},
         root.MCLive.heading(h('h1', {}, 'Fleet Coordination'), 'Coordinating Three Drones'),
-        root.MCLive.mountCoordination());
+        root.MCLive.mountCoordination(),
+        h('a', {class: 'btn', href: '#/demo/fleet-replays'}, 'Saved fleet experiments'));
     },
-    viewOptimiser(home) {
+    viewSaved(home) {
       this.home = home;
       if (!this.loaded) this.load();
-      const rec = this.record; const running = rec && rec.state === 'running';
-      const gens = rec ? rec.generations || [] : []; const latest = gens[gens.length - 1];
-      const select = (key, label, options) => { const s = h('select', {onchange: (e) => { this.form[key] = e.target.value; }}, options.map((o) => h('option', {value: o}, o))); s.value = this.form[key]; return h('label', {class: 'field'}, h('span', {class: 'small'}, label), s); };
-      const number = (key, label, min, max) => h('label', {class: 'field'}, h('span', {class: 'small'}, label),
-        h('input', {type: 'number', min, max, value: this.form[key], oninput: (e) => { this.form[key] = e.target.value; }}));
-      const settings = h('section', {class: 'panel'}, h('h2', {}, '1 · Evolve a fleet plan'),
-        h('p', {class: 'small'}, 'Each plan gives every drone a role and a risk profile, plus one task policy for the fleet. Every generation races all plans on the same test maps (generated worlds with hazard rooms and blocked doors); the best survive and breed.'),
-        h('div', {class: 'form-grid'}, number('drones', 'Drones', 1, 5), number('generations', 'Generations', 1, 200), number('population', 'Plans per generation', 4, 200),
-          number('dev_maps', 'Test maps (evolving)', 1, 100), number('val_maps', 'Test maps (validating)', 1, 100), number('seed', 'Seed', 0, 2147483646),
-          select('hazards', 'Hazards', ['none', 'some', 'many']), select('difficulty', 'Target difficulty', ['easy', 'medium', 'hard'])),
-        h('div', {class: 'chips'}, h('button', {class: 'btn primary', type: 'button', disabled: running || !this.home.served(), onclick: () => this.start()}, 'Evolve'),
-          h('button', {class: 'btn', type: 'button', disabled: !running, onclick: () => this.stop()}, 'Stop')),
-        rec ? h('p', {class: 'small', role: 'status'}, running ? `Generation ${gens.length} of ${rec.config.generations} · ${latest ? `${latest.elapsed_s} s` : 'starting'}`
-          : rec.state === 'failed' ? `Failed: ${rec.error}` : `${rec.state === 'stopped' ? 'Stopped' : 'Finished'} after ${gens.length} generations in ${rec.elapsed_s} s`) : null,
-        running ? h('div', {class: 'progress'}, h('span', {style: `width:${Math.round(100 * gens.length / rec.config.generations)}%`})) : null,
-        this.message ? h('p', {class: 'small', role: 'alert'}, this.message) : null);
-      const objective = h('section', {class: 'panel'}, h('h2', {}, 'What is optimised'),
-        h('p', {class: 'small'}, 'Find every target as fast as possible, safely: the score is the time until the last target is found, plus 300 s for each target missed by the 15-minute deadline, 300 s for each drone lost and 150 s for each crash no investigator reached. Lower is better.'),
-        h('ul', {class: 'small'}, h('li', {}, h('strong', {}, 'Roles '), 'explorer, finder or investigator.'),
-          h('li', {}, h('strong', {}, 'Risk profile '), 'speed, clearance from walls and furniture, observation dwell, the highest hazard level the drone will enter, and the battery kept in reserve for the flight home.'),
-          h('li', {}, h('strong', {}, 'Tasks '), 'which room each free drone takes next: travel time against search time, and whether to search again where a target may have been missed.')),
-        h('p', {class: 'small muted'}, 'Fast and bold finds more but crashes more; slow and careful sees better but runs out of time. The winner is picked on validation maps it never evolved on.'));
-      const chartPanel = h('section', {class: 'panel'}, h('h2', {}, '2 · Evolution'), rec ? this.chart(rec) : h('p', {class: 'muted'}, 'No run yet: press Evolve.'),
-        latest ? h('div', {class: 'chips'}, chip(`best ${Math.round(latest.best)}`, 'live'), chip(`mean ${Math.round(latest.mean)}`, 'neutral'), chip(`all found ${pct(latest.success_rate)}`, 'neutral'),
-          chip(`starting roles: ${latest.roles.join(', ')}`, 'neutral'), chip(`${((latest.role_changes || 0) + (latest.profile_changes || 0)).toFixed(1)} decisions/mission`, 'neutral')) : null);
-      const plan = rec && (rec.best ? rec.best.plan : latest && latest.plan);
+      const rec = this.record;
+      const plan = rec && rec.best && rec.best.plan;
+      const chartPanel = rec ? h('section', {class: 'panel'}, h('h2', {}, 'Recorded generations'),
+        this.chart(rec)) : null;
       const planPanel = plan ? h('section', {class: 'panel'}, h('h2', {}, rec.best ? '3 · Evolved mission control' : '3 · Best mission control so far'),
         h('p', {class: 'small'}, 'Mission control starts each drone on a role and a risk profile from its library, then changes them during the mission with the rules below.'),
         h('h3', {class: 'small'}, 'Starting assignment'), this.assignment(plan, rec.model),
@@ -416,17 +296,14 @@
           : `On ${rec.config.val_maps} unseen maps the evolved plan does not beat every hand-made plan; "${rec.best.best_baseline}" scores ${Math.round(-rec.best.improvement_s)} s better. Try more generations, plans or test maps.`),
         this.comparison(rec)) : null;
       const replayPanel = rec && rec.best ? this.replayPanel(rec) : null;
-      if (rec && rec.best && !this.deployTimer && this.home.served()) this.watchDeployment();
-      const deployPanel = rec && rec.best ? this.deployPanel(rec) : null;
       const runsPanel = h('section', {class: 'panel'}, h('h2', {}, 'Runs'), this.runs.length ? h('ul', {class: 'list'}, this.runs.slice(0, 8).map((r) => h('li', {},
         h('button', {class: 'linklike', type: 'button', onclick: () => this.open(r.id)}, `${new Date((r.created || 0) * 1000).toLocaleString()} · ${r.generations} gen · ${r.config ? r.config.hazards : ''} hazards`),
         ' ', r.best_val !== null && r.best_val !== undefined ? chip(`val ${Math.round(r.best_val)}${r.beats_baselines ? ' ✓' : ''}`, r.beats_baselines ? 'live' : 'neutral') : chip(r.state, 'neutral'),
         r.id === this.runId ? h('span', {class: 'small muted'}, ' (open)') : null))) : h('p', {class: 'muted small'}, 'Saved in mission_runs/evolution/.'),
         h('p', {class: 'small'}, h('a', {href: '#/demo/strategy'}, 'Earlier work: Strategy Race →')));
-      return h('div', {}, home.briefing('coordination', 'Roles, task allocation and risk profiles for the drone fleet, evolved on test maps by a genetic algorithm and checked on unseen maps.',
-          rec ? chip(running ? 'Evolving' : rec.state === 'finished' ? 'Finished' : rec.state, running ? 'live' : 'neutral') : null),
-        h('div', {class: 'grid-2'}, h('div', {class: 'stack'}, settings, chartPanel), h('div', {class: 'stack'}, objective, runsPanel)),
-        h('div', {class: 'stack', style: 'margin-top:16px'}, planPanel, verdict, replayPanel, deployPanel));
+      return h('div', {}, home.briefing('coordination', 'Open a saved fleet experiment and replay a recorded plan.'),
+        this.message ? h('p', {role: 'alert'}, this.message) : null,
+        h('div', {class: 'stack'}, runsPanel, chartPanel, planPanel, verdict, replayPanel));
     },
     decisionList(r) {
       const decisions = r.result.trace.events.filter((e) => e.kind === 'control');
