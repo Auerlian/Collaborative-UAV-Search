@@ -1,0 +1,318 @@
+{
+  "mode": "full",
+  "wall_elapsed_s": 301.53,
+  "sim_elapsed_s": 60.024,
+  "actual_rtf": 0.1991,
+  "topics": {
+    "/clock": {
+      "count": 14969,
+      "wall_hz": 49.64,
+      "sim_hz": 249.37,
+      "expected_sim_hz": 250.0,
+      "expected_count_in_sim_window": 15006,
+      "gap_dropped_msgs": 38,
+      "count_deficit_pct": 0.25,
+      "max_sim_gap_s": 0.048
+    },
+    "/drone1/fmu/in/offboard_control_mode": {
+      "count": 1193,
+      "wall_hz": 3.96,
+      "sim_hz": 20.0,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.58,
+      "max_sim_gap_s": 0.052
+    },
+    "/drone1/fmu/in/trajectory_setpoint": {
+      "count": 1193,
+      "wall_hz": 3.96,
+      "sim_hz": 20.0,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.58,
+      "max_sim_gap_s": 0.052
+    },
+    "/drone1/imu": {
+      "count": 14967,
+      "wall_hz": 49.64,
+      "sim_hz": 249.33,
+      "expected_sim_hz": 250.0,
+      "expected_count_in_sim_window": 15006,
+      "gap_dropped_msgs": 40,
+      "count_deficit_pct": 0.26,
+      "max_sim_gap_s": 0.048
+    },
+    "/drone1/kiss/odometry": {
+      "count": 300,
+      "wall_hz": 0.99,
+      "sim_hz": 5.0,
+      "expected_sim_hz": 5.0,
+      "expected_count_in_sim_window": 300,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.0,
+      "max_sim_gap_s": 0.2
+    },
+    "/drone1/points": {
+      "count": 300,
+      "wall_hz": 0.99,
+      "sim_hz": 5.0,
+      "expected_sim_hz": 5.0,
+      "expected_count_in_sim_window": 300,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.0,
+      "max_sim_gap_s": 0.2
+    },
+    "/drone2/fmu/in/offboard_control_mode": {
+      "count": 1194,
+      "wall_hz": 3.96,
+      "sim_hz": 20.0,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.5,
+      "max_sim_gap_s": 0.052
+    },
+    "/drone2/fmu/in/trajectory_setpoint": {
+      "count": 1194,
+      "wall_hz": 3.96,
+      "sim_hz": 20.0,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.5,
+      "max_sim_gap_s": 0.056
+    },
+    "/drone2/imu": {
+      "count": 14968,
+      "wall_hz": 49.64,
+      "sim_hz": 249.35,
+      "expected_sim_hz": 250.0,
+      "expected_count_in_sim_window": 15006,
+      "gap_dropped_msgs": 39,
+      "count_deficit_pct": 0.25,
+      "max_sim_gap_s": 0.048
+    },
+    "/drone2/kiss/odometry": {
+      "count": 300,
+      "wall_hz": 0.99,
+      "sim_hz": 5.0,
+      "expected_sim_hz": 5.0,
+      "expected_count_in_sim_window": 300,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.0,
+      "max_sim_gap_s": 0.2
+    },
+    "/drone2/points": {
+      "count": 301,
+      "wall_hz": 1.0,
+      "sim_hz": 5.0,
+      "expected_sim_hz": 5.0,
+      "expected_count_in_sim_window": 300,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.0,
+      "max_sim_gap_s": 0.2
+    },
+    "/drone3/fmu/in/offboard_control_mode": {
+      "count": 1194,
+      "wall_hz": 3.96,
+      "sim_hz": 20.0,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.5,
+      "max_sim_gap_s": 0.052
+    },
+    "/drone3/fmu/in/trajectory_setpoint": {
+      "count": 1194,
+      "wall_hz": 3.96,
+      "sim_hz": 20.0,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.5,
+      "max_sim_gap_s": 0.056
+    },
+    "/drone3/imu": {
+      "count": 14967,
+      "wall_hz": 49.64,
+      "sim_hz": 249.33,
+      "expected_sim_hz": 250.0,
+      "expected_count_in_sim_window": 15006,
+      "gap_dropped_msgs": 40,
+      "count_deficit_pct": 0.26,
+      "max_sim_gap_s": 0.052
+    },
+    "/drone3/kiss/odometry": {
+      "count": 300,
+      "wall_hz": 0.99,
+      "sim_hz": 5.0,
+      "expected_sim_hz": 5.0,
+      "expected_count_in_sim_window": 300,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.0,
+      "max_sim_gap_s": 0.2
+    },
+    "/drone3/points": {
+      "count": 299,
+      "wall_hz": 0.99,
+      "sim_hz": 5.0,
+      "expected_sim_hz": 5.0,
+      "expected_count_in_sim_window": 300,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.33,
+      "max_sim_gap_s": 0.2
+    },
+    "/drone_1/image": {
+      "count": 109,
+      "wall_hz": 0.36,
+      "sim_hz": 1.83,
+      "expected_sim_hz": 2.0,
+      "expected_count_in_sim_window": 120,
+      "gap_dropped_msgs": 10,
+      "count_deficit_pct": 9.17,
+      "max_sim_gap_s": 1.5
+    },
+    "/drone_2/image": {
+      "count": 109,
+      "wall_hz": 0.36,
+      "sim_hz": 1.83,
+      "expected_sim_hz": 2.0,
+      "expected_count_in_sim_window": 120,
+      "gap_dropped_msgs": 10,
+      "count_deficit_pct": 9.17,
+      "max_sim_gap_s": 1.5
+    },
+    "/drone_3/image": {
+      "count": 112,
+      "wall_hz": 0.37,
+      "sim_hz": 1.88,
+      "expected_sim_hz": 2.0,
+      "expected_count_in_sim_window": 120,
+      "gap_dropped_msgs": 7,
+      "count_deficit_pct": 6.67,
+      "max_sim_gap_s": 1.0
+    },
+    "/evaluation/drone_1/ground_truth": {
+      "count": 1153,
+      "wall_hz": 3.82,
+      "sim_hz": 19.23,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 3.92,
+      "max_sim_gap_s": 0.052
+    },
+    "/evaluation/drone_2/ground_truth": {
+      "count": 1153,
+      "wall_hz": 3.82,
+      "sim_hz": 19.23,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 3.92,
+      "max_sim_gap_s": 0.052
+    },
+    "/evaluation/drone_3/ground_truth": {
+      "count": 1153,
+      "wall_hz": 3.82,
+      "sim_hz": 19.23,
+      "expected_sim_hz": 20.0,
+      "expected_count_in_sim_window": 1200,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 3.92,
+      "max_sim_gap_s": 0.052
+    },
+    "/keyframe_result": {
+      "count": 8,
+      "wall_hz": 0.03,
+      "sim_hz": 0.62,
+      "expected_sim_hz": null,
+      "expected_count_in_sim_window": null,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": null,
+      "max_sim_gap_s": 5.2
+    },
+    "/map/cloud": {
+      "count": 7,
+      "wall_hz": 0.02,
+      "sim_hz": 0.33,
+      "expected_sim_hz": null,
+      "expected_count_in_sim_window": null,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": null,
+      "max_sim_gap_s": 6.0
+    },
+    "/mission_live/detections": {
+      "count": 330,
+      "wall_hz": 1.09,
+      "sim_hz": 5.5,
+      "expected_sim_hz": 3.0,
+      "expected_count_in_sim_window": 180,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.0,
+      "max_sim_gap_s": 0.0
+    },
+    "/occupied_cells_vis_array": {
+      "count": 8,
+      "wall_hz": 0.03,
+      "sim_hz": 0.13,
+      "expected_sim_hz": null,
+      "expected_count_in_sim_window": null,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": null,
+      "max_sim_gap_s": 0.0
+    },
+    "/octomap_cloud_in": {
+      "count": 8,
+      "wall_hz": 0.03,
+      "sim_hz": 0.62,
+      "expected_sim_hz": null,
+      "expected_count_in_sim_window": null,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": null,
+      "max_sim_gap_s": 5.232
+    },
+    "/octomap_point_cloud_centers": {
+      "count": 9,
+      "wall_hz": 0.03,
+      "sim_hz": 0.43,
+      "expected_sim_hz": null,
+      "expected_count_in_sim_window": null,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": null,
+      "max_sim_gap_s": 7.26
+    },
+    "/room_mission/status": {
+      "count": 119,
+      "wall_hz": 0.39,
+      "sim_hz": 1.98,
+      "expected_sim_hz": 2.0,
+      "expected_count_in_sim_window": 120,
+      "gap_dropped_msgs": 0,
+      "count_deficit_pct": 0.83,
+      "max_sim_gap_s": 0.0
+    }
+  },
+  "fastlio_scan_retention": {
+    "drone1": {
+      "points_in": 300,
+      "odom_out": 300,
+      "dropped_scans": 0,
+      "retention_pct": 100.0
+    },
+    "drone2": {
+      "points_in": 301,
+      "odom_out": 300,
+      "dropped_scans": 1,
+      "retention_pct": 99.67
+    },
+    "drone3": {
+      "points_in": 299,
+      "odom_out": 300,
+      "dropped_scans": 0,
+      "retention_pct": 100.33
+    }
+  }
+}

@@ -104,8 +104,16 @@ def has_usable_gazebo_gpu() -> bool:
     return True
 
 
-def configure_gpu_env(env: dict[str, str]) -> str:
+def configure_gpu_env(env: dict[str, str], cpu_mode: bool = False) -> str:
     """Configure Gazebo/OpenGL GPU acceleration when NVIDIA is available; leave untouched otherwise."""
+    if cpu_mode:
+        for var in ('__NV_PRIME_RENDER_OFFLOAD', '__GLX_VENDOR_LIBRARY_NAME',
+                    'LIBGL_ALWAYS_SOFTWARE', 'MESA_D3D12_DEFAULT_ADAPTER_NAME'):
+            env.pop(var, None)
+        env['GALLIUM_DRIVER'] = 'llvmpipe'
+        env['MESA_LOADER_DRIVER_OVERRIDE'] = 'llvmpipe'
+        return 'cpu/llvmpipe (forced via --cpu-mode)'
+
     # Ensure WSL2 libcuda/nvidia-smi path is on PATH and LD_LIBRARY_PATH if present
     wsl_lib = Path('/usr/lib/wsl/lib')
     if wsl_lib.is_dir():

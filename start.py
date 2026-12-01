@@ -26,7 +26,7 @@ LIDAR_PROFILES = {
 }
 
 
-def configure_gz_env(env: dict[str, str], px4_dir: Path) -> str:
+def configure_gz_env(env: dict[str, str], px4_dir: Path, cpu_mode: bool = False) -> str:
     models_dir = str(px4_dir / 'Tools' / 'simulation' / 'gz' / 'models')
     worlds_dir = str(px4_dir / 'Tools' / 'simulation' / 'gz' / 'worlds')
     plugins_dir = str(px4_dir / 'build' / 'px4_sitl_default' / 'src' / 'modules' / 'simulation' / 'gz_plugins')
@@ -48,7 +48,7 @@ def configure_gz_env(env: dict[str, str], px4_dir: Path) -> str:
     )
     env['GZ_SIM_SERVER_CONFIG_PATH'] = server_config
     env['GZ_IP'] = '127.0.0.1'
-    return setup_env.configure_gpu_env(env)
+    return setup_env.configure_gpu_env(env, cpu_mode=cpu_mode)
 
 
 def get_base_index(model_path: Path) -> int:
@@ -284,9 +284,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--lidar', choices=sorted(LIDAR_PROFILES), default='full',
                         help='3D lidar profile: full (512x64 at 10 Hz) or light (256x16 at 5 Hz)')
     parser.add_argument('--rtf', type=float, default=None,
-                        help='Target Gazebo real_time_factor (default: 0.75 on CPU rendering, 1.0 on GPU)')
+                        help='Target Gazebo real_time_factor (default: 0.20 on CPU-only/cpu-mode, 1.0 on GPU)')
     parser.add_argument('--cpu-mode', action='store_true',
-                        help='Force CPU-paced real_time_factor (0.75)')
+                        help='Force CPU-only software rendering, 0.20x RTF, and mandatory light lidar')
     parser.add_argument('--skip-setup', action='store_true',
                         help='Skip automatic dependency/build verification at startup')
     args = parser.parse_args(argv)
@@ -309,10 +309,17 @@ def main(argv: list[str] | None = None) -> int:
     env = os.environ.copy()
     if not env.get('GZ_PARTITION'):
         env['GZ_PARTITION'] = f'robotics_starter_{os.getpid()}'
-    gpu_desc = configure_gz_env(env, px4_dir)
     cpu_mode = bool(args.cpu_mode or not setup_env.has_usable_gazebo_gpu())
-    target_rtf = args.rtf if args.rtf is not None else (0.75 if (cpu_mode and args.drones > 1) else 1.0)
-    print(f"Gazebo partition: {env['GZ_PARTITION']} | Graphics: {gpu_desc} | Target RTF: {target_rtf:.2f}x", flush=True)
+    gpu_desc = configure_gz_env(env, px4_dir, cpu_mode=args.cpu_mode)
+    target_rtf = args.rtf if args.rtf is not None else (0.20 if cpu_mode else 1.0)
+    lidar_profile = 'light' if cpu_mode else args.lidar
+    if cpu_mode and args.lidar != 'light':
+        print(f"CPU-only mode: forcing --lidar light (overriding --lidar {args.lidar}).", flush=True)
+    print(
+        f"Gazebo partition: {env['GZ_PARTITION']} | Graphics: {gpu_desc} | "
+        f"Target RTF: {target_rtf:.2f}x | LiDAR: {lidar_profile}",
+        flush=True,
+    )
 
     model_path = args.model.expanduser().resolve()
     base_idx = get_base_index(model_path)
@@ -324,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
             world_path = Path(folder) / 'world.sdf'
             world_tree, world_name, extra_image_topics = make_world(
                 model_path, args.drones, base_idx, args.world,
-                lidar=args.lidar, use_units_gauss=use_units_gauss,
+                lidar=lidar_profile, use_units_gauss=use_units_gauss,
                 target_rtf=target_rtf,
             )
             world_tree.write(world_path, encoding='unicode')
