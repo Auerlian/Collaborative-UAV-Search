@@ -1,8 +1,8 @@
 """Score a manually flown baseline run: the pilot presses C when they see a target, and the simulator checks it.
 
-    python3 manual_baseline.py --world world.sdf --out mission_runs/baselines/<run> --pilot P1
+    python3 manual_baseline/scorer.py --world <run>/world.sdf --out <run> --pilot P1
 
-Runs beside manual_pilot.py (run_manual_baseline.py starts both). The person is the detector: there is no YOLO and no
+Runs beside pilot.py (run.py starts both). The person is the detector: there is no YOLO and no
 SLAM. When the pilot presses C, the scorer looks at what a segmentation camera, mounted exactly where the drone's
 camera is, saw over the last second. Every target is labelled in the world (label_targets), so the label map says
 which targets were really in the picture and how many of their pixels were not hidden by walls or furniture. A
@@ -30,10 +30,8 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from mission_flight import CrashWatch
-from target_map import TARGET_HEIGHT_M, TARGET_MAX_RANGE_M
+from repo import CrashWatch, TARGET_HEIGHT_M, TARGET_MAX_RANGE_M
 
-ROOT = Path(__file__).resolve().parent
 DRONE = 'drone1'
 AIRBORNE_M = 0.7               # CrashWatch's airborne height: the clock starts here
 POSE_MATCH_S = 1.0             # a press needs a pose this close in time
@@ -48,7 +46,7 @@ LOOKBACK_S = 1.0               # a press counts what the check camera saw in the
 LABEL_PLUGIN = {'filename': 'gz-sim-label-system', 'name': 'gz::sim::systems::Label'}
 
 
-# ----- world and drone set-up (run_manual_baseline.py calls these) -----
+# ----- world and drone set-up (run.py calls these) -----
 def label_targets(world: Path) -> list[dict]:
     """Give every target_<n> model in the world its own segmentation label (1, 2, ...; 0 is background), in place.
 

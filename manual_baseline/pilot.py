@@ -1,19 +1,19 @@
 """Fly one PX4 drone by keyboard from its camera, for the manual search baseline.
 
-    python3 manual_pilot.py --out mission_runs/baselines/<run>
+    python3 manual_baseline/pilot.py --out <run>
 
 T take off, L land. W S forward and back, A D left and right, R F up and down, Q E turn left and right. Space stops
 (holds position). Releasing every key also stops. Clicking away from the window stops the drone too.
 
-C: "I can see a target". manual_baseline.py checks the press against what was really in the camera's view and the
+C: "I can see a target". scorer.py checks the press against what was really in the camera's view and the
 window shows the answer (found, already found, or no target there). Every press is recorded.
 
 The window shows only the drone's camera: no map, no layout, no targets. The status line comes from
-manual_baseline.py: time since take-off and how many targets are found.
+scorer.py: time since take-off and how many targets are found.
 
 Control is PX4 offboard velocity, as drone_flight sends it: setpoints at 20 Hz in PX4's NED frame, built from the
 keys relative to the drone's heading. There is no obstacle avoidance, which is the point of a manual baseline. Run
-drone_flight beside this and the two would fight over the offboard setpoints, so run_manual_baseline.py does not
+drone_flight beside this and the two would fight over the offboard setpoints, so run.py does not
 start it.
 
 Every key press and release is written to <out>/inputs.jsonl with simulation and wall time.

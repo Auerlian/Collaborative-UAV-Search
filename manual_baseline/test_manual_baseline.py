@@ -1,17 +1,20 @@
-"""Checks of the manual baseline's keyboard control and scoring, without ROS: python3 -m pytest test_manual_baseline.py"""
+"""Checks of the manual baseline's keyboard control and scoring, without ROS:
+
+    python3 -m pytest manual_baseline
+"""
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 import xml.etree.ElementTree as ET
 
-import manual_pilot as mp
-from manual_baseline import (LABELS_TOPIC, MIN_PIXELS, ScoreKeeper, add_check_camera, label_targets, labelled_targets,
+import pilot as mp
+import repo
+from scorer import (LABELS_TOPIC, MIN_PIXELS, ScoreKeeper, add_check_camera, label_targets, labelled_targets,
                              labels_from_image, target_pixels)
 
-DRONE_SDF = Path(__file__).resolve().parent / 'drones' / 'drone_1.sdf'
+DRONE_SDF = repo.DRONE_MODEL
 
 
 # ----- keyboard to PX4 velocity -----

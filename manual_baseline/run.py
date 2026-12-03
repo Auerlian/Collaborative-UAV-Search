@@ -1,15 +1,15 @@
 """Run one manual search baseline: a person flies one drone by keyboard to find the targets.
 
-    python3 run_manual_baseline.py --seed 41 --pilot P1
+    python3 manual_baseline/run.py --seed 41 --pilot P1
 
 It generates the world and labels its targets, then starts Gazebo with one PX4 drone (start.py, headless so the
-pilot cannot see the building), a bridge for the target-check camera, the scorer (manual_baseline.py) and the pilot's
-window (manual_pilot.py). There is no SLAM, YOLO, mission node or drone_flight: the person flies from the camera and
+pilot cannot see the building), a bridge for the target-check camera, the scorer (scorer.py) and the pilot's
+window (pilot.py). There is no SLAM, YOLO, mission node or drone_flight: the person flies from the camera and
 presses C when they see a target, and the scorer checks the press against a segmentation camera mounted with the
 drone's camera. Closing the window, or Ctrl+C here, stops everything.
 
-Each run gets a folder, mission_runs/baselines/<time>-seed<S>-<pilot>/, holding the world, run.json (the settings
-and the code version), baseline.json (the result), drone_1.sdf (the drone with its check camera), inputs.jsonl (every key) and logs/ (each process's
+Each run gets a folder, manual_baseline/runs/<time>-seed<S>-<pilot>/, holding the world, run.json (the settings
+and the code version), baseline.json (the result), world.sdf (the world flown), drone_1.sdf (the drone with its check camera), inputs.jsonl (every key) and logs/ (each process's
 output).
 
 Seeds in used_seeds.txt made the detector's training images. The autonomous runs should not use them, so to compare
@@ -27,30 +27,29 @@ import subprocess
 import sys
 import time
 
-import manual_baseline as mb
-import mission_launchers as ml
+import repo
+import scorer as mb
 
-ROOT = Path(__file__).resolve().parent
-RUNS = ROOT / 'mission_runs' / 'baselines'
+RUNS = repo.HERE / 'runs'                       # ignored by git (.gitignore here)
 READY_TEXT = 'Started 1 drone'
 READY_TIMEOUT_S = 180.0
 SETTLE_S = 10.0                # PX4 finishes its start-up checks after Gazebo reports the drone
 
 
 def used_seeds() -> set[int]:
-    path = ROOT / 'used_seeds.txt'
+    path = repo.USED_SEEDS
     if not path.is_file():
         return set()
     return {int(v) for v in path.read_text().split() if v.strip().lstrip('-').isdigit()}
 
 
 def shell(argv, ros: bool) -> list:
-    """Like mission_launchers.command_for: ROS steps run through bash with Jazzy and the workspace sourced."""
+    """ROS steps run through bash with Jazzy and the workspace sourced."""
     if not ros:
         return [str(a) for a in argv]
-    sources = [f'source {shlex.quote(str(ml.ROS_SETUP))}']
-    if ml.WORKSPACE_SETUP.is_file():
-        sources.append(f'source {shlex.quote(str(ml.WORKSPACE_SETUP))}')
+    sources = [f'source {shlex.quote(str(repo.ROS_SETUP))}']
+    if repo.WORKSPACE_SETUP.is_file():
+        sources.append(f'source {shlex.quote(str(repo.WORKSPACE_SETUP))}')
     return ['bash', '-c', ' && '.join(sources + ['exec ' + ' '.join(shlex.quote(str(a)) for a in argv)])]
 
 
@@ -62,7 +61,7 @@ class Processes:
     def start(self, name: str, argv, ros: bool = True, foreground: bool = False):
         log = (self.logs / f'{name}.log').open('w')
         print(f'starting {name}: {" ".join(str(a) for a in argv)}', flush=True)
-        proc = subprocess.Popen(shell(argv, ros), cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(shell(argv, ros), cwd=repo.REPO, stdout=log, stderr=subprocess.STDOUT,
                                 start_new_session=True)
         self.running.append((name, proc, log))
         return proc
@@ -98,7 +97,7 @@ def wait_for(path: Path, text: str, timeout: float, procs: Processes) -> None:
 
 def git_version() -> dict:
     def run(*args):
-        return subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(['git', *args], cwd=repo.REPO, capture_output=True, text=True).stdout.strip()
     return {'commit': run('rev-parse', 'HEAD'), 'branch': run('branch', '--show-current'),
             'changed_files': run('status', '--porcelain').splitlines()}
 
@@ -120,13 +119,13 @@ def main(argv=None) -> int:
 
     if args.seed in used_seeds() and not args.allow_training_seed:
         parser.error(f'seed {args.seed} made detector training images (used_seeds.txt); choose another')
-    px4 = args.px4_dir or ml.px4_dir({})
+    px4 = args.px4_dir or repo.px4_dir()
 
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     run = RUNS / f'{stamp}-seed{args.seed}-{args.pilot}{"-practice" if args.practice else ""}'
     logs = run / 'logs'
     logs.mkdir(parents=True)
-    world = ROOT / 'world.sdf'                 # start.py reads the generated world here
+    world = run / 'world.sdf'
     settings = {'seed': args.seed, 'difficulty': args.difficulty, 'practice': args.practice, 'speed_mps': args.speed,
                 'pose_source': 'gazebo ground truth', 'slam': False, 'detection': 'pilot presses C, checked by '
                 'segmentation camera', 'lidar': 'minimal', 'target_rtf': args.rtf, 'px4_dir': str(px4)}
@@ -134,19 +133,18 @@ def main(argv=None) -> int:
                                               'time_limit_s': args.time_limit, 'started_utc': stamp,
                                               'code': git_version()}, indent=1))
 
-    subprocess.run([sys.executable, 'generate_world.py', '--seed', str(args.seed), '--target-difficulty',
-                    args.difficulty, '--output', str(world)], cwd=ROOT, check=True,
+    subprocess.run([sys.executable, str(repo.GENERATE_WORLD), '--seed', str(args.seed), '--target-difficulty',
+                    args.difficulty, '--output', str(world)], cwd=repo.REPO, check=True,
                    stdout=(logs / 'generate.log').open('w'), stderr=subprocess.STDOUT)
     targets = mb.label_targets(world)
     if not targets:
         raise SystemExit(f'{world} has no targets')
-    (run / 'world.sdf').write_bytes(world.read_bytes())
-    mb.add_check_camera(ROOT / 'drones' / 'drone_1.sdf', run / 'drone_1.sdf')
+    mb.add_check_camera(repo.DRONE_MODEL, run / 'drone_1.sdf')
     os.environ['GZ_PARTITION'] = f'manual_baseline_{os.getpid()}'   # start.py and the bridge share this
 
     procs = Processes(logs)
     try:
-        procs.start('px4_fleet', ['python3', 'start.py', '--drones', '1', '--world', 'world.sdf', '--px4-dir', px4,
+        procs.start('px4_fleet', ['python3', repo.START, '--drones', '1', '--world', world, '--px4-dir', px4,
                                   '--model', run / 'drone_1.sdf', '--no-gui', '--lidar', 'minimal', '--rtf',
                                   str(args.rtf)])
         # minimal: nothing here uses the lidar, and it keeps the camera at its own 5 Hz (light drops it to 2 Hz)
@@ -154,12 +152,12 @@ def main(argv=None) -> int:
         time.sleep(SETTLE_S)
         procs.start('check_bridge', ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge',
                                      f'{mb.LABELS_TOPIC}@sensor_msgs/msg/Image[gz.msgs.Image'])
-        procs.start('scorer', ['python3', 'manual_baseline.py', '--world', run / 'world.sdf', '--out', run,
+        procs.start('scorer', ['python3', repo.HERE / 'scorer.py', '--world', world, '--out', run,
                                '--pilot', args.pilot, '--time-limit', str(args.time_limit),
                                '--settings', json.dumps(settings)])
         time.sleep(3)
         procs.check()
-        pilot = procs.start('pilot', ['python3', 'manual_pilot.py', '--out', run, '--speed', str(args.speed)])
+        pilot = procs.start('pilot', ['python3', repo.HERE / 'pilot.py', '--out', run, '--speed', str(args.speed)])
         print(f'\nThe pilot window is open. Click it, T to take off, C when you see a target. '
               f'Results: {run}/baseline.json\n', flush=True)
         while pilot.poll() is None:
