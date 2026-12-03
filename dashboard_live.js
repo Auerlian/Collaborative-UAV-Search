@@ -781,7 +781,7 @@
     },
     topDown(c) {
       const b = this.bounds(); if (!b) return null;
-      const pad = 10 * c.ratio; const sx = (c.w - 2 * pad) / (b[2] - b[0]); const sy = (c.h - 2 * pad) / (b[3] - b[1]);
+      const pad = Math.min(10 * c.ratio, c.w / 2, c.h / 2); const sx = (c.w - 2 * pad) / (b[2] - b[0]); const sy = (c.h - 2 * pad) / (b[3] - b[1]);
       const s = Math.min(sx, sy); const ox = (c.w - s * (b[2] - b[0])) / 2; const oy = (c.h - s * (b[3] - b[1])) / 2;
       return {s, x: (x) => ox + (x - b[0]) * s, y: (y) => c.h - oy - (y - b[1]) * s};
     },
@@ -794,7 +794,8 @@
     },
     walls(c, T, color) {
       const ctx = c.ctx; ctx.fillStyle = color;
-      for (const b of this.world.boxes) if (b[5] >= 2.0 && (b[3] - b[0] < 0.3 || b[4] - b[1] < 0.3)) ctx.fillRect(T.x(b[0]), T.y(b[4]), Math.max(1, (b[3] - b[0]) * T.s), Math.max(1, (b[4] - b[1]) * T.s));
+      const height = Number.isFinite(this.world.search_altitude_m) ? this.world.search_altitude_m : 1.15;
+      for (const b of this.world.boxes) if (b[2] <= height && b[5] >= height && b[5] >= 2.0 && (b[3] - b[0] < 0.3 || b[4] - b[1] < 0.3)) ctx.fillRect(T.x(b[0]), T.y(b[4]), Math.max(1, (b[3] - b[0]) * T.s), Math.max(1, (b[4] - b[1]) * T.s));
     },
     labels(c, T, text) {
       const ctx = c.ctx; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
