@@ -2,16 +2,18 @@
 
     python3 run_manual_baseline.py --seed 41 --pilot P1
 
-It generates the world, then starts Gazebo with one PX4 drone (start.py, headless so the pilot cannot see the
-building), the YOLO target detector, the scorer (manual_baseline.py) and the pilot's window (manual_pilot.py).
-There is no SLAM, mission node or drone_flight: the person flies from the camera, and the scorer takes the drone's
-pose from the simulator. Closing the window, or Ctrl+C here, stops everything.
+It generates the world and labels its targets, then starts Gazebo with one PX4 drone (start.py, headless so the
+pilot cannot see the building), a bridge for the target-check camera, the scorer (manual_baseline.py) and the pilot's
+window (manual_pilot.py). There is no SLAM, YOLO, mission node or drone_flight: the person flies from the camera and
+presses C when they see a target, and the scorer checks the press against a segmentation camera mounted with the
+drone's camera. Closing the window, or Ctrl+C here, stops everything.
 
 Each run gets a folder, mission_runs/baselines/<time>-seed<S>-<pilot>/, holding the world, run.json (the settings
-and the code version), baseline.json (the result), inputs.jsonl (every key) and logs/ (each process's output).
+and the code version), baseline.json (the result), drone_1.sdf (the drone with its check camera), inputs.jsonl (every key) and logs/ (each process's
+output).
 
-Seeds in used_seeds.txt made the detector's training images, so they are refused: testing there would flatter the
-detector. Give each pilot each seed once, and a practice seed of its own first.
+Seeds in used_seeds.txt made the detector's training images. The autonomous runs should not use them, so to compare
+on the same worlds they are refused here too. Give each pilot each seed once, and a practice seed of its own first.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import subprocess
 import sys
 import time
 
+import manual_baseline as mb
 import mission_launchers as ml
 
 ROOT = Path(__file__).resolve().parent
@@ -108,6 +111,9 @@ def main(argv=None) -> int:
     parser.add_argument('--practice', action='store_true', help='mark the run as practice (not a result)')
     parser.add_argument('--time-limit', type=float, default=900.0, help='simulation seconds after take-off')
     parser.add_argument('--speed', type=float, default=0.5, help='pilot horizontal speed, m/s (the mission caps 0.5)')
+    parser.add_argument('--rtf', type=float, default=1.0,
+                        help='Gazebo real-time target. start.py holds CPU-only machines to 0.2; this asks for '
+                             'real time, and Gazebo runs as close to it as the machine allows')
     parser.add_argument('--px4-dir', type=Path, default=None)
     parser.add_argument('--allow-training-seed', action='store_true', help='allow a seed from used_seeds.txt')
     args = parser.parse_args(argv)
@@ -115,12 +121,6 @@ def main(argv=None) -> int:
     if args.seed in used_seeds() and not args.allow_training_seed:
         parser.error(f'seed {args.seed} made detector training images (used_seeds.txt); choose another')
     px4 = args.px4_dir or ml.px4_dir({})
-    python_yolo = ml.PLANNER / '.venv-yolo' / 'bin' / 'python'
-    weights = ml.PLANNER / 'model_weights' / 'chameleon_best.pt'
-    for path, fix in ((python_yolo, 'bash handoff/tools/setup.sh (inside mission_planner_handoff)'),
-                      (weights, 'restore mission_planner_handoff/model_weights/chameleon_best.pt')):
-        if not path.exists():
-            parser.error(f'{path} is missing: {fix}')
 
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     run = RUNS / f'{stamp}-seed{args.seed}-{args.pilot}{"-practice" if args.practice else ""}'
@@ -128,7 +128,8 @@ def main(argv=None) -> int:
     logs.mkdir(parents=True)
     world = ROOT / 'world.sdf'                 # start.py reads the generated world here
     settings = {'seed': args.seed, 'difficulty': args.difficulty, 'practice': args.practice, 'speed_mps': args.speed,
-                'pose_source': 'gazebo ground truth', 'slam': False, 'px4_dir': str(px4)}
+                'pose_source': 'gazebo ground truth', 'slam': False, 'detection': 'pilot presses C, checked by '
+                'segmentation camera', 'lidar': 'minimal', 'target_rtf': args.rtf, 'px4_dir': str(px4)}
     (run / 'run.json').write_text(json.dumps({'kind': 'manual-baseline', 'pilot': args.pilot, **settings,
                                               'time_limit_s': args.time_limit, 'started_utc': stamp,
                                               'code': git_version()}, indent=1))
@@ -136,24 +137,33 @@ def main(argv=None) -> int:
     subprocess.run([sys.executable, 'generate_world.py', '--seed', str(args.seed), '--target-difficulty',
                     args.difficulty, '--output', str(world)], cwd=ROOT, check=True,
                    stdout=(logs / 'generate.log').open('w'), stderr=subprocess.STDOUT)
+    targets = mb.label_targets(world)
+    if not targets:
+        raise SystemExit(f'{world} has no targets')
     (run / 'world.sdf').write_bytes(world.read_bytes())
+    mb.add_check_camera(ROOT / 'drones' / 'drone_1.sdf', run / 'drone_1.sdf')
+    os.environ['GZ_PARTITION'] = f'manual_baseline_{os.getpid()}'   # start.py and the bridge share this
 
     procs = Processes(logs)
     try:
         procs.start('px4_fleet', ['python3', 'start.py', '--drones', '1', '--world', 'world.sdf', '--px4-dir', px4,
-                                  '--no-gui'])     # full lidar: start.py's light profile also drops the camera to 2 Hz
+                                  '--model', run / 'drone_1.sdf', '--no-gui', '--lidar', 'minimal', '--rtf',
+                                  str(args.rtf)])
+        # minimal: nothing here uses the lidar, and it keeps the camera at its own 5 Hz (light drops it to 2 Hz)
         wait_for(logs / 'px4_fleet.log', READY_TEXT, READY_TIMEOUT_S, procs)
         time.sleep(SETTLE_S)
-        procs.start('detector', [python_yolo, 'mission_target_detector.py', '--drones', '1'])
+        procs.start('check_bridge', ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge',
+                                     f'{mb.LABELS_TOPIC}@sensor_msgs/msg/Image[gz.msgs.Image'])
         procs.start('scorer', ['python3', 'manual_baseline.py', '--world', run / 'world.sdf', '--out', run,
                                '--pilot', args.pilot, '--time-limit', str(args.time_limit),
                                '--settings', json.dumps(settings)])
         time.sleep(3)
         procs.check()
         pilot = procs.start('pilot', ['python3', 'manual_pilot.py', '--out', run, '--speed', str(args.speed)])
-        print(f'\nThe pilot window is open. Click it, then T to take off. Results: {run}/baseline.json\n', flush=True)
+        print(f'\nThe pilot window is open. Click it, T to take off, C when you see a target. '
+              f'Results: {run}/baseline.json\n', flush=True)
         while pilot.poll() is None:
-            procs.check(ignore={'pilot'})       # the simulation, detector or scorer stopping ends the run
+            procs.check(ignore={'pilot'})       # the simulation, bridge or scorer stopping ends the run
             time.sleep(1)
     except KeyboardInterrupt:
         print('stopping', flush=True)
@@ -164,8 +174,8 @@ def main(argv=None) -> int:
     result = run / 'baseline.json'
     if result.is_file():
         r = json.loads(result.read_text())
-        print(f'{r.get("outcome")}: {r.get("found_count")} of {r.get("targets_total")} confirmed '
-              f'({r.get("matched_count")} real), time to all {r.get("time_to_all_s")} s, run {run}')
+        print(f'{r.get("outcome")}: {r.get("found_count")} of {r.get("targets_total")} found, '
+              f'{r.get("false_claims")} false presses, time to all {r.get("time_to_all_s")} s, run {run}')
     return 0
 
 

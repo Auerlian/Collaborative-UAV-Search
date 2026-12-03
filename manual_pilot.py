@@ -5,8 +5,11 @@
 T take off, L land. W S forward and back, A D left and right, R F up and down, Q E turn left and right. Space stops
 (holds position). Releasing every key also stops. Clicking away from the window stops the drone too.
 
+C: "I can see a target". manual_baseline.py checks the press against what was really in the camera's view and the
+window shows the answer (found, already found, or no target there). Every press is recorded.
+
 The window shows only the drone's camera: no map, no layout, no targets. The status line comes from
-manual_baseline.py: time since take-off and how many targets are confirmed.
+manual_baseline.py: time since take-off and how many targets are found.
 
 Control is PX4 offboard velocity, as drone_flight sends it: setpoints at 20 Hz in PX4's NED frame, built from the
 keys relative to the drone's heading. There is no obstacle avoidance, which is the point of a manual baseline. Run
@@ -31,7 +34,8 @@ MAX_ALTITUDE_M = 2.0           # the generator's rooms are 2.5 m high
 SPEED_MPS = 0.5                # explore_runner.SEARCH_SPEED_MPS: the cap the autonomous search flies under
 VERTICAL_MPS = 0.3
 YAW_RATE = 0.6                 # rad/s
-CLIMB_MPS = 1.0                # drone_flight's take-off climb; at the VM's 0.2x real time even this takes ~6 s
+CLIMB_MPS = 1.0                # drone_flight's take-off climb
+CLAIM_SHOWN_S = 3.0            # how long the answer to a C press stays on screen (real seconds)
 KEYS = {'w': (1, 0, 0, 0), 's': (-1, 0, 0, 0), 'a': (0, -1, 0, 0), 'd': (0, 1, 0, 0),
         'r': (0, 0, 1, 0), 'f': (0, 0, -1, 0), 'q': (0, 0, 0, 1), 'e': (0, 0, 0, -1)}
 
@@ -115,6 +119,7 @@ def main(argv=None) -> int:
     cmd_suffix = f'_v{VehicleCommand.MESSAGE_VERSION}' if getattr(VehicleCommand, 'MESSAGE_VERSION', 0) else ''
     px4 = f'/drone{DRONE_ID}/fmu'
     offboard_state = VehicleStatus.NAVIGATION_STATE_OFFBOARD
+    shown = {'n': 0, 'until': 0.0, 'text': '', 'result': ''}     # the answer to the last C press, while it shows
 
     rclpy.init()
     node = Node('manual_pilot', parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, True)])
@@ -123,6 +128,7 @@ def main(argv=None) -> int:
     offboard_pub = node.create_publisher(OffboardControlMode, f'{px4}/in/offboard_control_mode', px4_qos)
     setpoint_pub = node.create_publisher(TrajectorySetpoint, f'{px4}/in/trajectory_setpoint', px4_qos)
     command_pub = node.create_publisher(VehicleCommand, f'{px4}/in/vehicle_command{cmd_suffix}', px4_qos)
+    claim_pub = node.create_publisher(String, '/manual_baseline/claim', 10)
 
     def usec() -> int:
         return int(node.get_clock().now().nanoseconds / 1000)
@@ -170,8 +176,12 @@ def main(argv=None) -> int:
             status = json.loads(msg.data)
         except ValueError:
             return
+        claim = status.get('claim') or {}
         with pilot.lock:
             pilot.status = status
+            if claim.get('n', 0) > shown['n']:
+                shown.update(n=claim['n'], until=time.monotonic() + CLAIM_SHOWN_S, text=claim.get('text', ''),
+                             result=claim.get('result', ''))
 
     def control():
         """20 Hz: keep offboard alive and send the velocity the keys ask for (drone_flight's pattern)."""
@@ -247,6 +257,9 @@ def main(argv=None) -> int:
                     if pilot.phase == 'ground':
                         pilot.phase, pilot.ticks, pilot.message = 'takeoff', 0, 'Taking off'
                 log('takeoff')
+            elif key == Qt.Key_C:
+                claim_pub.publish(String(data=json.dumps({'t': node.get_clock().now().nanoseconds * 1e-9})))
+                log('claim')
             elif key == Qt.Key_L:
                 with pilot.lock:
                     pilot.phase, pilot.held, pilot.message = 'landing', set(), 'Landing'
@@ -280,7 +293,7 @@ def main(argv=None) -> int:
             p.setFont(QFont('Sans', 12))
             t = status.get('t')
             clock = f'{int(t // 60)}:{int(t % 60):02d}' if t is not None else '--:--'
-            found = f'{status.get("found", 0)} of {status.get("total", "?")} targets confirmed'
+            found = f'{status.get("found", 0)} of {status.get("total", "?")} targets found'
             alt = f'{altitude:.2f} m' if altitude is not None else '-'
             if phase == 'takeoff':
                 state = f'TAKING OFF: {alt} of {TAKEOFF_ALTITUDE_M:.2f} m'
@@ -295,12 +308,17 @@ def main(argv=None) -> int:
             elif outcome:
                 line += f'   RUN OVER: {status.get("crash") or outcome}'
             p.drawText(12, 26, line)
+            if time.monotonic() < shown['until']:
+                colour = {'found': '#3ecf6e', 'false': '#ff6b5e'}.get(shown['result'], '#f0c94a')
+                p.setFont(QFont('Sans', 20, QFont.Bold))
+                p.setPen(QColor(colour))
+                p.drawText(self.rect().adjusted(0, 60, 0, 0), Qt.AlignHCenter | Qt.AlignTop, shown['text'])
             p.setFont(QFont('Sans', 9))
             p.setPen(QColor('#8d93a3'))
             if speed is not None:
                 p.drawText(12, self.height() - 28, f'Simulation running at {speed:.2f}x real time: '
                            'the drone moves that much slower than the keys suggest')
-            p.drawText(12, self.height() - 10, 'T take off  L land  W/S A/D move  R/F up/down  Q/E turn  Space stop'
+            p.drawText(12, self.height() - 10, 'T take off  L land  W/S A/D move  R/F up/down  Q/E turn  Space stop  C target seen'
                        + (f'   held: {" ".join(held)}' if held else ''))
             p.end()
 

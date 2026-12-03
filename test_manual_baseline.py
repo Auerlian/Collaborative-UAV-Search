@@ -5,11 +5,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import manual_pilot as mp
-from manual_baseline import ScoreKeeper
-from target_map import TARGET_HEIGHT_M, camera_from_sdf
+import xml.etree.ElementTree as ET
 
-CAMERA = camera_from_sdf(Path(__file__).resolve().parent / 'drones' / 'drone_1.sdf')
+import manual_pilot as mp
+from manual_baseline import (LABELS_TOPIC, MIN_PIXELS, ScoreKeeper, add_check_camera, label_targets, labelled_targets,
+                             labels_from_image, target_pixels)
+
+DRONE_SDF = Path(__file__).resolve().parent / 'drones' / 'drone_1.sdf'
 
 
 # ----- keyboard to PX4 velocity -----
@@ -55,97 +57,153 @@ def test_heading_from_quaternion():
 
 
 # ----- scoring -----
-def box_for(pose, target_xy):
-    """The detector box a target standing at target_xy makes from a level pose (x, y, z, yaw): TargetMap in reverse."""
-    k = np.asarray(CAMERA['K']).reshape(3, 3)
-    fx, cx, cy = k[0, 0], k[0, 2], k[1, 2]
-    mount = CAMERA['mount_xyz_rpy']
-    x, y, z, yaw = pose
-    c, s = math.cos(yaw), math.sin(yaw)
-    rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
-    origin = np.array([x, y, z]) + rot @ np.asarray(mount[:3])
-    d = rot.T @ (np.array([target_xy[0], target_xy[1], 0.0]) - origin)
-    cp, sp = math.cos(mount[4]), math.sin(mount[4])
-    r = np.array([cp * d[0] - sp * d[2], d[1], sp * d[0] + cp * d[2]])
-    u, v = cx - fx * r[1] / r[0], cy - fx * r[2] / r[0]
-    tall = fx * TARGET_HEIGHT_M / math.dist(origin, (target_xy[0], target_xy[1], TARGET_HEIGHT_M / 2))
-    return {'x1': u - 8, 'x2': u + 8, 'y1': v - tall, 'y2': v, 'confidence': 0.9}
+TRUTH = [{'name': 'target_0', 'label': 1, 'xyz': [3.0, 0.0, 0.0]},
+         {'name': 'target_1', 'label': 2, 'xyz': [20.0, 0.0, 0.0]}]
 
 
-def make_keeper(time_limit=600.0):
-    return ScoreKeeper(CAMERA, [{'name': 'target_0', 'xy': [3.0, 0.0]}], 1, time_limit)
+def make_keeper(time_limit=600.0, truth=TRUTH):
+    return ScoreKeeper(truth, time_limit)
 
 
-def fly(keeper, t, x, y, yaw=0.0, z=1.15):
+def fly(keeper, t, x=0.0, y=0.0, yaw=0.0, z=1.15):
     keeper.on_pose(t, x, y, z, yaw)
     keeper.on_tilt(2.0)
     keeper.tick(t, 1000.0 + 2 * t)                       # the simulation runs at half real time
 
 
-def test_box_projection_round_trips():
-    keeper = make_keeper()
-    pose = (0.0, 0.0, 1.15, 0.0)
-    box = box_for(pose, (3.0, 0.4))
-    point = keeper.targets.floor_point(pose, (box['x1'] + box['x2']) / 2, box['y2'], 640, 480)
-    assert point == pytest.approx([3.0, 0.4], abs=1e-6)
-
-
-def test_confirms_with_the_mission_rule_and_times_from_takeoff():
-    keeper = make_keeper()
-    fly(keeper, 10.0, 0.0, 0.0, z=0.3)                   # on the ground: the clock has not started
+def test_press_finds_a_target_in_view_and_times_from_takeoff():
+    keeper = make_keeper(truth=TRUTH[:1])
+    fly(keeper, 10.0, z=0.3)                             # on the ground: the clock has not started
     assert keeper.takeoff_t is None
-    fly(keeper, 12.0, 0.0, 0.0)
+    fly(keeper, 12.0)
     assert keeper.takeoff_t == 12.0
-    # Three sightings from one place are not enough: the mission needs two viewpoints 1 m apart.
-    for t in (20.0, 20.5, 21.0):
-        fly(keeper, t, 0.0, 0.0)
-        keeper.on_detections(t, [box_for((0.0, 0.0, 1.15, 0.0), (3.0, 0.0))], 640, 480)
-    assert keeper.targets.summary()['found_count'] == 0
-    fly(keeper, 30.0, 0.0, 1.5, yaw=-0.46)
-    keeper.on_detections(30.0, [box_for((0.0, 1.5, 1.15, -0.46), (3.0, 0.0))], 640, 480)
-    fly(keeper, 30.2, 0.0, 1.5, yaw=-0.46)
+    fly(keeper, 29.6, x=0.5)
+    keeper.on_labels(29.6, {1: 400})
+    claim = keeper.on_claim(30.0)
+    assert claim['result'] == 'found' and claim['targets'] == ['target_0']
+    fly(keeper, 30.2, x=0.5)
     record = keeper.record(30.2, 1060.4)
     assert keeper.outcome == 'all found'
-    assert record['time_to_all_s'] == pytest.approx(18.0)            # confirmed at t = 30, took off at 12
-    assert record['matched_count'] == 1 and record['false_confirmations'] == 0
+    assert record['time_to_all_s'] == pytest.approx(18.0)            # pressed at t = 30, took off at 12
     assert record['found'][0]['t_from_takeoff'] == pytest.approx(18.0)
+    assert record['found'][0]['distance_m'] == pytest.approx(math.dist((0.5, 0, 1.15), (3.0, 0, 0.215)), abs=0.01)
+    assert record['false_claims'] == 0 and record['claims_count'] == 1
     assert record['real_time_factor'] == pytest.approx(0.5, abs=0.01)
-    assert record['path_m'] == pytest.approx(1.5, abs=0.01)
+    assert record['path_m'] == pytest.approx(0.5, abs=0.01)
 
 
-def test_boxes_the_wrong_size_do_not_count():
-    keeper = ScoreKeeper(CAMERA, [], 1, 600.0)
-    fly(keeper, 1.0, 0.0, 0.0)
-    for t, y, yaw in ((2.0, 0.0, 0.0), (2.5, 0.0, 0.0), (3.0, 1.5, -0.46), (3.5, 1.5, -0.46)):
-        fly(keeper, t, 0.0, y, yaw)
-        box = box_for((0.0, y, 1.15, yaw), (3.0, 0.0))
-        box['y1'] = box['y2'] - 4 * (box['y2'] - box['y1'])      # four times too tall for the target at that range
-        keeper.on_detections(t, [box], 640, 480)
-    assert keeper.targets.summary()['found_count'] == 0 and keeper.targets.summary()['candidates'] == 0
+def test_press_with_nothing_in_view_is_a_false_claim():
+    keeper = make_keeper()
+    fly(keeper, 1.0)
+    keeper.on_labels(1.8, {})
+    assert keeper.on_claim(2.0)['result'] == 'false'
+    assert keeper.record(2.0, 2.0)['false_claims'] == 1 and keeper.status(2.0)['found'] == 0
+
+
+def test_too_few_pixels_or_too_far_does_not_count():
+    keeper = make_keeper()
+    fly(keeper, 1.0)
+    keeper.on_labels(1.5, {1: MIN_PIXELS - 1})           # target_0 barely showing
+    keeper.on_labels(1.6, {2: 500})                      # target_1 plenty of pixels, but 20 m away
+    claim = keeper.on_claim(1.8)
+    assert claim['result'] == 'false' and set(claim['too_small']) == {'target_0', 'target_1'}
+    assert 'too small or far' in claim['text']
+
+
+def test_only_the_last_second_counts():
+    keeper = make_keeper()
+    fly(keeper, 1.0)
+    keeper.on_labels(1.0, {1: 400})
+    fly(keeper, 3.0)
+    keeper.on_labels(2.8, {})                            # the camera keeps sending frames, empty now
+    assert keeper.on_claim(3.0)['result'] == 'false'     # seen two seconds ago: gone from view now
+    keeper.on_labels(2.9, {1: 400})
+    assert keeper.on_claim(3.0)['result'] == 'found'
+
+
+def test_a_target_already_found_is_not_counted_twice_or_false():
+    keeper = make_keeper()
+    fly(keeper, 1.0)
+    keeper.on_labels(1.9, {1: 400})
+    assert keeper.on_claim(2.0)['result'] == 'found'
+    assert keeper.on_claim(2.1)['result'] == 'already found'
+    record = keeper.record(2.1, 2.1)
+    assert record['found_count'] == 1 and record['false_claims'] == 0
+
+
+def test_presses_before_takeoff_or_before_any_check_image_are_not_scored():
+    keeper = make_keeper()
+    fly(keeper, 1.0, z=0.2)
+    assert keeper.on_claim(1.0)['result'] == 'ignored'
+    fly(keeper, 2.0)
+    assert keeper.on_claim(2.0)['result'] == 'no check image'
+    assert keeper.record(2.0, 2.0)['claims_count'] == 0
 
 
 def test_crash_ends_the_run():
     keeper = make_keeper()
-    fly(keeper, 1.0, 0.0, 0.0)
+    fly(keeper, 1.0)
     for t in (2.0, 2.5, 3.2):
         keeper.on_pose(t, 0.0, 0.0, 1.0, 0.0)
         keeper.on_tilt(80.0)
         keeper.tick(t, t)
     assert keeper.outcome == 'crashed' and 'tipped over' in keeper.crash
-    keeper.on_detections(4.0, [box_for((0.0, 0.0, 1.15, 0.0), (3.0, 0.0))], 640, 480)
-    assert keeper.targets.summary()['candidates'] == 0   # nothing counts after the end
+    keeper.on_labels(3.9, {1: 400})
+    assert keeper.on_claim(4.0)['result'] == 'ignored'  # nothing counts after the end
 
 
 def test_time_limit_and_pilot_status_hides_truth():
     keeper = make_keeper(time_limit=60.0)
-    fly(keeper, 5.0, 0.0, 0.0)
-    fly(keeper, 64.0, 0.0, 0.0)
+    fly(keeper, 5.0)
+    fly(keeper, 64.0)
     assert keeper.outcome is None
-    fly(keeper, 65.0, 0.0, 0.0)
+    fly(keeper, 65.0)
     assert keeper.outcome == 'time limit'
     status = keeper.status(70.0)
-    assert status['t'] == 60.0 and status['found'] == 0 and status['total'] == 1
-    assert 'xy' not in str(status) and 'target_0' not in str(status)
+    assert status['t'] == 60.0 and status['found'] == 0 and status['total'] == 2
+    assert 'xyz' not in str(status) and 'target_0' not in str(status)
+
+
+# ----- world and drone set-up -----
+WORLD = """<?xml version='1.0'?>
+<sdf version="1.9"><world name="w">
+  <model name="wall_0"><pose>0 0 0 0 0 0</pose></model>
+  <model name="target_0"><pose>1 2 0.1 0 0 0</pose></model>
+  <model name="target_1"><pose>3 4 0 0 0 1</pose></model>
+</world></sdf>"""
+
+
+def test_label_targets_gives_each_target_its_own_label(tmp_path):
+    world = tmp_path / 'world.sdf'
+    world.write_text(WORLD)
+    truth = label_targets(world)
+    assert [(t['name'], t['label']) for t in truth] == [('target_0', 1), ('target_1', 2)]
+    assert truth[0]['xyz'] == [1.0, 2.0, 0.1]
+    label_targets(world)                                 # labelling twice does not add a second plugin
+    assert world.read_text().count('gz-sim-label-system') == 2
+    assert labelled_targets(world) == [dict(t, xyz=[float(v) for v in t['xyz']]) for t in truth]
+
+
+def test_check_camera_matches_the_drone_camera(tmp_path):
+    out = tmp_path / 'drone_1.sdf'
+    add_check_camera(DRONE_SDF, out)
+    model = ET.parse(out).getroot()
+    rgb = model.find(".//sensor[@name='rgbcam']")
+    check = model.find(".//sensor[@name='target_check']")
+    assert check.get('type') == 'segmentation' and check.findtext('camera/segmentation_type') == 'semantic'
+    assert check.findtext('pose') == rgb.findtext('pose')
+    assert check.findtext('camera/horizontal_fov') == rgb.findtext('camera/horizontal_fov')
+    assert check.findtext('topic') + '/labels_map' == LABELS_TOPIC
+
+
+def test_label_map_decoding():
+    labels = np.zeros((4, 6), np.uint8)
+    labels[1:3, 2:4] = 2
+    labels[0, 0] = 1
+    pixels = np.repeat(labels[:, :, None], 3, axis=2)
+    msg = type('Msg', (), {'width': 6, 'height': 4, 'step': 20,     # rows padded to 20 bytes
+                           'data': np.pad(pixels.reshape(4, 18), ((0, 0), (0, 2))).tobytes()})
+    assert target_pixels(labels_from_image(msg)) == {1: 1, 2: 4}
 
 
 def test_sim_speed():

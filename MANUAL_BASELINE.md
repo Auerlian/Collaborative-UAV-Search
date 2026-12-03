@@ -3,20 +3,20 @@
 A person flies one drone by keyboard to find the hidden targets, for comparison with the autonomous single-drone
 mission (`room_mission_node.py --drones 1`, or Mission Control's Final Mission with one drone).
 
-The world, the PX4 x500, its camera and the YOLO detector are the same as in the autonomous run. The differences:
-a person chooses where to fly and flies it from the camera alone; there is no SLAM, no map and no 3D-VFH obstacle
-avoidance; and the scorer takes the drone's pose from the simulator instead of from SLAM.
+The world, the PX4 x500 and its camera are the same as in the autonomous run. The differences: a person chooses
+where to fly, flies it from the camera alone, and is the detector, pressing C on seeing a target; there is no SLAM,
+no map, no YOLO and no 3D-VFH obstacle avoidance; and the scorer takes the drone's pose from the simulator.
 
 ## Run one
 
-On the Ubuntu VM, with the workspace built and the detector set up (as for the Final Mission):
+On Ubuntu 24.04 with ROS 2 Jazzy, with the workspace built (`setup_env.py`):
 
 ```bash
 python3 run_manual_baseline.py --seed 41 --pilot P1
 ```
 
-It generates the world, starts Gazebo headless (so the pilot cannot see the building), PX4, the detector, the
-scorer and the pilot's window. Click the window, then:
+It generates the world, starts Gazebo headless (so the pilot cannot see the building), PX4, the scorer and the
+pilot's window. Click the window, then:
 
 | Key | Effect |
 | --- | --- |
@@ -25,23 +25,31 @@ scorer and the pilot's window. Click the window, then:
 | R F | Up and down (kept between 0.5 m and 2.0 m) |
 | Q E | Turn left and right |
 | Space | Stop. Releasing every key, or clicking away from the window, also stops |
+| C | "I can see a target." The window answers: TARGET FOUND, Already found that one, or No target there |
 
-The window shows only the camera, with a status line: time since take-off, targets confirmed, height, and how fast
-the simulation is running. The VM runs it well below real time, so the drone moves more slowly than the keys
-suggest.
+The window shows only the camera, with a status line: time since take-off, targets found, height, and how fast the
+simulation is running.
+
+On a machine without an NVIDIA GPU, `start.py` normally holds the simulation to 0.2x real time and drops the camera
+to 2 Hz with its light lidar. The launcher instead asks for real time (`--rtf 1.0`) and a minimal lidar (32x2 at
+1 Hz, which nothing here uses), so the camera keeps its 5 Hz and Gazebo runs as fast as the machine allows.
 
 Close the window to end the run. The result is in `mission_runs/baselines/<time>-seed<S>-<pilot>/baseline.json`.
 
 ## What counts
 
-- **Found:** a target is found when `target_map.py` confirms it with the autonomous mission's thresholds: 3
-  detections from at least 2 camera positions 1 m apart, mean confidence at least 0.6, and a box the right size
-  for the target at that distance. The pilot's window shows the count, not where they are.
-- **Differences from the mission's rule:** the mission also needs the floor point to have been seen empty by its
-  lidar, and no wall in its SLAM map between the camera and the target. Those need SLAM, so they are left out
-  here. The pose is the simulator's true pose rather than a SLAM estimate. Say so when you compare the two.
-- **Clock:** simulation time from take-off (the drone first above 0.7 m) to the last confirmation.
-- **The run ends** when every target is confirmed (`all found`), the drone crashes (`crashed`, by the mission's
+- **Found:** the pilot presses C. The drone carries a second, invisible camera: a Gazebo segmentation camera at
+  the same mount and field of view as the one the pilot sees (320x240 at 5 Hz). Each target in the world has its
+  own label, so this camera reports exactly how many pixels of each target are in view and not hidden by walls or
+  furniture. A press finds every not-yet-found target that had at least 30 visible pixels (about 120 in the pilot's
+  640x480 view) in the second before the press, within 7 m (the autonomous detector's range).
+- **Wrong presses:** a press with no new target in view is a false claim. It costs nothing but is recorded
+  (`false_claims`), so report it: a pilot who presses all the time is searching differently from one who presses
+  when sure.
+- **Not the same detector:** the autonomous mission needs YOLO to confirm a target from two viewpoints; here a
+  person's eyes do it, checked against the simulator. Say so when you compare the two.
+- **Clock:** simulation time from take-off (the drone first above 0.7 m) to the press that finds the last target.
+- **The run ends** when every target is found (`all found`), the drone crashes (`crashed`, by the mission's
   `CrashWatch`: tipped over, or down without landing), or `--time-limit` passes (`time limit`, default 900 s).
 
 ## The result
@@ -49,26 +57,54 @@ Close the window to end the run. The result is in `mission_runs/baselines/<time>
 | Field | Meaning |
 | --- | --- |
 | `outcome` | `all found`, `crashed`, `time limit` or `stopped` |
-| `time_to_all_s` | Simulation seconds from take-off to the last confirmation (only when all were found) |
-| `found` | Each confirmed target with `t_from_takeoff`, and `matches`: the true target it is within 1.5 m of |
-| `matched_count`, `false_confirmations` | Confirmed targets that are real, and those that are not |
+| `time_to_all_s` | Simulation seconds from take-off to the press that found the last target (only when all were found) |
+| `found` | Each target found, with `t_from_takeoff`, its visible `pixels` and `distance_m` when the pilot pressed |
+| `claims_count`, `false_claims` | Presses while flying, and those with no new target in view |
+| `claims` | Every press: what was visible, and what was in view but too small or far to count |
+| `rule` | The pixel, range and time-window thresholds used |
 | `real_time_factor` | Simulation seconds per real second. The pilot thinks in real time, so report it |
 | `path_m`, `max_speed_mps` | Distance flown after take-off, and the fastest speed |
 | `crash`, `notes` | Why it crashed, and what happened when |
 
-`run.json` keeps the settings and the code version; `inputs.jsonl` every key press; `logs/` each process's output.
+## Where the data goes
+
+Each run gets its own folder, named by its start time (UTC), seed and pilot, with `-practice` on practice runs:
+
+```
+mission_runs/baselines/<YYYYMMDDTHHMMSSZ>-seed<S>-<pilot>[-practice]/
+  baseline.json   the result (above); rewritten every second, so a crash or Ctrl+C still leaves one
+  run.json        the settings (seed, difficulty, pilot, practice, speed, time limit, rtf) and the code version:
+                  commit, branch and any changed files
+  world.sdf       the exact world flown, with its targets labelled; baseline.json's world_sha256 identifies it
+  drone_1.sdf     the drone model with its check camera
+  inputs.jsonl    every key press and release, with simulation and wall time, one JSON object per line
+  logs/           each process's output: px4_fleet (Gazebo and PX4), scorer, pilot, check_bridge, generate
+```
+
+A run is about 300 KB. `mission_runs/` is ignored by git, so runs stay on the machine that flew them until they
+are copied off (for example with `scp -r <user>@<host>:<repo>/mission_runs/baselines .`).
+
+`run.json` records the exact code only when the baseline files are committed on that machine; otherwise its
+`changed_files` lists what differed from the commit.
+
+Not recorded yet: the drone's flight path (only `path_m`, its length), and a summary across runs. Leave practice
+runs out of results; their folder names and `run.json` mark them.
 
 ## A fair comparison
 
-- Use seeds that are not in `used_seeds.txt` (the detector's training worlds); the launcher refuses them.
+- Use seeds that are not in `used_seeds.txt` (the detector's training worlds, which the autonomous runs should
+  avoid); the launcher refuses them.
 - Give each pilot a practice run on a seed of its own first (`--practice`), then each test seed once: a second
   flight of the same world measures memory, not search.
 - Run the autonomous mission on the same seeds and difficulty, and time it the same way: from take-off to its last
   confirmation.
+- If the pixel threshold is changed (`manual_baseline.py --min-pixels`), keep it the same for every pilot.
 - Keep the speed at 0.5 m/s, the autonomous search's cap, unless both sides change.
-- Report `real_time_factor`. A pilot reacting in real time to a simulation at 0.2x has five real seconds for each
-  simulated one, which the autonomous mission does not.
+- Report `real_time_factor`. A pilot reacting in real time to a slowed simulation has more real seconds for each
+  simulated one than the autonomous mission needs. Note the autonomous runs' speed as well: on a CPU-only machine
+  `start.py` caps those at 0.2x.
 
 ## Checks
 
-The control maths and the scoring are tested without ROS: `python3 -m pytest test_manual_baseline.py`.
+The control maths, the scoring and the world and drone set-up are tested without ROS:
+`python3 -m pytest test_manual_baseline.py`.

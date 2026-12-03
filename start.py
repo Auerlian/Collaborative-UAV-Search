@@ -23,6 +23,8 @@ DRONE_SCALE = 0.6  # Revertable: set to 1.0 when reverting drones/drone_*.sdf to
 LIDAR_PROFILES = {
     'full': None,
     'light': {'horizontal': 256, 'vertical': 16, 'update_rate': 5, 'camera_rate': 2},
+    # For runs that do not use the lidar (the manual baseline): almost no lidar, camera left at its own rate.
+    'minimal': {'horizontal': 32, 'vertical': 2, 'update_rate': 1},
 }
 
 
@@ -282,7 +284,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--drone-type', default='gz_x500',
                         help='PX4 airframe (default gz_x500 for fixed rgbcam on x500_06)')
     parser.add_argument('--lidar', choices=sorted(LIDAR_PROFILES), default='full',
-                        help='3D lidar profile: full (512x64 at 10 Hz) or light (256x16 at 5 Hz)')
+                        help='3D lidar profile: full (512x64 at 10 Hz), light (256x16 at 5 Hz) or minimal '
+                             '(32x2 at 1 Hz, for runs without SLAM; kept in CPU mode)')
     parser.add_argument('--rtf', type=float, default=None,
                         help='Target Gazebo real_time_factor (default: 0.20 on CPU-only/cpu-mode, 1.0 on GPU)')
     parser.add_argument('--cpu-mode', action='store_true',
@@ -312,8 +315,8 @@ def main(argv: list[str] | None = None) -> int:
     cpu_mode = bool(args.cpu_mode or not setup_env.has_usable_gazebo_gpu())
     gpu_desc = configure_gz_env(env, px4_dir, cpu_mode=args.cpu_mode)
     target_rtf = args.rtf if args.rtf is not None else (0.20 if cpu_mode else 1.0)
-    lidar_profile = 'light' if cpu_mode else args.lidar
-    if cpu_mode and args.lidar != 'light':
+    lidar_profile = 'light' if cpu_mode and args.lidar != 'minimal' else args.lidar
+    if lidar_profile != args.lidar:
         print(f"CPU-only mode: forcing --lidar light (overriding --lidar {args.lidar}).", flush=True)
     print(
         f"Gazebo partition: {env['GZ_PARTITION']} | Graphics: {gpu_desc} | "
