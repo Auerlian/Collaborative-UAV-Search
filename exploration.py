@@ -42,7 +42,14 @@ FLOWN_CLEAR_M = 0.2            # (sanity floor for the door centre lines below)
 # (1 Dec, seed 303) the mission ended with the kitchen and bedroom unreachable and 0/3 targets found.
 CLEAR_SAFE_M = 0.45
 UNKNOWN_CLEAR_M = 0.45         # an unmapped wall is unknown, not free (run 103611: a goal 0.15 m from an unseen wall)
-DOOR_FLY_WIDTH_M = (0.9, 1.5)  # a doorway (from the lidar's wall hits) this wide gets a centre line the drones may fly
+GAP_CLEAR_M = 0.3              # a crossing between flyable areas keeps this far from obstacle cells (~0.6 m+ opening;
+                               # 0.6x X500 is 0.48 m across the rotor tips; obstacle cells are 0.2 m OctoMap voxels)
+GAP_MAX_M = 1.5                # ... and is at most this long (a wall and the unsafe band either side of it)
+GAP_AREA_MIN_CELLS = 20        # flyable areas smaller than this (0.2 m^2) are not joined up
+DOOR_FLY_WIDTH_M = (0.75, 1.5) # a doorway (from the lidar's wall hits) this wide gets a centre line the drones may fly
+                               # (was 0.9: the world's doors are 1.0 m, but the lidar measured some at 0.79-0.85 m, so
+                               # the rooms behind them were never reachable; Gazebo run 2 Dec 01:25, 3 of 13 doorways,
+                               # one the only way to the largest frontier. 0.6x X500: 0.48 m across the rotor tips)
 DOOR_LINE_M = 0.9              # the centre line runs this far either side of the door ...
 DOOR_LINE_MAX_M = 2.0          # ... and on through space the lidar saw empty straight ahead (the room beyond is often
                                # seen only as a wedge through the door: unmapped on both sides, so not yet safe)
@@ -57,8 +64,15 @@ TIGHT_WIDTH_M = 2.2            # ... at most this wide: two drones cannot pass (
 CLUTTER_SHARE = 0.10           # furniture covering this share of the floor within 1 m: cluttered
 EDGE_M = 0.8                   # unmapped space this close: walls there may not be seen yet
 CRASH_M = 1.5                  # around a crashed drone (and whatever it hit)
+CRASH_ROUTE_WEIGHT = 6.0       # a metre flown inside that costs this many extra: routes go round a crash site when
+                               # there is a way round, and through it only when there is not (it used to set speed
+                               # and height only, so routes went straight over a downed drone)
 FURNITURE_TOP_M = 1.4          # an obstacle column whose top is below this is furniture (walls reach the ceiling)
 OVERHEAD_M = 1.45              # cells only above this in a column hang from above (lamps, door tops)
+LINTEL_SPAN_M = 0.5            # a hanging strip whose ends touch full-height wall this far apart is a door's lintel: the
+                               # drones fly under it. The SLAM map's heights drift by up to ~0.4 m from place to place, so
+                               # a 2.1 m lintel can map at 1.7 m, inside BAND (seed 44376, 2 Dec 10:48: the bedroom 4
+                               # door was sealed by its lintel, the room behind it never reached)
 NEAR_FURNITURE_M = 0.6         # fly higher (RAISED_ALTITUDE_M) this close to furniture: vertical margin over its top
 NEAR_HANGING_M = 0.8           # ... unless something hangs this close (the rotors would reach it)
 RAISED_ALTITUDE_M = 1.3
@@ -76,9 +90,15 @@ CAM_HALF_FOV = 0.55            # rad (the camera's 1.2 rad, less a margin at the
 CAM_YAWS = 16                  # viewpoint headings tried
 VIEW_SPACING_M = 0.6           # viewpoint candidates on this lattice
 VIEW_CLEARANCE_M = 0.45
+PATCH_MIN_M2 = 0.5             # unsearched floor smaller than this cannot hide a target (a 0.4 m chameleon) ...
+PATCH_MIN_WIDTH_M = 0.4        # ... nor a strip thinner than this (along walls, round furniture): not searched for
+UNSEEN_DEPTH_M = 3.0           # a frontier's value: the unknown floor within this distance behind it
+UNSEEN_MAX_M2 = 40.0           # (capped: a big unknown area is still one room's worth at a time)
 MIN_GAIN_M2 = 0.6              # a viewpoint must show at least this much unsearched floor
 VIEW_CANDIDATES = 150          # viewpoints tried per decision: the nearest ones (CPU)
-MAX_LEG_M = 3.0                # legs are replanned at every waypoint with the map seen since
+MAX_LEG_M = 3.0                # legs are replanned at every waypoint with the map seen since ...
+OPEN_LEG_M = 5.0               # ... and may be this long where the whole leg keeps OPEN_CLEAR_M from obstacles:
+OPEN_CLEAR_M = 1.0             # drone_flight stops at every goal and only reaches ~1.8 m/s on goals 5 m+ away
 GHOST_M = 0.4                  # new OctoMap cells this close to a drone are the drone (0.6x reach 0.24 m + a cell)
 GOAL_SNAP_M = 0.5              # a goal no longer flyable is moved to the nearest flyable cell this close
 DOOR_STANDOFF_M = (0.8, 0.6, 0.45)   # a doorway is flown square: from this far in front of its centre straight
@@ -142,6 +162,7 @@ class ExploreMap:
         self.seen = np.zeros((1, 1), bool)
         self.occ = np.zeros((1, 1), bool)
         self.searched = np.zeros((1, 1), bool)
+        self.view_headings = np.zeros((1, 1), np.uint8)  # geometric headings with a fresh camera frame
         self.ghost = np.zeros((1, 1), bool)     # occupied cells that were a drone (see set_occupied)
         self.flown = np.zeros((1, 1), bool)     # cells on the drones' own flight paths
         self.hit_x = np.zeros((1, 1), np.float32)   # lidar hits per cell (sum of x, y and count): where walls
@@ -171,7 +192,7 @@ class ExploreMap:
             lo, hi = np.minimum(lo, a_lo), np.maximum(hi, a_hi)
         lo, hi = lo - self.margin, hi + self.margin
         shape = tuple((hi - lo + 1).tolist())
-        names = ('seen', 'occ', 'searched', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging')
+        names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging')
         grown = [np.zeros(shape, getattr(self, n).dtype) for n in names]
         if self.seen.size > 1:
             o = self.k0 - lo
@@ -214,7 +235,6 @@ class ExploreMap:
                 return np.empty((0, 2), np.int64)
             corners = np.concatenate([xy + [dx, dy] for dx in (-half, 0.0, half) for dy in (-half, 0.0, half)])
             return np.unique(keys_of(corners), axis=0)
-        keys = footprint(pts[:, :2])
         # Columns: furniture ends below FURNITURE_TOP_M; a hanging object has cells only above OVERHEAD_M.
         if len(every):
             columns, first, inverse = np.unique(np.floor(every[:, :2] / cell_size + 1e-6).astype(np.int64), axis=0,
@@ -222,16 +242,23 @@ class ExploreMap:
             inverse = inverse.ravel()
             lo = np.full(len(columns), np.inf)
             hi = np.full(len(columns), -np.inf)
-            np.minimum.at(lo, inverse, every[:, 2])
+            # lo: the column's lowest cell from the band's bottom up (the floor under a lamp or a lintel is no part
+            # of it: with the floor counted no column was ever hanging, and door tops closed doorways)
+            np.minimum.at(lo, inverse, np.where(every[:, 2] >= BAND[0] - cell_size / 2, every[:, 2], np.inf))
             np.maximum.at(hi, inverse, every[:, 2])
             centres = every[first, :2]              # each column's own cell centre
             furn_xy = centres[(hi >= BAND[0] - cell_size / 2) & (hi < FURNITURE_TOP_M)].astype(float)
-            hang_xy = centres[lo >= OVERHEAD_M].astype(float)
+            hang_xy = centres[(lo >= OVERHEAD_M) & (lo <= BAND[1] + cell_size / 2)].astype(float)   # down into the band
+            in_band = (every[:, 2] >= BAND[0] - cell_size / 2) & (every[:, 2] <= BAND[1] + cell_size / 2)
+            hanging_pt = lo[inverse] >= OVERHEAD_M
+            keys = footprint(every[in_band & ~hanging_pt, :2])       # standing: walls, furniture, people
+            hang_keys = footprint(every[in_band & hanging_pt, :2])   # hanging into the band: lamps, door tops
         else:
             furn_xy = hang_xy = np.empty((0, 2))
+            keys = hang_keys = np.empty((0, 2), np.int64)
         fkeys, hkeys = footprint(furn_xy), footprint(hang_xy)
         with self.lock:
-            self._ensure(np.concatenate([keys, fkeys, hkeys]))
+            self._ensure(np.concatenate([keys, hang_keys, fkeys, hkeys]))
             self.furniture[:] = False
             self.hanging[:] = False
             if len(fkeys):
@@ -242,6 +269,10 @@ class ExploreMap:
             self.occ[:] = False
             if len(keys):
                 self.occ[self._idx(keys)] = True
+            if len(hang_keys):
+                hang = np.zeros_like(self.occ)
+                hang[self._idx(hang_keys)] = True
+                self.occ |= hang & ~self._lintels(hang & ~self.occ, self.occ)
             new = self.occ & ~before
             if len(drones) and new.any():
                 cells = np.argwhere(new)
@@ -252,6 +283,32 @@ class ExploreMap:
                 self.ghost[cells[near, 0], cells[near, 1]] = True
             self.version += 1
             self._derived = None
+
+    @staticmethod
+    def _lintels(hang: np.ndarray, standing: np.ndarray) -> np.ndarray:
+        """
+        The hanging cells (only above OVERHEAD_M in their column) that are a door's lintel: a strip whose ends touch
+        full-height obstacles (the jambs) at least LINTEL_SPAN_M apart. The drones fly under these; a lamp hanging in
+        the open, or against one wall, still blocks.
+        """
+        out = np.zeros_like(hang)
+        if not hang.any() or not standing.any():
+            return out
+        ring = np.ones((3, 3), bool)
+        labels, n = ndimage.label(hang, structure=ring)
+        for k, box in enumerate(ndimage.find_objects(labels), start=1):
+            lo = [max(0, s.start - 2) for s in box]
+            win = (slice(lo[0], box[0].stop + 2), slice(lo[1], box[1].stop + 2))
+            part = labels[win] == k
+            # Where it meets standing obstacles: a lintel meets the two jambs, apart; a lamp against a wall, one place.
+            contact, m = ndimage.label(ndimage.binary_dilation(part, structure=ring) & standing[win], structure=ring)
+            if m < 2:
+                continue
+            ends = np.array(ndimage.center_of_mass(contact, contact, range(1, m + 1)))
+            span = max(math.dist(p, q) for p in ends for q in ends) * RES
+            if span >= LINTEL_SPAN_M:
+                out[win] |= part
+        return out
 
     def add_scan(self, origin_xy, points_xyz) -> None:
         """Mark the cells crossed by a scan's rays at flight height (map frame) as seen to be empty."""
@@ -316,8 +373,8 @@ class ExploreMap:
             self.version += 1
             self._derived = None
 
-    def add_view(self, xy, yaw) -> int:
-        """The floor a camera at (xy, yaw) sees (to CAM_FAR_M, line of sight on the map) is searched."""
+    def add_view(self, xy, yaw, *, record_heading=False, mark_searched=True) -> int:
+        """Update estimated visible floor and, optionally, detector-frame heading evidence."""
         with self.lock:
             d = self.derived()
             c = self.cell(xy)
@@ -327,8 +384,32 @@ class ExploreMap:
             ci, cj = c[0] + fi[vis], c[1] + fj[vis]
             free = d['free'][ci, cj]
             before = int(self.searched[ci[free], cj[free]].sum())
-            self.searched[ci[free], cj[free]] = True
-            return int(free.sum()) - before
+            if mark_searched:
+                self.searched[ci[free], cj[free]] = True
+            if record_heading:
+                heading = int(round((yaw + math.pi) / (2 * math.pi) * 8)) % 8
+                self.view_headings[ci[free], cj[free]] |= np.uint8(1 << heading)
+            return int(free.sum()) - before if mark_searched else 0
+
+    def mark_view(self, xy, yaw) -> int:
+        """A search viewpoint was flown and looked from: its planned floor (best_view's footprint) is searched.
+        add_view marks what the camera saw from the drone's measured heading, with a finer sight-line test; floor the
+        planner counted but that test missed kept the same viewpoint best, and it was handed out again and again
+        (Gazebo run 1 Dec 16:19: one drone given the same 3.5 m^2 view four times in 20 s)."""
+        with self.lock:
+            c = self.cell(xy)
+            if not self.inside(c):
+                return 0
+            d = self.derived()
+            before = int(self.searched.sum())
+            for prints, n in ((self.view_prints, CAM_YAWS), (self.footprints, 72)):
+                k = int(round((yaw + math.pi) / (2 * math.pi) * n)) % n
+                fi, fj, li, lj = prints[k]
+                vis = self._visible(c, fi, fj, li, lj)
+                ci, cj = c[0] + fi[vis], c[1] + fj[vis]
+                free = d['free'][ci, cj]
+                self.searched[ci[free], cj[free]] = True
+            return int(self.searched.sum()) - before
 
     def _visible(self, c, fi, fj, li, lj):
         shape = self.occ.shape
@@ -457,6 +538,8 @@ class ExploreMap:
         index.flat[flat] = np.arange(len(flat))
         self._node = index
         weight = 1.0 + CENTRE_WEIGHT * np.clip(CLEAR_GOOD_M - clearance, 0.0, None) / CLEAR_GOOD_M
+        if self.incidents:
+            weight = weight + CRASH_ROUTE_WEIGHT * self._near_incidents(shape)
         rows, cols, vals = [], [], []
         H, W = shape
         for di, dj in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]:
@@ -488,13 +571,89 @@ class ExploreMap:
 
     def door_lines(self, d=None) -> np.ndarray:
         """
-        The centre lines of the doorways on the map (cached per map version): for each narrow passage, the door at
-        its middle (door_at, from the lidar's wall hits) if it is DOOR_FLY_WIDTH_M wide, as a line of cells along the
-        door's normal DOOR_LINE_M either side of its centre. Narrower gaps are not flown at all.
+        The crossings between separate flyable areas (cached per map version): rooms are joined to each other only
+        through doorways, and a doorway is never "safe" (no cell in a 1.0 m door is CLEAR_SAFE_M from both jambs), so
+        without a crossing every room is an island and frontiers in other rooms have no route.
+
+        For every pair of safe areas, the shortest way between them through seen-empty floor that keeps GAP_CLEAR_M
+        from mapped obstacles (so the opening is at least ~2 x GAP_CLEAR_M wide), at most GAP_MAX_M long, is added as a
+        crossing, kept to the middle of the opening. Found from what joins the areas, not from what a doorway looks
+        like: the earlier detector (narrow cells by axis run width, then door_at at local clearance peaks) put its
+        lines along walls and in room corners and missed the real doorways (Gazebo run 2 Dec 02:36: 7 doorways
+        1.0-1.2 m wide, none bridged, each drone confined to its own room, "7 frontiers, 0 reachable").
         """
         d = self.derived() if d is None else d
         if getattr(self, '_door_cache', (None,))[0] == self.version:
             return self._door_cache[1]
+        free, clearance = d['free'], d['clearance']
+        safe = self.safe(d)
+        lines = np.zeros_like(free)
+        doors = []
+        # Areas as the routes see them: joined only edge to edge. Routes never cut a corner, so two safe areas that
+        # touch only diagonally are not joined for a route; labelled 8-connected they counted as one area here, got no
+        # crossing, and the west of the building stayed unreachable (run 2 Dec 03:24: 20 of 21 cells flyable).
+        labels, n = ndimage.label(safe, structure=ndimage.generate_binary_structure(2, 1))
+        if n >= 2:
+            sizes = ndimage.sum(safe, labels, index=np.arange(1, n + 1))
+            keep = np.zeros(n + 1, bool)
+            keep[1:] = sizes >= GAP_AREA_MIN_CELLS
+            owner = np.where(keep[labels], labels, 0).astype(np.int32)
+            dist = np.where(owner > 0, 0, -1).astype(np.int32)
+            passable = free & (clearance >= GAP_CLEAR_M)
+            half = int(math.ceil(GAP_MAX_M / RES / 2)) + 1
+            ring = np.ones((3, 3), bool)
+            # Grow every area out through passable floor, one cell a step, until the growth fronts meet.
+            for step in range(1, half + 1):
+                grown = ndimage.grey_dilation(owner, footprint=ring)
+                new = (owner == 0) & passable & (grown > 0)
+                if not new.any():
+                    break
+                owner[new] = grown[new]
+                dist[new] = step
+            # Where two different areas touch: per pair, the meeting with the shortest crossing, then the most room.
+            best = {}
+            H, W = owner.shape
+            for di, dj in ((0, 1), (1, 0), (1, 1), (1, -1)):
+                a = owner[max(0, -di):H - max(0, di), max(0, -dj):W - max(0, dj)]
+                b = owner[max(0, di):H - max(0, -di), max(0, dj):W - max(0, -dj)]
+                hit = (a > 0) & (b > 0) & (a != b)
+                for i, j in np.argwhere(hit):
+                    ca = (i + max(0, -di), j + max(0, -dj))
+                    cb = (i + max(0, di), j + max(0, dj))
+                    key = (min(owner[ca], owner[cb]), max(owner[ca], owner[cb]))
+                    total = int(dist[ca] + dist[cb] + 1)
+                    room = float(min(clearance[ca], clearance[cb]))
+                    if key not in best or (total, -room) < best[key][0]:
+                        best[key] = ((total, -room), ca, cb)
+            for (total, _), ca, cb in best.values():
+                if total * RES > GAP_MAX_M + RES:
+                    continue
+                path = self._descend(ca, owner, dist, clearance)[::-1] + self._descend(cb, owner, dist, clearance)
+                mask = np.zeros_like(free)
+                for c in path:
+                    mask[c] = True
+                # Three cells wide where there is room, so a diagonal crossing has no corner to cut.
+                lines |= mask | (ndimage.binary_dilation(mask, structure=ring) & passable)
+                pinch = max(path, key=lambda c: -clearance[c])
+                ends = np.subtract(self.centre(path[-1]), self.centre(path[0]))
+                norm = float(np.hypot(*ends))
+                if norm > 0:
+                    doors.append((np.asarray(self.centre(pinch)), ends / norm))
+        # Plus the centre lines of doorways from the lidar's own hits: the OctoMap's 0.2 m cells can map a 1.0 m door
+        # narrower than GAP_CLEAR_M allows, while its jambs, seen by the lidar, show it is wide enough.
+        centre_lines, centre_doors = self._door_centre_lines(d)
+        lines |= centre_lines
+        doors += [door for door in centre_doors if all(np.linalg.norm(door[0] - c) > 0.35 for c, _ in doors)]
+        self._door_cache = (self.version, lines, doors)
+        return lines
+
+    def _door_centre_lines(self, d) -> tuple:
+        """
+        Door centre lines from the lidar's own wall hits (the detector before the area crossings, kept): for each narrow
+        passage, the door at
+        its middle (door_at, from the lidar's wall hits) if it is DOOR_FLY_WIDTH_M wide, as a line of cells along the
+        door's normal DOOR_LINE_M either side of its centre. Narrower gaps are not flown at all.
+        """
         free, clearance = d['free'], d['clearance']
         width = np.minimum(_run_width(d['occ'], 0), _run_width(d['occ'], 1)) * RES
         narrow = free & (width <= DOORWAY_WIDTH_M) & (clearance >= FLOWN_CLEAR_M)
@@ -533,8 +692,23 @@ class ExploreMap:
                         lines[ci, cj] = True
                         if dist > DOOR_LINE_M and safe[ci, cj].all():
                             break                       # joined safe space
-        self._door_cache = (self.version, lines, doors)
-        return lines
+        return lines, doors
+
+    @staticmethod
+    def _descend(cell, owner, dist, clearance) -> list:
+        """From a meeting cell back into its area: each step to a neighbour one closer, keeping to the middle."""
+        path = [tuple(cell)]
+        area = owner[cell]
+        H, W = owner.shape
+        while dist[path[-1]] > 0:
+            i, j = path[-1]
+            options = [(i + di, j + dj) for di in (-1, 0, 1) for dj in (-1, 0, 1)
+                       if (di or dj) and 0 <= i + di < H and 0 <= j + dj < W
+                       and owner[i + di, j + dj] == area and dist[i + di, j + dj] == dist[i, j] - 1]
+            if not options:
+                break
+            path.append(max(options, key=lambda c: clearance[c]))
+        return path
 
     def nearest_reachable(self, field, xy, within: float = math.inf, avoid=(), avoid_m: float = 1.0):
         """The reachable safe cell (finite cost in field, never on a door line) nearest to xy, at most `within` m from
@@ -675,7 +849,8 @@ class ExploreMap:
                 # Extend the straight leg from anchor while the line stays as clear as the path and short enough.
                 j = i
                 while (j + 1 <= hi and narrow[j + 1] == narrow[anchor + 1]
-                       and math.dist(path[anchor], path[j + 1]) * RES <= MAX_LEG_M
+                       and math.dist(path[anchor], path[j + 1]) * RES <= (
+                           OPEN_LEG_M if min(clearance[c] for c in path[anchor:j + 2]) >= OPEN_CLEAR_M else MAX_LEG_M)
                        and self._line_ok(clearance, path[anchor], path[j + 1], min(clearance[c] for c in path[anchor:j + 2]))):
                     j += 1
                 points.append(self.centre(path[j]))
@@ -702,6 +877,18 @@ class ExploreMap:
             self.incidents.append((float(xy[0]), float(xy[1])))
             self.version += 1
             self._derived = None
+
+    def _near_incidents(self, shape) -> np.ndarray:
+        """Cells within CRASH_M of a crash site."""
+        crash = np.zeros(shape, bool)
+        r = int(math.ceil(CRASH_M / RES))
+        for x, y in self.incidents:
+            c = self.cell((x, y))
+            i0, i1, j0, j1 = max(0, c[0] - r), min(shape[0], c[0] + r + 1), max(0, c[1] - r), min(shape[1], c[1] + r + 1)
+            if i0 < i1 and j0 < j1:
+                ii, jj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1), indexing='ij')
+                crash[i0:i1, j0:j1] |= np.hypot(ii - c[0], jj - c[1]) * RES <= CRASH_M
+        return crash
 
     def near_incident(self, xy, radius: float = CRASH_M) -> bool:
         return any(math.dist(xy, c) < radius for c in self.incidents)
@@ -949,8 +1136,94 @@ class ExploreMap:
                 return False
         return True
 
+    def search_patches(self) -> tuple:
+        """
+        Unsearched floor as patches a target could hide in: (patches, labels). Strips thinner than PATCH_MIN_WIDTH_M
+        and pieces under PATCH_MIN_M2 are left out: in a room that is 90% searched, the scraps along walls and round
+        furniture each made another 2 m^2 viewpoint and kept drones there (Gazebo run 2 Dec 09:10). Each patch:
+        {'label', 'area_m2', 'centroid' (xy)}; labels: the patch label per cell (0: none).
+        """
+        with self.lock:
+            d = self.derived()
+            target = d['free'] & ~self.searched
+            r = max(1, int(round(PATCH_MIN_WIDTH_M / RES / 2)))
+            disk = np.hypot(*np.mgrid[-r:r + 1, -r:r + 1]) <= r
+            core = ndimage.binary_opening(target, structure=disk) if target.any() else target
+            labels, n = ndimage.label(core, structure=np.ones((3, 3), bool))
+            patches = []
+            if n:
+                sizes = ndimage.sum(core, labels, index=np.arange(1, n + 1))
+                centres = ndimage.center_of_mass(core, labels, index=np.arange(1, n + 1))
+                for k in range(1, n + 1):
+                    area = float(sizes[k - 1]) * RES * RES
+                    if area < PATCH_MIN_M2:
+                        labels[labels == k] = 0
+                        continue
+                    patches.append({'label': k, 'area_m2': area,
+                                    'centroid': self.centre(tuple(int(round(v)) for v in centres[k - 1]))})
+            return patches, labels
+
+    def frontier_regions(self) -> list:
+        """
+        Frontier clusters grouped by the unknown area they border: one explore task per unexplored region, not per
+        fragment (Gazebo run 2 Dec 09:10: a dozen frontier tasks along two openings). Each region: {'frontiers'
+        (the clusters, as frontiers() gives them), 'unseen_m2' (unknown floor within UNSEEN_DEPTH_M behind them,
+        capped at UNSEEN_MAX_M2: what exploring it would reveal), 'centroid'}.
+        """
+        with self.lock:
+            fronts = self.frontiers()
+            if not fronts:
+                return []
+            d = self.derived()
+            unknown = d['unknown']
+            labels, _ = ndimage.label(unknown, structure=np.ones((3, 3), bool))
+            r = int(round(UNSEEN_DEPTH_M / RES))
+            groups = {}
+            for f in fronts:
+                c = self.cell(f['centroid'])
+                i0, i1 = max(0, c[0] - 4), min(labels.shape[0], c[0] + 5)
+                j0, j1 = max(0, c[1] - 4), min(labels.shape[1], c[1] + 5)
+                near = labels[i0:i1, j0:j1]
+                ids = near[near > 0]
+                key = int(np.bincount(ids).argmax()) if ids.size else -len(groups) - 1
+                groups.setdefault(key, []).append(f)
+            regions = []
+            for key, members in groups.items():
+                mask = np.zeros(unknown.shape, bool)
+                for f in members:
+                    c = self.cell(f['centroid'])
+                    i0, i1 = max(0, c[0] - r), min(mask.shape[0], c[0] + r + 1)
+                    j0, j1 = max(0, c[1] - r), min(mask.shape[1], c[1] + r + 1)
+                    ii, jj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1), indexing='ij')
+                    disc = np.hypot(ii - c[0], jj - c[1]) <= r
+                    window = (labels[i0:i1, j0:j1] == key) if key > 0 else unknown[i0:i1, j0:j1]
+                    mask[i0:i1, j0:j1] |= disc & window
+                unseen = min(UNSEEN_MAX_M2, float(mask.sum()) * RES * RES)
+                cx = float(np.mean([f['centroid'][0] for f in members]))
+                cy = float(np.mean([f['centroid'][1] for f in members]))
+                regions.append({'frontiers': members, 'unseen_m2': unseen, 'centroid': (cx, cy)})
+            return regions
+
+    def path_cells(self, field, goal_xy, every: int = 4) -> list:
+        """The planned path from the field's start to goal_xy as (x, y) points every `every` cells ([] if none)."""
+        cost, parent, start, _ = field
+        goal = self.cell(goal_xy)
+        if not self.inside(goal) or not np.isfinite(cost[goal]):
+            return []
+        w = cost.shape[1]
+        path, c = [], goal
+        for _ in range(4000):
+            path.append(c)
+            if c == start:
+                break
+            p = int(parent[c])
+            if p < 0:
+                return []
+            c = (p // w, p % w)
+        return [self.centre(c) for c in path[::every]]
+
     def best_view(self, field, claimed=(), exclude=None, speed: float = 0.5, dwell: float = 4.0,
-                  min_gain: float = MIN_GAIN_M2):
+                  min_gain: float = MIN_GAIN_M2, only=None):
         """
         The viewpoint (xy, yaw, gain m2, cost m) that shows the most unsearched floor per second of flying and
         looking, among reachable cells on a VIEW_SPACING_M lattice. claimed: [(xy, yaw)] teammates' viewpoints,
@@ -962,6 +1235,8 @@ class ExploreMap:
                 return None
             d = self.derived()
             target = d['free'] & ~self.searched
+            if only is not None:                     # one search patch (search_patches)
+                target &= only
             for xy, yaw in claimed:
                 c = self.cell(xy)
                 k = int(round((yaw + math.pi) / (2 * math.pi) * CAM_YAWS)) % CAM_YAWS
@@ -994,6 +1269,56 @@ class ExploreMap:
                     score = gain / (cost[c] / max(speed, 0.1) + dwell + 5.0)
                     if best is None or score > best[0]:
                         best = (score, xy, -math.pi + 2 * math.pi * k / CAM_YAWS, gain, float(cost[c]))
+            return None if best is None else best[1:]
+
+    def best_recheck_view(self, field, *, exclude=None, attempted=(), min_gain=0.5):
+        """A reachable view of known floor seen from fewer than two geometric headings.
+
+        Heading evidence means only that a timestamped detector frame and matching pose existed;
+        it does not prove a detection succeeded or that a target was visible. Use heading
+        bins about 90 degrees apart to make a second look meaningfully different.
+        """
+        with self.lock:
+            if not self._same(field):
+                return None
+            d = self.derived()
+            # Adjacent 45-degree bins are not enough angular separation for a second look.
+            headings = self.view_headings
+            diverse = np.zeros_like(d['free'])
+            for i in range(8):
+                far = sum(1 << ((i + delta) % 8) for delta in range(2, 7))
+                diverse |= ((headings & (1 << i)) != 0) & ((headings & far) != 0)
+            uncertain = d['free'] & ~diverse
+            if not uncertain.any():
+                return None
+            cost = field[0]
+            step = int(round(VIEW_SPACING_M / RES))
+            candidates = np.zeros_like(uncertain)
+            candidates[::step, ::step] = True
+            candidates &= np.isfinite(cost) & (d['clearance'] >= VIEW_CLEARANCE_M)
+            candidates &= ndimage.binary_dilation(uncertain, iterations=int(CAM_FAR_M / RES / 2))
+            cells = np.argwhere(candidates)
+            cells = cells[np.argsort(cost[candidates])][:VIEW_CANDIDATES]
+            best = None
+            for c in map(tuple, cells):
+                xy = self.centre(c)
+                if exclude is not None and exclude(xy):
+                    continue
+                for k, (fi, fj, li, lj) in enumerate(self.view_prints):
+                    heading = int(round(k * 8 / CAM_YAWS)) % 8
+                    if (c[0] + int(self.k0[0]), c[1] + int(self.k0[1]), k) in attempted:
+                        continue
+                    vis = self._visible(c, fi, fj, li, lj)
+                    ci, cj = c[0] + fi[vis], c[1] + fj[vis]
+                    masks = self.view_headings[ci, cj]
+                    nearby = sum(1 << ((heading + delta) % 8) for delta in (-1, 0, 1))
+                    usable = uncertain[ci, cj] & ((masks & nearby) == 0)
+                    gain = float(usable.sum()) * (2 * RES) ** 2
+                    if gain < min_gain:
+                        continue
+                    score = gain / (float(cost[c]) + 7.0)
+                    if best is None or score > best[0]:
+                        best = (score, xy, -math.pi + 2 * math.pi * k / CAM_YAWS, gain, k)
             return None if best is None else best[1:]
 
     # ----- for Mission Control -----

@@ -1,0 +1,123 @@
+"""Fleet task allocation (task_allocation.py) and the task generators it scores (exploration.ExploreMap)."""
+import unittest
+
+import numpy as np
+
+import exploration as ex
+import task_allocation as ta
+
+
+class AssignmentTest(unittest.TestCase):
+    def test_the_hungarian_assignment_beats_each_drone_choosing_in_turn(self):
+        # Drone A (top right) is slightly nearer the search below than drone B is, but B has nothing else near it:
+        # choosing in turn sends A down and B up past it (Gazebo run 2 Dec 09:10); the joint optimum does not.
+        #                explore (top)  search (bottom)
+        u = np.array([[1.00, 1.10],     # drone A
+                      [0.20, 0.90]])    # drone B
+        pairs = dict(ta.assign(u))
+        self.assertEqual(pairs, {0: 0, 1: 1})
+        greedy_a = int(np.argmax(u[0]))
+        self.assertEqual(greedy_a, 1, 'the greedy choice would have taken the search')
+        self.assertGreater(u[0, 0] + u[1, 1], u[0, 1] + u[1, 0])
+
+    def test_more_tasks_than_drones_and_no_use_for_a_drone(self):
+        u = np.array([[0.0, 0.0, 0.0], [0.4, 0.9, 0.1]])
+        self.assertEqual(ta.assign(u), [(1, 1)], 'a drone with no useful task gets none')
+
+    def test_one_currency_role_room_owner_and_conflict(self):
+        base, _ = ta.utility(10.0, 5.0, 'search')
+        role, f = ta.utility(10.0, 5.0, 'search', role='searcher')
+        self.assertAlmostEqual(role / base, ta.ROLE_BONUS)
+        done, f = ta.utility(10.0, 5.0, 'search', room_searched=0.9)
+        self.assertAlmostEqual(done / base, ta.ROOM_DONE_FACTOR)
+        self.assertEqual(ta.utility(10.0, 5.0, 'explore', room_searched=0.9)[1], {}, 'the room factor is for search')
+        owned, _ = ta.utility(10.0, 5.0, 'search', owned=True, conflict=True)
+        self.assertAlmostEqual(owned / base, ta.OWNED_FACTOR * ta.CONFLICT_FACTOR)
+        far, _ = ta.utility(10.0, 20.0, 'search')
+        self.assertLess(far, base, 'further is worth less per second')
+        self.assertEqual(ta.utility(10.0, float('inf'), 'search')[0], 0.0)
+
+    def test_a_route_through_a_held_passage_is_blocked(self):
+        base, _ = ta.utility(10.0, 5.0, 'explore')
+        held, f = ta.utility(10.0, 5.0, 'explore', blocked=True)
+        self.assertAlmostEqual(held / base, ta.BLOCKED_FACTOR)
+        self.assertIn('blocked', f)
+
+    def test_a_route_near_a_teammate_is_a_conflict(self):
+        route = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)]
+        self.assertTrue(ta.near_route(route, [(2.0, 0.5)]))
+        self.assertFalse(ta.near_route(route, [(2.0, 2.0)]))
+        self.assertFalse(ta.near_route([], [(0.0, 0.0)]))
+
+
+def room_map(searched=None):
+    """A 6 x 4 m room the drones have seen, as an ExploreMap with nothing searched (or `searched` cells marked)."""
+    m = ex.ExploreMap()
+    pts = []
+    for x in np.arange(0.0, 6.01, 0.1):
+        pts += [(x, 0.0, 1.0), (x, 4.0, 1.0)]
+    for y in np.arange(0.0, 4.01, 0.1):
+        pts += [(0.0, y, 1.0), (6.0, y, 1.0)]
+    for xy in ((1.5, 2.0), (3.0, 2.0), (4.5, 2.0)):
+        m.add_scan(xy, [p for p in pts])
+    m.set_occupied(pts)
+    if searched is not None:
+        searched(m)
+    return m
+
+
+def wall_with_door(top_z=(1.7, 1.9, 2.1), extra=()):
+    """OctoMap cells (0.2 m) of a wall along y = 0 from x = -2 to 2 with a 1.0 m door at x = 0 whose lintel maps at
+    top_z (SLAM height drift), plus any extra cells."""
+    cells = []
+    for x in np.arange(-1.9, 2.0, 0.2):
+        door = abs(x) < 0.5
+        for z in (top_z if door else np.arange(0.1, 2.4, 0.2)):
+            cells.append((round(x, 2), 0.0, z))
+    return cells + list(extra)
+
+
+class LintelTest(unittest.TestCase):
+    def occ_at(self, cells, xy):
+        m = ex.ExploreMap()
+        m.set_occupied(cells)
+        return bool(m.derived()['occ'][m.cell(xy)])
+
+    def test_a_door_top_in_the_flight_band_does_not_close_the_door(self):
+        self.assertFalse(self.occ_at(wall_with_door(), (0.0, 0.0)), 'the doorway is open under its lintel')
+        self.assertTrue(self.occ_at(wall_with_door(), (1.3, 0.0)), 'the wall beside it still blocks')
+
+    def test_a_lamp_still_blocks(self):
+        lamp = [(3.1, 3.1, 1.7), (3.1, 3.1, 1.9)]
+        self.assertTrue(self.occ_at(wall_with_door(extra=lamp), (3.1, 3.1)), 'a lamp in the open')
+        side = [(1.3, 0.3, 1.7), (1.3, 0.3, 1.9)]
+        self.assertTrue(self.occ_at(wall_with_door(extra=side), (1.3, 0.35)), 'a lamp against one wall')
+
+
+class GeneratorTest(unittest.TestCase):
+    def test_scraps_and_strips_left_after_a_search_are_not_search_tasks(self):
+        def nearly_all(m):
+            d = m.derived()
+            m.searched[:] = d['free']
+            c = m.cell((3.0, 2.0))
+            m.searched[c[0] - 6:c[0] + 6, c[1] - 6:c[1] + 6] = False    # a 1.2 m square left: a patch
+            w = m.cell((5.85, 2.0))
+            m.searched[w[0]:w[0] + 2, w[1] - 15:w[1] + 15] = False      # a 0.2 m strip along the wall: not one
+        m = room_map(nearly_all)
+        patches, labels = m.search_patches()
+        self.assertEqual(len(patches), 1, patches)
+        self.assertAlmostEqual(patches[0]['centroid'][0], 3.0, delta=0.3)
+        self.assertGreater(patches[0]['area_m2'], ex.PATCH_MIN_M2)
+
+    def test_frontier_fragments_into_one_unknown_area_are_one_region(self):
+        m = room_map()
+        regions = m.frontier_regions()
+        fronts = m.frontiers()
+        self.assertLessEqual(len(regions), max(1, len(fronts)))
+        for r in regions:
+            self.assertLessEqual(r['unseen_m2'], ex.UNSEEN_MAX_M2)
+            self.assertTrue(r['frontiers'])
+
+
+if __name__ == '__main__':
+    unittest.main()
