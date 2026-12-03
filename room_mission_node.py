@@ -29,13 +29,13 @@ from rcl_interfaces.srv import SetParameters  # noqa: E402
 from rclpy.qos import (qos_profile_sensor_data, QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile,  # noqa: E402
                        QoSReliabilityPolicy)
 from custom_action_interfaces.action import TargetSetpointCoordinates  # noqa: E402
-from px4_msgs.msg import VehicleAttitude, VehicleCommand, VehicleStatus  # noqa: E402
+from px4_msgs.msg import VehicleAttitude, VehicleCommand, VehicleLocalPosition, VehicleStatus  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
 from sensor_msgs.msg import CameraInfo, PointCloud2  # noqa: E402
 from sensor_msgs_py import point_cloud2  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
-GOAL_STATUS = {4: 'SUCCEEDED', 5: 'ABORTED', 6: 'ABORTED'}  # action_msgs GoalStatus: SUCCEEDED, CANCELED, ABORTED
+GOAL_STATUS = {4: 'SUCCEEDED', 5: 'CANCELED', 6: 'ABORTED'}  # action_msgs GoalStatus
 
 
 class RosTransport:
@@ -46,6 +46,8 @@ class RosTransport:
         self.lock = threading.Lock()
         self.poses, self.cameras, self.results, self.clients = {}, {}, {}, {}
         self.handles, self.param_clients, self.tilts = {}, {}, {}
+        self.px4_positions = {}       # PX4's own estimate (simulated GPS + IMU): the check on SLAM
+        self.px4_status = {}          # last PX4 status and wall-clock receipt time
         self.history = {uav: deque(maxlen=300) for uav in fleet}   # (stamp s, x, y, z, yaw): detections' poses
         self.land_pubs, self.system_ids = {}, {}
         self.fleet = list(fleet)
@@ -56,6 +58,8 @@ class RosTransport:
         status_suffix = f'_v{status_ver}' if status_ver > 0 else ''
         cmd_ver = int(getattr(VehicleCommand, 'MESSAGE_VERSION', 0) or 0)
         cmd_suffix = f'_v{cmd_ver}' if cmd_ver > 0 else ''
+        lpos_ver = int(getattr(VehicleLocalPosition, 'MESSAGE_VERSION', 0) or 0)
+        lpos_suffix = f'_v{lpos_ver}' if lpos_ver > 0 else ''
         for index, uav in enumerate(fleet):
             n = uav.removeprefix('drone')
             self.system_ids[uav] = int(n)
@@ -63,10 +67,13 @@ class RosTransport:
             px4 = f'/drone{n}/fmu'
             node.create_subscription(VehicleAttitude, f'{px4}/out/vehicle_attitude',
                                      lambda m, u=uav: self._attitude(u, m), qos_profile_sensor_data)
+            # PX4's own position (its estimator, on the simulated GPS): the runner compares how far it and SLAM say
+            # the drone moved, and watches PX4's position resets (a GPS jump accepted), to notice a kidnap.
+            node.create_subscription(VehicleLocalPosition, f'{px4}/out/vehicle_local_position{lpos_suffix}',
+                                     lambda m, u=uav: self._local_position(u, m), qos_profile_sensor_data)
             # Landing: mission control's "landed" and the mission's end land the drone for real.
             node.create_subscription(VehicleStatus, f'{px4}/out/vehicle_status{status_suffix}',
-                                     lambda m, u=uav, d_num=int(n): self.system_ids.__setitem__(
-                                         u, int(getattr(m, 'system_id', 0) or d_num)),
+                                     lambda m, u=uav, d_num=int(n): self._status(u, d_num, m),
                                      qos_profile_sensor_data)
             self.land_pubs[uav] = node.create_publisher(VehicleCommand, f'{px4}/in/vehicle_command{cmd_suffix}', 10)
             # camera_info comes with every frame and is tiny; subscribing to three image streams is wasted load.
@@ -111,6 +118,39 @@ class RosTransport:
         best = min(hist, key=lambda h: abs(h[0] - stamp_s))
         return best[1:] if abs(best[0] - stamp_s) <= 1.0 else None
 
+    def _status(self, uav, number, msg):
+        with self.lock:
+            self.system_ids[uav] = int(getattr(msg, 'system_id', 0) or number)
+            self.px4_status[uav] = (int(msg.nav_state), int(msg.arming_state), time.monotonic())
+
+    def heartbeat(self, uav):
+        """Whether the action server and a recent armed/offboard PX4 status are available."""
+        with self.lock:
+            status = self.px4_status.get(uav)
+        return bool(status and time.monotonic() - status[2] <= 20.0
+                    and status[0] == VehicleStatus.NAVIGATION_STATE_OFFBOARD
+                    and status[1] == VehicleStatus.ARMING_STATE_ARMED
+                    and self.clients[uav].server_is_ready())
+
+    def _local_position(self, uav, msg):
+        """Keep the latest (east, north) and add up PX4's position resets: a jump it accepted in one step."""
+        resets = int(getattr(msg, 'xy_reset_counter', 0))
+        with self.lock:
+            last = self.px4_positions.get(uav)
+            jump = last[3] if last else 0.0
+            if last is not None and resets != last[4]:
+                d = getattr(msg, 'delta_xy', (0.0, 0.0))
+                jump += math.hypot(float(d[0]), float(d[1]))
+            self.px4_positions[uav] = (float(msg.y), float(msg.x), time.monotonic(), jump, resets)
+
+    def px4_xy(self, uav):
+        """PX4's own estimate ((east, north) m in its frame, total of its position resets in m), or None if stale."""
+        with self.lock:
+            entry = self.px4_positions.get(uav)
+        if entry is None or time.monotonic() - entry[2] > 1.0:
+            return None
+        return entry[0], entry[1], entry[3]
+
     def _attitude(self, uav, msg):
         w, x, y, z = (float(v) for v in msg.q)
         # Angle between body down and world down: the (2, 2) element of the rotation, from the quaternion.
@@ -128,6 +168,20 @@ class RosTransport:
         msg.from_external = True
         self.cancel(uav)
         for _ in range(3):
+            self.land_pubs[uav].publish(msg)
+
+    def cut_power(self, uav):
+        """Mission Control's crash test: force-disarm in flight, so PX4 stops the motors at once and the drone falls.
+        Nothing else is told: drone_flight, the crash watch and the fleet have to notice it themselves."""
+        msg = VehicleCommand()
+        msg.timestamp = int(self.node.get_clock().now().nanoseconds / 1000)
+        msg.command = VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM
+        msg.param1 = 0.0                 # disarm
+        msg.param2 = 21196.0             # MAVLink's force value: disarm even in the air
+        msg.target_system = self.system_ids.get(uav, 0)
+        msg.target_component, msg.source_system, msg.source_component = 1, 1, 1
+        msg.from_external = True
+        for _ in range(5):
             self.land_pubs[uav].publish(msg)
 
     def tilt_deg(self, uav):
@@ -181,8 +235,15 @@ class RosTransport:
         handle.get_result_async().add_done_callback(lambda f, u=uav: self._done(u, f))
 
     def _done(self, uav, future):
+        response = future.result()
+        outcome = GOAL_STATUS.get(response.status, 'ABORTED')
+        # drone_flight says why it aborted ("Goal aborted due to physical crash ..."): a crash it saw itself
+        # (impact, flip, floor) is reported as one, so mission control does not wait for its own height check.
+        text = str(getattr(getattr(response, 'result', None), 'result', '') or '')
+        if outcome == 'ABORTED' and 'physical crash' in text.lower():
+            outcome = 'CRASHED'
         with self.lock:
-            self.results[uav] = GOAL_STATUS.get(future.result().status, 'ABORTED')
+            self.results[uav] = outcome
 
     def cancel(self, uav):
         """Stop the drone's current goal (drone_flight holds position)."""
@@ -218,6 +279,7 @@ class MissionNode(Node):
         self.status_pub = self.create_publisher(String, '/room_mission/status', 10)
         self.create_timer(0.5, self.tick)
         self.last_notes = 0
+        self.commands = Path(args.out) / 'commands'        # Mission Control's drone buttons (mission_server.py)
         self.get_logger().info(f'mission {args.run_id}: exploration, {self.runner.targets_total} hidden targets, '
                                f'fleet {", ".join(self.fleet)}, record {args.out}')
 
@@ -245,6 +307,9 @@ class MissionNode(Node):
         """A lidar scan (base frame), placed with the drone's own pose at its stamp: its rays mark empty space."""
         if msg.robot_id not in self.fleet:
             return
+        drone = self.runner.drones.get(msg.robot_id)
+        if drone is not None and drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
+            return       # moved without SLAM following: its scans would be placed in the wrong room (kidnap test)
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         pose = self.transport.pose_at(msg.robot_id, stamp)     # scans arrive late: not the current pose
         if pose is None:
@@ -268,6 +333,24 @@ class MissionNode(Node):
         pose = self.transport.pose_at(uav, stamp)
         self.runner.on_detections(uav, stamp, pose, d.get('boxes', []), int(d.get('w', 0)), int(d.get('h', 0)))
 
+    def read_commands(self):
+        """Mission Control writes one JSON file per button press ({uav, action, ...}); each is done once and kept,
+        renamed .done with the result, so a run's record shows what was pressed and what it did."""
+        if not self.commands.is_dir():
+            return
+        for path in sorted(self.commands.glob('*.json')):
+            try:
+                cmd = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue                       # being written: next tick
+            ok, message = self.runner.command(cmd.get('uav'), cmd.get('action'), cmd)
+            self.get_logger().info(f'Mission Control {cmd.get("action")} {cmd.get("uav")}: {message}')
+            try:
+                path.with_suffix('.done').write_text(json.dumps({**cmd, 'ok': ok, 'message': message}))
+                path.unlink()
+            except OSError:
+                pass
+
     def sim_seconds(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
 
@@ -277,6 +360,7 @@ class MissionNode(Node):
                 return                     # no /clock yet
             self.runner.t0 = self.sim_seconds()   # mission time starts with the simulation clock
             self.started = True
+        self.read_commands()
         self.runner.tick()
         summary = self.runner.summary()
         notes = self.runner.notes
