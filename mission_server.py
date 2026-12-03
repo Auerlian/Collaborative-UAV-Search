@@ -10,8 +10,10 @@ import argparse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
+import random
 import re
 import secrets
 import shutil
@@ -58,6 +60,9 @@ def mission_names(missions: Path) -> dict:
     return names
 DRONE_NAME = re.compile(r"drone\d{1,2}")
 MILLIS = re.compile(r"\d{1,12}")
+DRONE_ACTIONS = ("launch", "crash", "kidnap", "home")   # Mission Control's buttons on the drone page
+KIDNAP_MIN_M = 3.0          # a kidnapped drone lands at least this far from where it was ...
+KIDNAP_CLEAR_M = 0.7        # ... this far from walls and from anything at its flying height
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".svg": "image/svg+xml", ".webp": "image/webp",
          ".json": "application/json", ".jsonl": "application/x-ndjson",
@@ -302,7 +307,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError(f"Request must be 1–{MAX_REQUEST_BYTES} bytes")
             request = json.loads(self.rfile.read(length))
             path = urlsplit(self.path).path
-            if path == "/api/live/pause":
+            if path == "/api/live/drone":
+                if (not isinstance(request, dict) or set(request) != {"uav", "action"}
+                        or request["action"] not in DRONE_ACTIONS or not isinstance(request["uav"], str)
+                        or not DRONE_NAME.fullmatch(request["uav"])):
+                    raise ValueError(f"Expected {{uav: droneN, action: {' | '.join(DRONE_ACTIONS)}}}")
+                self.reply(202, self.server.drone_command(request["uav"], request["action"]))
+            elif path == "/api/live/pause":
                 if not isinstance(request, dict) or set(request) != {"paused"} or not isinstance(request["paused"], bool):
                     raise ValueError("Expected {paused: true|false}")
                 self.reply(200, self.server.pause_sim(request["paused"]))
@@ -332,6 +343,29 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "Previous run not found"})
         except RuntimeError as error:
             self.reply(409, {"error": str(error)})
+
+
+def kidnap_spot(world: dict, truth) -> tuple:
+    """A clear spot in another room for a kidnapped drone: KIDNAP_CLEAR_M from walls and from anything at its
+    flying height, at least KIDNAP_MIN_M from where it is. Gazebo truth is used only to place it."""
+    x0, y0, z = float(truth[0]), float(truth[1]), float(truth[2])
+    boxes = [b for b in world.get("boxes") or [] if b[2] < z + 0.5 and b[5] > z - 0.5]
+    here = [r for r in world.get("regions") or [] if r["bounds"][0][0] <= x0 <= r["bounds"][1][0]
+            and r["bounds"][0][1] <= y0 <= r["bounds"][1][1]]
+    rooms = [r for r in world.get("regions") or [] if r not in here] or list(world.get("regions") or [])
+    rng = random.Random()
+    rng.shuffle(rooms)
+    for room in rooms:
+        (ax, ay), (bx, by) = room["bounds"]
+        spots = [(ax + KIDNAP_CLEAR_M + i * 0.2, ay + KIDNAP_CLEAR_M + j * 0.2)
+                 for i in range(max(0, int((bx - ax - 2 * KIDNAP_CLEAR_M) / 0.2)) + 1)
+                 for j in range(max(0, int((by - ay - 2 * KIDNAP_CLEAR_M) / 0.2)) + 1)]
+        spots = [(x, y) for x, y in spots if math.hypot(x - x0, y - y0) >= KIDNAP_MIN_M and not any(
+            b[0] - KIDNAP_CLEAR_M <= x <= b[3] + KIDNAP_CLEAR_M and b[1] - KIDNAP_CLEAR_M <= y <= b[4] + KIDNAP_CLEAR_M
+            for b in boxes)]
+        if spots:
+            return rng.choice(spots)
+    raise RuntimeError("No clear spot to move the drone to")
 
 
 class MissionServer(ThreadingHTTPServer):
@@ -368,12 +402,14 @@ class MissionServer(ThreadingHTTPServer):
                                           "detector": record.get("detector"),
                                           "paused": live and self.paused.get(launch.id, False)}
 
-    def pause_sim(self, paused: bool) -> dict:
-        """Pause or resume the final mission's Gazebo world. PX4 runs in lockstep and the mission on simulation time,
-        so the whole mission holds still. The partition is the one px4_demo/start.py printed in its log."""
+    def running_mission(self):
         launch = self.launches.find("combined")
         if launch is None or launch.state not in ("starting", "running"):
             raise RuntimeError("No final mission is running")
+        return launch
+
+    def gz_call(self, launch, service: str, reqtype: str, request: str) -> None:
+        """A Gazebo service call in the final mission's world. The partition is the one px4_demo/start.py printed."""
         try:
             head = (launch.folder / "px4_fleet.log").read_text(errors="replace")[:200000]
         except OSError:
@@ -383,15 +419,66 @@ class MissionServer(ThreadingHTTPServer):
             raise RuntimeError("The simulator has not started yet")
         env = {**os.environ, "GZ_PARTITION": match.group(1)}
         try:
-            result = subprocess.run(["gz", "service", "-s", "/world/generated_world/control", "--reqtype", "gz.msgs.WorldControl",
-                                     "--reptype", "gz.msgs.Boolean", "--timeout", "3000", "--req",
-                                     f"pause: {'true' if paused else 'false'}"], env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run(["gz", "service", "-s", f"/world/generated_world/{service}", "--reqtype", reqtype,
+                                     "--reptype", "gz.msgs.Boolean", "--timeout", "3000", "--req", request],
+                                    env=env, capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise RuntimeError(f"Gazebo did not answer: {error}") from None
         if "data: true" not in result.stdout:
             raise RuntimeError(f"Gazebo did not answer: {(result.stderr or result.stdout).strip()[:200]}")
+
+    def pause_sim(self, paused: bool) -> dict:
+        """Pause or resume the final mission's Gazebo world. PX4 runs in lockstep and the mission on simulation time,
+        so the whole mission holds still."""
+        launch = self.running_mission()
+        self.gz_call(launch, "control", "gz.msgs.WorldControl", f"pause: {'true' if paused else 'false'}")
         self.paused[launch.id] = paused
         return {"paused": paused}
+
+    def drone_command(self, uav: str, action: str) -> dict:
+        """
+        A drone-page button. The mission node does it (room_mission_node.read_commands -> ExploreRunner.command):
+        home, launch and crash (it cuts the power through PX4). Kidnap moves the drone here, in Gazebo, to a clear
+        spot in another room, and the mission only notes it: SLAM has to find out on its own.
+        """
+        launch = self.running_mission()
+        record = launch.plan.get("record", {})
+        if not record.get("mission_record") or not record.get("live_dir"):
+            raise RuntimeError("This launch has no mission to command")
+        live = Path(record["live_dir"])
+        try:
+            drones = json.loads((live / "state.json").read_text()).get("drones") or {}
+        except (OSError, ValueError):
+            raise RuntimeError("The mission has not started yet") from None
+        if uav not in drones:
+            raise ValueError(f"No drone called {uav} in this mission")
+        d = drones[uav]
+        state = d.get("state")
+        if action == "launch" and state != "landed":
+            raise RuntimeError(f"{uav} is not on the ground")
+        if action == "launch" and d.get("loc_lost"):
+            raise RuntimeError(f"{uav} lost its localisation and SLAM has not relocalised: it would fly on a wrong position")
+        if action in ("crash", "kidnap", "home") and state in ("lost", "landed"):
+            raise RuntimeError(f"{uav} is not flying")
+        command = {"uav": uav, "action": action, "wall": round(time.time(), 3)}
+        if action == "kidnap":
+            truth = d.get("truth")
+            if not truth:
+                raise RuntimeError(f"{uav} has no position yet")
+            world = json.loads((live / "world.json").read_text())
+            x, y = kidnap_spot(world, truth)
+            z = max(0.8, float(truth[2]))
+            yaw = float(truth[3]) if len(truth) > 3 else 0.0          # keep its heading: only the place changes
+            self.gz_call(launch, "set_pose", "gz.msgs.Pose",
+                         f'name: "drone_{uav.removeprefix("drone")}" position {{x: {x:.3f} y: {y:.3f} z: {z:.3f}}} '
+                         f'orientation {{x: 0 y: 0 z: {math.sin(yaw / 2):.6f} w: {math.cos(yaw / 2):.6f}}}')
+            command["xy"] = [round(x, 2), round(y, 2)]
+        folder = Path(record["mission_record"]).parent / "commands"
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"{time.time_ns()}-{uav}-{action}"
+        (folder / f"{name}.tmp").write_text(json.dumps(command))
+        (folder / f"{name}.tmp").rename(folder / f"{name}.json")      # the mission node only reads whole files
+        return {"ok": True, "uav": uav, "action": action, **({"xy": command["xy"]} if "xy" in command else {})}
 
     def live_runs(self) -> list:
         """Recorded live missions, newest first, with their last recorded state's headline numbers."""

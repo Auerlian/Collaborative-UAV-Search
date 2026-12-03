@@ -320,6 +320,111 @@ class ExploreRunnerTest(unittest.TestCase):
             self.assertLessEqual(speed, ex.RISK_SPEED_MPS[2] + 1e-9, f'{u} flew {a}->{b[:2]} at {speed} m/s')
 
 
+class PowerSim(Sim):
+    """The simulated fleet, where Mission Control can cut a drone's power: it drops to the floor and stays there."""
+    def cut_power(self, u):
+        self.goal.pop(u, None)
+        self.dead = getattr(self, 'dead', set()) | {u}
+        self.pos[u][2] = 0.05
+
+    def step(self, dt):
+        super().step(dt)
+        for u in getattr(self, 'dead', set()):
+            self.pos[u][2] = 0.05
+
+
+class DroneControlsTest(unittest.TestCase):
+    """Mission Control's buttons on the drone page: Home, Launch, Crash and Kidnap (ExploreRunner.command)."""
+
+    def test_home_launch_crash_and_kidnap(self):
+        starts = {'drone1': (1.0, 1.5), 'drone2': (1.0, 2.5), 'drone3': (1.5, 2.0)}
+        sim = PowerSim([(10.0, 3.2), (4.5, 0.8), (11.0, 0.6)], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='controls', targets_total=4)
+        runner.set_camera(CAMERA)
+        fly(runner, sim, 30)
+        d1, d2 = runner.drones['drone1'], runner.drones['drone2']
+        self.assertFalse(runner.command('drone2', 'launch')[0], 'launch is for a drone on the ground')
+        self.assertTrue(runner.command('drone2', 'home')[0])
+        clock = runner.clock()
+        for _ in range(400):                              # until it is home and landed
+            if d2.done:
+                break
+            fly_more(runner, sim, 0.5)
+        self.assertTrue(d2.done and d2.landed and sim.pos['drone2'][2] == 0.0, runner.notes[-5:])
+        self.assertTrue(any(not d.done for d in runner.drones.values()), 'the others carry on')
+        self.assertFalse(runner.command('drone2', 'home')[0])
+        self.assertTrue(runner.command('drone2', 'launch')[0])
+        for _ in range(240):
+            if d2.airborne and sim.pos['drone2'][2] > 1.0 and not d2.landed:
+                break
+            fly_more(runner, sim, 0.5)
+        self.assertTrue(d2.airborne and not d2.landed and not d2.done, runner.notes[-5:])
+        self.assertTrue(runner.command('drone1', 'crash')[0])
+        for _ in range(120):
+            if d1.crashed:
+                break
+            fly_more(runner, sim, 0.5)
+        self.assertTrue(d1.crashed, runner.notes[-5:])
+        self.assertTrue(any('after Mission Control cut its power' in n['note'] for n in runner.notes))
+        self.assertFalse(runner.command('drone1', 'launch')[0], 'a crashed drone is not relaunched')
+        self.assertFalse(runner.command('drone1', 'crash')[0])
+        self.assertTrue(runner.command('drone3', 'kidnap', {'xy': [9.0, 2.0]})[0])
+        self.assertTrue(any('moved by Mission Control to (9.0, 2.0)' in n['note'] for n in runner.notes))
+        self.assertFalse(runner.command('drone3', 'dance')[0])
+        self.assertTrue(clock < runner.clock())
+
+
+class KidnapSim(PowerSim):
+    """PX4's own estimate follows the drone; SLAM (pose) does not see a kidnap until it relocalises."""
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.px4_offset = {u: [0.0, 0.0] for u in self.pos}
+
+    def px4_xy(self, u):
+        x, y = self.pos[u][:2]
+        return x + self.px4_offset[u][0], y + self.px4_offset[u][1], 0.0
+
+    def kidnap(self, u, dx, dy):
+        self.px4_offset[u][0] += dx
+        self.px4_offset[u][1] += dy
+
+
+class KidnapTest(unittest.TestCase):
+    def test_a_kidnapped_drone_is_landed_until_slam_relocalises(self):
+        starts = {'drone1': (1.0, 1.5), 'drone2': (1.0, 2.5)}
+        sim = KidnapSim([(10.0, 3.2), (4.5, 0.8)], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='kidnap', targets_total=3)
+        runner.set_camera(CAMERA)
+        fly(runner, sim, 30)
+        d2 = runner.drones['drone2']
+        self.assertFalse(any('localisation lost' in n['note'] for n in runner.notes), 'no false alarm in normal flight')
+        sim.kidnap('drone2', 8.0, 0.0)
+        for _ in range(8):
+            fly_more(runner, sim, 0.5)
+        self.assertTrue(d2.loc_lost and d2.landed and d2.done, runner.notes[-4:])
+        self.assertTrue(any('localisation lost' in n['note'] for n in runner.notes))
+        self.assertFalse(runner.command('drone2', 'launch')[0], 'SLAM has not relocalised')
+        self.assertFalse(runner.drones['drone1'].done, 'the other drone carries on')
+        sim.pos['drone2'][0] += 8.0                        # SLAM catches up: it relocalises
+        sim.px4_offset['drone2'][0] -= 8.0
+        for _ in range(4):
+            fly_more(runner, sim, 0.5)
+        self.assertTrue(any('relocalised' in n['note'] for n in runner.notes), runner.notes[-3:])
+        self.assertTrue(runner.command('drone2', 'launch')[0])
+
+def fly_more(runner, sim, dt):
+    """One more step of fly() on the clock the runner already has."""
+    t = runner.clock() + dt
+    runner.clock = lambda: t
+    sim.step(dt)
+    k = int(round(t / dt))
+    for u in runner.drones:
+        if k % 4 == 0:
+            runner.on_scan(sim.pos[u][:2], sim.scan(u))
+    if k % 4 == 0:
+        runner.on_octomap(sim.octomap())
+    runner.tick()
+
 if __name__ == '__main__':
     unittest.main()
 

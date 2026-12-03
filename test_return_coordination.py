@@ -1,0 +1,152 @@
+"""Regression checks for doorway replanning and traffic during return home."""
+from unittest.mock import patch
+
+from explore_runner import ExploreRunner, Goal, PASS_WAIT_S
+from test_explore_runner import Sim
+
+
+def fleet():
+    sim = Sim([], {'drone1': (0.0, 0.0), 'drone2': (1.0, 0.0)})
+    runner = ExploreRunner(['drone1', 'drone2'], sim, run_id='coordination', targets_total=1)
+    for name, drone in runner.drones.items():
+        sim.pos[name][2] = 1.15
+        drone.airborne = True
+        drone.last_xyz = tuple(sim.pos[name][:3])
+    return runner, sim
+
+
+def test_normal_waypoint_still_replans():
+    runner, sim = fleet()
+    drone = runner.drones['drone1']
+    drone.goal = Goal('search-1', 'search', (4.0, 0.0))
+    drone.points = [(1.0, 0.0), (4.0, 0.0)]
+    drone.narrow = [False, False]
+    drone.single = [False, False]
+    with patch.object(runner, '_plan', return_value=True) as replan:
+        runner._leg_done(drone, 'SUCCEEDED', 1.0)
+    replan.assert_called_once()
+
+
+def test_reached_near_door_approaches_advance_to_the_crossing():
+    runner, sim = fleet()
+    drone = runner.drones['drone1']
+    drone.goal = Goal('explore-1', 'explore', (4.0, 0.0))
+    drone.points = [(0.05, 0.0), (0.06, 0.04), (1.6, 0.0)]
+    drone.narrow = [False, False, True]
+    drone.single = [True, True, True]
+    with patch.object(runner, '_plan', return_value=True) as replan:
+        for expected_leg in (1, 2):
+            drone.leg_start_xy = (0.0, 0.0)
+            drone.sent_xy = drone.points[drone.leg]
+            runner._leg_done(drone, 'SUCCEEDED', expected_leg)
+            assert drone.leg == expected_leg
+        replan.assert_not_called()
+    assert drone.points[drone.leg] == (1.6, 0.0)
+    assert runner._stretch(drone, sim.pose(drone.id)) is not None
+
+
+def test_short_non_passage_waypoint_still_replans():
+    runner, sim = fleet()
+    drone = runner.drones['drone1']
+    drone.goal = Goal('search-1', 'search', (4.0, 0.0))
+    drone.points = [(0.05, 0.0), (1.0, 0.0)]
+    drone.narrow = [False, False]
+    drone.single = [False, False]
+    drone.leg_start_xy, drone.sent_xy = (0.0, 0.0), (0.05, 0.0)
+    with patch.object(runner, '_plan', return_value=True) as replan:
+        runner._leg_done(drone, 'SUCCEEDED', 1.0)
+    replan.assert_called_once()
+
+
+def test_temporary_teammate_blockage_does_not_abandon_home():
+    runner, sim = fleet()
+    drone = runner.drones['drone1']
+    drone.goal = Goal('home-drone1', 'home', (4.0, 0.0), title='Return to base')
+    drone.points, drone.narrow, drone.single = [(4.0, 0.0)], [False], [False]
+    with patch.object(runner, '_make_way'), patch.object(runner.map, 'waiting_spot', return_value=None):
+        runner._wait_for(drone, 'drone2', 1.0, sim.pose(drone.id), [(1.0, 0.0)])
+        runner._wait_for(drone, 'drone2', PASS_WAIT_S + 2.0, sim.pose(drone.id), [(1.0, 0.0)])
+    assert drone.goal is not None and drone.goal.kind == 'home'
+    assert drone.home_blocked == 0
+    assert drone.waiting_for == 'drone2'
+    assert not drone.landed
+
+
+def test_wait_records_the_geometry_used_for_the_decision():
+    runner, sim = fleet()
+    drone, other = runner.drones['drone1'], runner.drones['drone2']
+    drone.goal = Goal('search-1', 'search', (4.0, 0.0))
+    other.in_flight = True
+    other.sent_xy = (1.0, 2.0)
+    with patch.object(runner, '_make_way'), patch.object(runner.map, 'waiting_spot', return_value=None):
+        runner._wait_for(drone, other.id, 1.0, sim.pose(drone.id), [(1.0, 0.0)],
+                         checked_path=[(0.0, 0.0), (2.0, 0.0)])
+    context = runner.summary()['drones']['drone1']['wait_context']
+    assert context['blocker'] == 'drone2'
+    assert context['checked_path'] == [(0.0, 0.0), (2.0, 0.0)]
+    assert context['blocker_path'][0] == (1.0, 0.0)
+    assert context['blocker_path'][-1] == (1.0, 2.0)
+
+
+def test_landed_drone_does_not_keep_passage_reserved():
+    runner, sim = fleet()
+    first, other = runner.drones['drone1'], runner.drones['drone2']
+    other.passage = (0, [(0.5, 0.0), (1.5, 0.0)])
+    other.landed = True
+    other.last_xyz = (1.0, 0.0, 0.05)
+    assert runner._passage_clear(first, [(0.0, 0.0), (2.0, 0.0)]) is None
+    assert other not in runner._flying_mates(first)
+    other.last_xyz = (1.0, 0.0, 1.15)  # A landing command alone must not clear an airborne drone.
+    assert runner._passage_clear(first, [(0.0, 0.0), (2.0, 0.0)]) == other.id
+
+
+def test_search_still_releases_task_after_blockage():
+    runner, sim = fleet()
+    drone = runner.drones['drone1']
+    drone.goal = Goal('search-1', 'search', (4.0, 0.0), title='Search')
+    drone.points, drone.narrow, drone.single = [(4.0, 0.0)], [False], [False]
+    with patch.object(runner, '_make_way'), patch.object(runner.map, 'waiting_spot', return_value=None):
+        runner._wait_for(drone, 'drone2', 1.0, sim.pose(drone.id), [(1.0, 0.0)])
+        runner._wait_for(drone, 'drone2', PASS_WAIT_S + 2.0, sim.pose(drone.id), [(1.0, 0.0)])
+    assert drone.goal is None
+    assert drone.home_blocked == 0
+
+
+def test_return_resumes_after_teammate_clears():
+    runner, sim = fleet()
+    drone, other = runner.drones['drone1'], runner.drones['drone2']
+    drone.goal = Goal('home-drone1', 'home', (4.0, 0.0), title='Return to base')
+    drone.points, drone.narrow, drone.single = [(4.0, 0.0)], [False], [False]
+    with patch.object(runner, '_make_way'), patch.object(runner.map, 'waiting_spot', return_value=None):
+        runner._wait_for(drone, other.id, 1.0, sim.pose(drone.id), [(1.0, 0.0)])
+        runner._wait_for(drone, other.id, PASS_WAIT_S + 2.0, sim.pose(drone.id), [(1.0, 0.0)])
+    other.last_xyz = (1.0, 4.0, 1.15)
+    with patch.object(runner.map, 'risk_along', return_value={'speed': None, 'kinds': []}):
+        runner._send(drone, PASS_WAIT_S + 4.0, sim.pose(drone.id))
+    assert drone.in_flight and drone.waiting_for is None
+    assert sim.sent[-1] == (drone.id, (4.0, 0.0))
+
+
+def test_crash_check_does_not_interrupt_another_crash_check():
+    runner, sim = fleet()
+    drone = runner.drones['drone1']
+    drone.goal = Goal('check-drone2', 'check', (1.0, 0.0), incident='drone2')
+    assert not runner._can_switch(drone, 'check', 10.0)
+    assert not runner._can_switch(drone, 'home', 10.0, all_found=True)
+    drone.goal = Goal('search-1', 'search', (1.0, 0.0))
+    assert runner._can_switch(drone, 'check', 10.0)
+
+
+def test_two_incidents_do_not_keep_switching_the_assigned_check():
+    from test_explore_runner import ready_fleet
+
+    runner, sim = ready_fleet({'drone1': (0, 0)})
+    drone = runner.drones['drone1']
+    runner.incident_xy = {'drone2': (3.0, 1.0), 'drone3': (3.0, -1.0)}
+    goal = Goal('check-drone2', 'check', (2.0, 1.0), title='Check drone2', incident='drone2')
+    runner._start(drone, goal, 0.0, sim.pose(drone.id))
+    runner._send(drone, 0.0, sim.pose(drone.id))
+    runner._assign_tasks(2.0, {drone.id: sim.pose(drone.id)})
+    assert drone.goal is goal
+    assert drone.switch_to is None
+    assert not drone.cancel_requested

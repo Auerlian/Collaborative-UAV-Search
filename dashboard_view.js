@@ -97,7 +97,10 @@
       if (parts[0] === 'opt') return {view: 'optimisation'};
       if (parts[0] === 'demo' && parts[1]) return {view: 'demo', demo: parts[1]};
       if (parts[0] === 'all') return {view: 'all'};
-      if (parts[0] === 'live') return {view: 'live', run: parts[1] || null};
+      if (parts[0] === 'live') {      // #/live, #/live/<run>, and a drone's page: #/live/drone/<name>, #/live/<run>/drone/<name>
+        if (parts[1] === 'drone') return {view: 'live', run: null, drone: parts[2] || null};
+        return {view: 'live', run: parts[1] || null, drone: parts[2] === 'drone' ? parts[3] || null : null};
+      }
       if (parts[0] === 'home' && parts[1]) return {view: 'home', modal: parts[1]};   // a demo's pop-up over the launch screen
       return {view: 'home'};
     },
@@ -390,7 +393,7 @@
       const sim = this.currentSim();
       if (route.view === 'live' && root.MCLive) {
         crumbs = [['Home', '#/home'], ['Final mission', null]];
-        content = root.MCLive.mount(route.run);
+        content = root.MCLive.mount(route.run, route.drone);
       } else if (route.view === 'home' || route.view === 'demo') {
         crumbs = [['Home', '#/home']];
         if (route.view === 'demo') crumbs.push([root.MCHome.titleOf(route.demo), null]);

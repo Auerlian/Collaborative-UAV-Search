@@ -315,6 +315,14 @@ def main(argv=None) -> int:
             (out / 'explore' / f'{int(now * 1000)}.json').write_bytes(data)
 
     frames = open(out / 'frames.jsonl', 'a', buffering=1)
+    snapshot_stop = threading.Event()
+    if args.mission:
+        try:
+            from task_map_snapshots import watch as watch_task_snapshots
+            threading.Thread(target=watch_task_snapshots, args=(Path(args.mission).parent, snapshot_stop),
+                             daemon=True, name='task-map-snapshots').start()
+        except ImportError as error:
+            node.get_logger().warning(f'Task-map snapshots unavailable: {error}')
     last_record = -1e9
     started = time.time()
     node.get_logger().info(f'live feed for {", ".join(names)} -> {out}')
@@ -352,6 +360,10 @@ def main(argv=None) -> int:
                         # the mapped risk zone it is in, and what mission control allows on its leg
                         'zone': md.get('zone'), 'zone_level': md.get('zone_level'), 'leg_speed': md.get('leg_speed'),
                         'altitude': md.get('altitude'), 'leg_zones': md.get('leg_zones'),
+                        # Mission Control's drone controls: sent home by hand, and who it is waiting for
+                        'recalled': bool(md.get('recalled')), 'waiting_for': md.get('waiting_for'),
+                        'wait_context': md.get('wait_context'),
+                        'loc_lost': bool(md.get('loc_lost')),
                     }
                 state = {
                     'schema': 'mission-live-v1', 'sim_t': round(now, 2), 'wall': round(time.time(), 2),
@@ -366,6 +378,7 @@ def main(argv=None) -> int:
                     'mode': mission.get('mode', 'rooms'), 'phase': mission.get('phase'),
                     'full_search': mission.get('full_search'), 'explore': mission.get('explore'),
                     'frontiers': mission.get('frontiers'), 'risk': mission.get('risk'),
+                    'explore_share': mission.get('explore_share'), 'work_m2': mission.get('work_m2'),
                     'detections': {k: {kk: v.get(kk) for kk in ('stamp', 'w', 'h', 'boxes', 'infer_ms')}
                                    for k, v in detections.items()},
                     'cameras': dict(cam_t), 'octomap_version': octo['version'],
@@ -390,6 +403,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        snapshot_stop.set()
         frames.close()
         node.destroy_node()
         rclpy.try_shutdown()
