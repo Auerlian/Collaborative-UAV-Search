@@ -229,7 +229,7 @@ def resolve_seed(options: dict) -> tuple:
     return integer(options, "seed", 0, MAX_SEED, 0), "explicit"
 
 
-def resolve_generated_world_seed(options: dict, settings, generator) -> tuple:
+def resolve_generated_world_seed(options: dict, settings, generator, spawn_count=3) -> tuple:
     """Choose a world seed whose generated layout can hold the PX4 start fleet.
 
     Alex's generator rejects layouts without room for all three spawn poses.
@@ -241,7 +241,10 @@ def resolve_generated_world_seed(options: dict, settings, generator) -> tuple:
     seed, how = resolve_seed(options)
     for attempt in range(100):
         try:
-            generator.generate(seed, settings, False)
+            if spawn_count == 3:
+                generator.generate(seed, settings, False)
+            else:
+                generator.generate(seed, settings, False, spawn_count)
             return seed, how
         except ValueError:
             if how != "random":
@@ -347,12 +350,12 @@ def world_preview(options: dict) -> dict:
 
 
 # ---------- Demo definitions ----------
-def world_plan(action: str, options: dict, runs: Path) -> dict:
+def world_plan(action: str, options: dict, runs: Path, spawn_count=3) -> dict:
     import generate_world as gw
     if action == "generate":
         options = only(options, WORLD_OPTIONS)
         settings = world_settings(options)
-        seed, how = resolve_generated_world_seed(options, settings, gw)
+        seed, how = resolve_generated_world_seed(options, settings, gw, spawn_count)
         target = ROOT / "world.sdf" if flag(options, "use_for_simulator") else runs / "worlds" / f"world-seed{seed}.sdf"
         target.parent.mkdir(parents=True, exist_ok=True)
         argv = ["python3", "generate_world.py", "--seed", str(seed)]
@@ -362,6 +365,8 @@ def world_plan(action: str, options: dict, runs: Path) -> dict:
             argv.append("--no-furniture")
         if flag(options, "colour_rooms"):
             argv.append("--colour-rooms")
+        if spawn_count != 3:
+            argv += ["--spawn-count", str(spawn_count)]
         argv += ["--output", str(target)]
         return {"steps": [Step("generate", argv, finish_first=True)], "resources": {f"file:{target.relative_to(ROOT) if target.is_relative_to(ROOT) else target}"},
                 "record": {"seed": seed, "seed_mode": how, "settings": asdict(settings), "world_file": str(target)}}
@@ -765,9 +770,7 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
     gui = flag(options, "gazebo_gui", not (mission and slow))
     folder = px4_dir(options)
     world = world_plan("generate", {**{k: v for k, v in options.items() if k not in ("drones", "gazebo_gui", "px4_dir", "slow_machine", "detector", "mode", "full_search")},
-                                    "use_for_simulator": True}, runs)
-    if drones > 3:
-        world["steps"][0].argv.extend(["--spawn-count", str(drones)])
+                                    "use_for_simulator": True}, runs, spawn_count=max(3, drones))
     setup_id = secrets.token_hex(8)
     record = {"setup_id": setup_id, "kind": "combined-setup", "created": datetime.now(timezone.utc).isoformat(),
               "world": world["record"], "fleet": {"drones": drones, "launcher": "px4_demo/start.py",
