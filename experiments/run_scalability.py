@@ -174,12 +174,15 @@ def main():
     p.add_argument('--mission-timeout', type=float, default=600)
     p.add_argument('--startup-timeout', type=float, default=300)
     p.add_argument('--clock-timeout', type=float, default=300)
+    p.add_argument('--infra-retries', type=int, default=1, help='Retries only for infrastructure failures')
     p.add_argument('--budget-hours', type=float, default=24)
     p.add_argument('--order-seed', type=int, default=20261204)
     p.add_argument('--ros-domain', type=int, default=91)
     p.add_argument('--git-commit', help='Exact commit, required when shared worktree Git metadata is unavailable')
     args = p.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    if args.infra_retries < 0:
+        p.error('--infra-retries cannot be negative')
     if len(set(args.seeds)) != len(args.seeds):
         p.error('seeds must be unique')
     args.output = args.output.resolve()
@@ -195,7 +198,7 @@ def main():
         except subprocess.CalledProcessError:
             p.error('Git metadata unavailable: supply the verified full hash with --git-commit')
     manifest = {'seeds': args.seeds, 'order_seed': args.order_seed, 'mission_timeout': args.mission_timeout,
-                'commit': args.commit, 'counts': [1, 2, 3, 4, 5]}
+                'commit': args.commit, 'counts': [1, 2, 3, 4, 5], 'infra_retries': args.infra_retries}
     existing = load(args.output / 'manifest.json')
     if existing and existing != manifest:
         p.error('output manifest differs; use a new output directory')
@@ -218,8 +221,15 @@ def main():
                 print('Time budget reached', flush=True)
                 return 0
             print(f'Starting seed {seed}, {count} drones', flush=True)
-            result = execute(seed, count, world, args.output, args)
-            print(json.dumps(result), flush=True)
+            for attempt in range(args.infra_retries + 1):
+                result = execute(seed, count, world, args.output, args)
+                result['attempt'] = attempt + 1
+                save(path.parent / f'attempt-{attempt+1}.json', result)
+                save(path, result)
+                print(json.dumps(result), flush=True)
+                if result['status'] != 'infrastructure_failure' or attempt >= args.infra_retries:
+                    break
+                print(f'Retrying infrastructure failure for {seed}/{count}', flush=True)
             if result['status'] == 'interrupted':
                 return 1
     return 0
