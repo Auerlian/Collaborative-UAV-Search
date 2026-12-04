@@ -177,6 +177,7 @@ def main():
     p.add_argument('--budget-hours', type=float, default=24)
     p.add_argument('--order-seed', type=int, default=20261204)
     p.add_argument('--ros-domain', type=int, default=91)
+    p.add_argument('--git-commit', help='Exact commit, required when shared worktree Git metadata is unavailable')
     args = p.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     if len(set(args.seeds)) != len(args.seeds):
@@ -184,7 +185,15 @@ def main():
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     args.end_by = time.monotonic() + args.budget_hours * 3600
-    args.commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    if args.git_commit:
+        if len(args.git_commit) != 40 or any(c not in '0123456789abcdef' for c in args.git_commit):
+            p.error('--git-commit must be a full lowercase commit hash')
+        args.commit = args.git_commit
+    else:
+        try:
+            args.commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
+        except subprocess.CalledProcessError:
+            p.error('Git metadata unavailable: supply the verified full hash with --git-commit')
     manifest = {'seeds': args.seeds, 'order_seed': args.order_seed, 'mission_timeout': args.mission_timeout,
                 'commit': args.commit, 'counts': [1, 2, 3, 4, 5]}
     existing = load(args.output / 'manifest.json')
