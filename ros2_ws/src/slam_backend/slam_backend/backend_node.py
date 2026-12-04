@@ -254,6 +254,8 @@ class SlamBackendNode(Node):
         if self.count_since_last_loop_closure < 10:
             self.count_since_last_loop_closure += 1
             return False  # Skip loop closure for the first 10 keyframes
+        if keyframe_id % 3 != 0:
+            return False
         candidates = [
             kf
             for other_robot, robot_keyframes in self.keyframes.items()
