@@ -170,6 +170,7 @@ class ExploreMap:
         self.hit_n = np.zeros((1, 1), np.int32)
         self.furniture = np.zeros((1, 1), bool)   # OctoMap columns that end below FURNITURE_TOP_M
         self.hanging = np.zeros((1, 1), bool)     # OctoMap columns with cells only above OVERHEAD_M
+        self.tall = np.zeros((1, 1), bool)        # standing columns reaching FURNITURE_TOP_M: walls, wardrobes
         self.incidents: list = []                 # crash sites (x, y)
         self._risk = None
         self.version = 0
@@ -192,7 +193,7 @@ class ExploreMap:
             lo, hi = np.minimum(lo, a_lo), np.maximum(hi, a_hi)
         lo, hi = lo - self.margin, hi + self.margin
         shape = tuple((hi - lo + 1).tolist())
-        names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging')
+        names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging', 'tall')
         grown = [np.zeros(shape, getattr(self, n).dtype) for n in names]
         if self.seen.size > 1:
             o = self.k0 - lo
@@ -227,7 +228,6 @@ class ExploreMap:
         frontier beyond them unreachable, and the mission ended with 1 of 7 targets found.
         """
         every = np.asarray(cells_xyz, float).reshape(-1, 3)
-        pts = every[(every[:, 2] >= BAND[0] - cell_size / 2) & (every[:, 2] <= BAND[1] + cell_size / 2)]
         half = cell_size / 2 - 1e-6
 
         def footprint(xy):
@@ -245,24 +245,31 @@ class ExploreMap:
             # lo: the column's lowest cell from the band's bottom up (the floor under a lamp or a lintel is no part
             # of it: with the floor counted no column was ever hanging, and door tops closed doorways)
             np.minimum.at(lo, inverse, np.where(every[:, 2] >= BAND[0] - cell_size / 2, every[:, 2], np.inf))
-            np.maximum.at(hi, inverse, every[:, 2])
-            centres = every[first, :2]              # each column's own cell centre
-            furn_xy = centres[(hi >= BAND[0] - cell_size / 2) & (hi < FURNITURE_TOP_M)].astype(float)
-            hang_xy = centres[(lo >= OVERHEAD_M) & (lo <= BAND[1] + cell_size / 2)].astype(float)   # down into the band
             in_band = (every[:, 2] >= BAND[0] - cell_size / 2) & (every[:, 2] <= BAND[1] + cell_size / 2)
+            # hi: the column's highest cell in the band. With the ceiling counted (it is mapped over most rooms) no
+            # column was ever furniture: 24% of true furniture columns were, 69% are (saved runs, 3 Dec)
+            np.maximum.at(hi, inverse, np.where(in_band, every[:, 2], -np.inf))
+            centres = every[first, :2]              # each column's own cell centre
+            standing = np.isfinite(hi) & (lo < OVERHEAD_M)
+            furn_xy = centres[standing & (hi < FURNITURE_TOP_M)].astype(float)
+            tall_xy = centres[standing & (hi >= FURNITURE_TOP_M)].astype(float)          # walls, wardrobes
+            hang_xy = centres[(lo >= OVERHEAD_M) & (lo <= BAND[1] + cell_size / 2)].astype(float)   # down into the band
             hanging_pt = lo[inverse] >= OVERHEAD_M
             keys = footprint(every[in_band & ~hanging_pt, :2])       # standing: walls, furniture, people
             hang_keys = footprint(every[in_band & hanging_pt, :2])   # hanging into the band: lamps, door tops
         else:
-            furn_xy = hang_xy = np.empty((0, 2))
+            furn_xy = hang_xy = tall_xy = np.empty((0, 2))
             keys = hang_keys = np.empty((0, 2), np.int64)
-        fkeys, hkeys = footprint(furn_xy), footprint(hang_xy)
+        fkeys, hkeys, tkeys = footprint(furn_xy), footprint(hang_xy), footprint(tall_xy)
         with self.lock:
-            self._ensure(np.concatenate([keys, hang_keys, fkeys, hkeys]))
+            self._ensure(np.concatenate([keys, hang_keys, fkeys, hkeys, tkeys]))
             self.furniture[:] = False
             self.hanging[:] = False
+            self.tall[:] = False
             if len(fkeys):
                 self.furniture[self._idx(fkeys)] = True
+            if len(tkeys):
+                self.tall[self._idx(tkeys)] = True
             if len(hkeys):
                 self.hanging[self._idx(hkeys)] = True
             before = self.occ.copy()
@@ -780,8 +787,8 @@ class ExploreMap:
             np.savez_compressed(path, k0=self.k0, res=RES, seen=self.seen, occ=d['occ'], ghost=self.ghost,
                                 flown=self.flown, searched=self.searched, clearance=d['clearance'].astype(np.float32),
                                 flyable=self.flyable(d), frontier=d['frontier'], why=self.why,
-                                hit_x=self.hit_x, hit_y=self.hit_y, hit_n=self.hit_n,
-                                **{k: np.asarray(v) for k, v in extra.items()})
+                                hit_x=self.hit_x, hit_y=self.hit_y, hit_n=self.hit_n, furniture=self.furniture,
+                                hanging=self.hanging, tall=self.tall, **{k: np.asarray(v) for k, v in extra.items()})
 
     def _same(self, field) -> bool:
         return field[0].shape == self.occ.shape and bool((field[3] == self.k0).all())

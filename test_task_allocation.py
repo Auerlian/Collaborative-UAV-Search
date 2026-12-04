@@ -94,6 +94,42 @@ class LintelTest(unittest.TestCase):
         self.assertTrue(self.occ_at(wall_with_door(extra=side), (1.3, 0.35)), 'a lamp against one wall')
 
 
+def column(x, y, zs):
+    return [(round(x, 2), round(y, 2), z) for z in zs]
+
+
+FULL = np.arange(0.1, 2.4, 0.2)                     # floor to ceiling
+CEILING = (2.3,)
+
+
+class WallOpeningTest(unittest.TestCase):
+    """Map columns classed by height: tall (walls), furniture, hanging."""
+
+    def world(self):
+        cells = []
+        for x in np.arange(-2.9, 3.0, 0.2):
+            if abs(x) >= 0.5:
+                cells += column(x, 0.0, FULL)       # a wall along y = 0 with a 1.0 m door at x = 0
+            else:
+                cells += column(x, 0.0, (2.1, 2.3))
+            for y in np.arange(0.3, 4.0, 0.2):
+                cells += column(x, y, CEILING)      # the ceiling is mapped over the room
+        for x in np.arange(-1.5, -0.3, 0.2):        # a bed and a sofa 0.6 m tall, a 0.8 m gap between them
+            for y in np.arange(2.5, 3.5, 0.2):
+                cells += column(x, y, (0.3, 0.5))
+                cells += column(-x, y, (0.3, 0.5))
+        m = ex.ExploreMap()
+        m.set_occupied(cells)
+        return m
+
+    def test_furniture_under_a_ceiling_is_furniture(self):
+        m = self.world()
+        bed = m.cell((-0.9, 3.0))
+        wall = m.cell((1.5, 0.0))
+        self.assertTrue(m.furniture[bed] and not m.tall[bed])
+        self.assertTrue(m.tall[wall])
+
+
 class GeneratorTest(unittest.TestCase):
     def test_scraps_and_strips_left_after_a_search_are_not_search_tasks(self):
         def nearly_all(m):
