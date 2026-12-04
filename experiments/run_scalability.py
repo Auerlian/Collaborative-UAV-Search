@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Run matched, sequential Gazebo fleet-size experiments on Ubuntu."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import mission_launchers as ml
+from mission_live_feed import mission_targets, true_targets
+
+
+def save(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(obj, indent=2) + '\n')
+    tmp.replace(path)
+
+
+def load(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def stop(processes):
+    for process in reversed(processes):
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+    deadline = time.monotonic() + 20
+    for process in reversed(processes):
+        try:
+            process.wait(timeout=max(0.01, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+
+def execute(seed, count, world, output, args):
+    run_id = f'seed-{seed}-drones-{count}'
+    out = output / 'runs' / run_id
+    out.mkdir(parents=True, exist_ok=True)
+    options = {'seed_mode': 'explicit', 'seed': seed, 'drones': count, 'gazebo_gui': False,
+               'slow_machine': True, 'px4_dir': args.px4_dir, 'detector': True}
+    plan = ml.combined_plan('mission', options, output)
+    mission_out = Path(plan['record']['mission_record']).parent
+    world_hash = hashlib.sha256(world.read_bytes()).hexdigest()
+    result = {'run_id': run_id, 'seed': seed, 'drones': count, 'world_sha256': world_hash,
+              'git_commit': args.commit, 'status': 'infrastructure_failure', 'reason': None,
+              'mission_directory': str(mission_out), 'target_total': len(true_targets(world)),
+              'confirmed_targets': 0, 'matched_targets': 0, 'confirmation_times_s': [],
+              'time_all_targets_s': None, 'mission_time_s': None, 'wall_seconds': None,
+              'mission_wall_seconds': None, 'real_time_factor': None, 'drones_operational': [],
+              'drones_lost': None, 'distance_m': None, 'collisions': None}
+    processes = []
+    started = time.monotonic()
+    mission_wall_start = None
+    last_clock = None
+    clock_changed = time.monotonic()
+    try:
+        for step in plan['steps']:
+            if step.name in ('generate', 'rviz', 'live_feed'):
+                continue
+            time.sleep(step.delay_s)
+            step.argv = [str(world) if str(a) == 'world.sdf' else a for a in step.argv]
+            env = dict(os.environ, PYTHONUNBUFFERED='1', **step.env)
+            env['ROS_DOMAIN_ID'] = str(args.ros_domain)
+            with (out / f'{step.name}.log').open('ab') as log:
+                proc = subprocess.Popen(ml.command_for(step), cwd=ROOT, env=env, stdout=log,
+                                        stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                        start_new_session=True)
+            processes.append(proc)
+            if proc.poll() is not None:
+                raise RuntimeError(f'{step.name} exited during startup with code {proc.returncode}')
+        deadline = time.monotonic() + args.startup_timeout
+        while True:
+            now = time.monotonic()
+            bad = [(p.pid, p.returncode) for p in processes if p.poll() is not None]
+            if bad:
+                raise RuntimeError(f'process exited unexpectedly: {bad}')
+            record = load(mission_out / 'mission.json')
+            if record and record.get('sim_start_t') is not None:
+                if mission_wall_start is None:
+                    mission_wall_start = now
+                t = float(record['t'])
+                if t != last_clock:
+                    last_clock, clock_changed = t, now
+                elif now - clock_changed > args.clock_timeout:
+                    raise RuntimeError('simulation clock or mission record stopped progressing')
+                targets = mission_targets(record.get('targets'), true_targets(world)) or {}
+                found = targets.get('found', [])
+                matched = {x.get('matches') for x in found if x.get('matches')}
+                confirmed = sorted(float(x['confirmed_t']) - float(record['sim_start_t'])
+                                   for x in found if x.get('confirmed_t') is not None)
+                result.update(mission_time_s=t, confirmed_targets=targets.get('found_count', 0),
+                              matched_targets=len(matched), confirmation_times_s=confirmed,
+                              drones_operational=sorted(set(result['drones_operational']) |
+                                  {name for name, d in record.get('drones', {}).items() if d.get('airborne')}),
+                              drones_lost=sum(bool(d.get('crashed') or d.get('loc_lost'))
+                                              for d in record.get('drones', {}).values()))
+                if len(matched) == result['target_total'] and result['target_total'] > 0:
+                    matching_times = [float(x['confirmed_t']) - float(record['sim_start_t']) for x in found
+                                      if x.get('matches') and x.get('confirmed_t') is not None]
+                    result.update(status='success', time_all_targets_s=max(matching_times), reason=None)
+                    break
+                if record.get('finished'):
+                    result.update(status='mission_failure', reason='mission ended with unmatched targets')
+                    break
+                if t >= args.mission_timeout:
+                    result.update(status='timeout', reason='simulation time limit reached')
+                    break
+            elif now >= deadline:
+                raise RuntimeError('mission did not start before startup timeout')
+            if now >= args.end_by:
+                result.update(status='interrupted', reason='overall time budget reached')
+                break
+            time.sleep(2)
+    except (Exception, KeyboardInterrupt) as e:
+        result['reason'] = f'{type(e).__name__}: {e}'
+        if isinstance(e, KeyboardInterrupt):
+            result['status'] = 'interrupted'
+    finally:
+        ended = time.monotonic()
+        stop(processes)
+        result['wall_seconds'] = round(ended - started, 2)
+        if mission_wall_start is not None:
+            result['mission_wall_seconds'] = round(ended - mission_wall_start, 2)
+            if result['mission_wall_seconds'] and result['mission_time_s'] is not None:
+                result['real_time_factor'] = result['mission_time_s'] / result['mission_wall_seconds']
+        save(out / 'result.json', result)
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--seeds', type=int, nargs='+', required=True)
+    p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--px4-dir', default='/mnt/robotics/PX4-Autopilot')
+    p.add_argument('--mission-timeout', type=float, default=600)
+    p.add_argument('--startup-timeout', type=float, default=300)
+    p.add_argument('--clock-timeout', type=float, default=300)
+    p.add_argument('--budget-hours', type=float, default=24)
+    p.add_argument('--order-seed', type=int, default=20261204)
+    p.add_argument('--ros-domain', type=int, default=91)
+    args = p.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    if len(set(args.seeds)) != len(args.seeds):
+        p.error('seeds must be unique')
+    args.output = args.output.resolve()
+    args.output.mkdir(parents=True, exist_ok=True)
+    args.end_by = time.monotonic() + args.budget_hours * 3600
+    args.commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+    manifest = {'seeds': args.seeds, 'order_seed': args.order_seed, 'mission_timeout': args.mission_timeout,
+                'commit': args.commit, 'counts': [1, 2, 3, 4, 5]}
+    existing = load(args.output / 'manifest.json')
+    if existing and existing != manifest:
+        p.error('output manifest differs; use a new output directory')
+    save(args.output / 'manifest.json', manifest)
+    for seed in args.seeds:
+        world = args.output / 'worlds' / f'seed-{seed}.sdf'
+        world.parent.mkdir(parents=True, exist_ok=True)
+        if not world.exists():
+            subprocess.run([sys.executable, str(ROOT / 'generate_world.py'), '--seed', str(seed),
+                            '--spawn-count', '5', '--output', str(world)], check=True, cwd=ROOT)
+        order = list(range(1, 6))
+        random.Random(f'{args.order_seed}:{seed}').shuffle(order)
+        for count in order:
+            path = args.output / 'runs' / f'seed-{seed}-drones-{count}' / 'result.json'
+            previous = load(path)
+            if previous and previous.get('status') != 'interrupted':
+                print(f'Skipping completed {seed}/{count}', flush=True)
+                continue
+            if time.monotonic() >= args.end_by:
+                print('Time budget reached', flush=True)
+                return 0
+            print(f'Starting seed {seed}, {count} drones', flush=True)
+            result = execute(seed, count, world, args.output, args)
+            print(json.dumps(result), flush=True)
+            if result['status'] == 'interrupted':
+                return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

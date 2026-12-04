@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Summarise completed and failed runs without omitting unmatched seeds."""
+import argparse
+import csv
+import json
+from pathlib import Path
+import random
+import statistics
+
+
+def mean(values):
+    return statistics.mean(values) if values else None
+
+
+def interval(values):
+    if len(values) < 2:
+        return (None, None)
+    rng = random.Random(20261204)
+    draws = sorted(statistics.mean(rng.choices(values, k=len(values))) for _ in range(5000))
+    return (draws[125], draws[4874])
+
+
+def write_csv(path, rows, columns):
+    with path.open('w', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=columns, extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    output = args.output.resolve()
+    manifest = json.loads((output / 'manifest.json').read_text())
+    results = [json.loads(p.read_text()) for p in sorted((output / 'runs').glob('*/result.json'))]
+    fields = ['run_id','seed','drones','status','reason','target_total','confirmed_targets','matched_targets',
+              'confirmation_times_s','time_all_targets_s','mission_time_s','wall_seconds','mission_wall_seconds',
+              'real_time_factor','drones_operational','drones_lost','collisions','distance_m','world_sha256','git_commit']
+    write_csv(output/'runs.csv', results, fields)
+    by = {(r['seed'], r['drones']): r for r in results}
+    paired=[]
+    for seed in manifest['seeds']:
+        row={'seed':seed}
+        for n in range(1,6):
+            r=by.get((seed,n),{})
+            row[f'd{n}_status']=r.get('status','not_run')
+            row[f'd{n}_time']=r.get('time_all_targets_s')
+            row[f'd{n}_world']=r.get('world_sha256')
+        paired.append(row)
+    write_csv(output/'paired.csv', paired, ['seed']+[f'd{n}_{x}' for n in range(1,6) for x in ('status','time','world')])
+    complete=[p for p in paired if all(p[f'd{n}_status']=='success' for n in range(1,6))]
+    aggregates=[]
+    for n in range(1,6):
+        attempted=[r for r in results if r['drones']==n and r['status']!='interrupted']
+        successful=[r['time_all_targets_s'] for r in attempted if r['status']=='success' and r.get('time_all_targets_s') is not None]
+        lo,hi=interval(successful)
+        matched_base=[p['d1_time'] for p in complete]
+        matched_n=[p[f'd{n}_time'] for p in complete]
+        speedup=mean(matched_base)/mean(matched_n) if matched_n and mean(matched_n) else None
+        aggregates.append({'drones':n,'runs':len(attempted),'successes':len(successful),
+                           'success_rate':len(successful)/len(attempted) if attempted else None,
+                           'mean_s':mean(successful),'median_s':statistics.median(successful) if successful else None,
+                           'std_s':statistics.stdev(successful) if len(successful)>1 else None,
+                           'min_s':min(successful) if successful else None,'max_s':max(successful) if successful else None,
+                           'ci_low_s':lo,'ci_high_s':hi,'matched_seeds':len(complete),
+                           'speedup':speedup,'efficiency_pct':100*speedup/n if speedup is not None else None})
+    columns=list(aggregates[0])
+    write_csv(output/'aggregate.csv', aggregates, columns)
+    lines=['# Scalability experiment','',f"Seeds: {', '.join(map(str,manifest['seeds']))}.",
+           f'Complete successful matched sets: {len(complete)}.',
+           'Times describe successful runs only and can be biased when success rates differ.',
+           'Speedup and efficiency use only seeds successful for all five fleet sizes.',
+           'Bootstrap intervals are unstable with few seeds; this pilot is not conclusive.','',
+           '| Drones | Attempts | Successes | Mean time (s) | Speedup |', '|---:|---:|---:|---:|---:|']
+    for r in aggregates:
+        fmt=lambda x: '—' if x is None else f'{x:.2f}'
+        lines.append(f"| {r['drones']} | {r['runs']} | {r['successes']} | {fmt(r['mean_s'])} | {fmt(r['speedup'])} |")
+    (output/'report.md').write_text('\n'.join(lines)+'\n')
+    print(f'Wrote {len(results)} results and {len(complete)} complete matched sets to {output}')
+
+
+if __name__ == '__main__':
+    main()
