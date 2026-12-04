@@ -34,7 +34,10 @@ def main():
     output = args.output.resolve()
     manifest = json.loads((output / 'manifest.json').read_text())
     results = [json.loads(p.read_text()) for p in sorted((output / 'runs').glob('*/result.json'))]
-    fields = ['run_id','seed','drones','status','reason','target_total','confirmed_targets','matched_targets',
+    for r in results:
+        r['fleet_operational'] = len(set(r.get('drones_operational') or [])) >= r['drones']
+        r['valid_for_comparison'] = r['fleet_operational'] and r['status'] == 'success'
+    fields = ['run_id','seed','drones','status','fleet_operational','valid_for_comparison','reason','target_total','confirmed_targets','matched_targets',
               'confirmation_times_s','time_all_targets_s','mission_time_s','wall_seconds','mission_wall_seconds',
               'real_time_factor','drones_operational','drones_lost','collisions','distance_m','world_sha256','git_commit']
     write_csv(output/'runs.csv', results, fields)
@@ -44,7 +47,8 @@ def main():
         row={'seed':seed}
         for n in range(1,6):
             r=by.get((seed,n),{})
-            row[f'd{n}_status']=r.get('status','not_run')
+            row[f'd{n}_status'] = ('not_operational' if r.get('status') == 'success' and not r.get('fleet_operational')
+                                   else r.get('status','not_run'))
             row[f'd{n}_time']=r.get('time_all_targets_s')
             row[f'd{n}_world']=r.get('world_sha256')
         paired.append(row)
@@ -54,7 +58,7 @@ def main():
     aggregates=[]
     for n in range(1,6):
         attempted=[r for r in results if r['drones']==n and r['status']!='interrupted']
-        successful=[r['time_all_targets_s'] for r in attempted if r['status']=='success' and r.get('time_all_targets_s') is not None]
+        successful=[r['time_all_targets_s'] for r in attempted if r['valid_for_comparison'] and r.get('time_all_targets_s') is not None]
         lo,hi=interval(successful)
         matched_base=[p['d1_time'] for p in complete]
         matched_n=[p[f'd{n}_time'] for p in complete]
@@ -88,7 +92,7 @@ def main():
     write_csv(output/'aggregate.csv', aggregates, columns)
     lines=['# Scalability experiment','',f"Seeds: {', '.join(map(str,manifest['seeds']))}.",
            f'Complete successful matched sets: {len(complete)}.',
-           'Times describe successful runs only and can be biased when success rates differ.',
+           'Times describe successful runs where all requested drones became airborne; they can be biased when success rates differ.',
            'Speedup and efficiency use only seeds successful for all five fleet sizes.',
            'Bootstrap intervals are unstable with few seeds; this pilot is not conclusive.','',
            '| Drones | Attempts | Successes | Mean time (s) | Speedup |', '|---:|---:|---:|---:|---:|']
@@ -129,7 +133,7 @@ def main():
         graph('speedup.png', 'Speedup on fully matched successful seeds', [x['speedup'] for x in aggregates], xs)
         graph('efficiency.png', 'Parallel efficiency (%)', [x['efficiency_pct'] for x in aggregates])
         graph('success_rate.png', 'Success rate', [x['success_rate'] for x in aggregates])
-        distributions = [[r['time_all_targets_s'] for r in results if r['drones']==n and r['status']=='success'
+        distributions = [[r['time_all_targets_s'] for r in results if r['drones']==n and r['valid_for_comparison']
                           and r.get('time_all_targets_s') is not None] for n in xs]
         fig, ax = plt.subplots(figsize=(7, 4.5))
         available = [(n, vals) for n, vals in zip(xs, distributions) if vals]
