@@ -52,11 +52,8 @@ class SlamBackendNode(Node):
     def __init__(self):
         super().__init__('slam_backend')
         
-        self.keyframes: dict[str, dict[int, Keyframe]] = {
-            'drone1':{},
-            'drone2':{},
-            'drone3':{}}
-        self.robot_ids = {'drone1': 'a', 'drone2': 'b', 'drone3': 'c'}  # Add more robot IDs as needed
+        self.keyframes: dict[str, dict[int, Keyframe]] = {f'drone{i}': {} for i in range(1, 6)}
+        self.robot_ids = {f'drone{i}': chr(ord('a') + i - 1) for i in range(1, 6)}
         self.count_since_last_loop_closure = 0
         self.octomap_cloud_pub = self.create_publisher(PointCloud2, '/octomap_cloud_in', 100)
         self.octomap_reset_client = self.create_client(Empty, '/octomap_server/reset')
@@ -72,6 +69,8 @@ class SlamBackendNode(Node):
             'drone1': [0.0, 0.0, 0.0, 0.0],
             'drone2': [20.0, 0.0, 0.0, 0.0],
             'drone3': [10.0, float(10.0 * np.sqrt(3.0)), 0.0, 0.0],
+            'drone4': [0.0, 0.0, 0.0, 0.0],
+            'drone5': [0.0, 0.0, 0.0, 0.0],
         }
         self.spawn_transforms: dict[str, np.ndarray] = {}
         for robot_id, default_xyzyaw in default_spawns.items():
@@ -124,11 +123,8 @@ class SlamBackendNode(Node):
             self.keyframe_callback,
             100,
         )
-        self.path_publishers = {
-            'drone1': self.create_publisher(Path, '/map/drone1/path', 10),
-            'drone2': self.create_publisher(Path, '/map/drone2/path', 10),
-            'drone3': self.create_publisher(Path, '/map/drone3/path', 10),
-        }
+        self.path_publishers = {robot_id: self.create_publisher(Path, f'/map/{robot_id}/path', 10)
+                                for robot_id in self.keyframes}
         self.paths: dict[str, Path] = {robot_id: Path() for robot_id in self.keyframes}
       
     def keyframe_callback(self, message):

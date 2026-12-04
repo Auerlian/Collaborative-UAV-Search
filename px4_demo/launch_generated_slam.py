@@ -8,8 +8,8 @@ import xml.etree.ElementTree as ET
 
 
 def spawn_arguments(world_path: Path, count: int) -> list[str]:
-    if count not in (1, 3):
-        raise ValueError("drone count must be 1 or 3")
+    if count not in range(1, 6):
+        raise ValueError("drone count must be between 1 and 5")
     world_path = world_path.expanduser().resolve()
     if not world_path.is_file():
         raise ValueError(f"generated world does not exist: {world_path}")
@@ -47,7 +47,7 @@ def launch_command(world_path: Path, count: int, height_fusion: bool = True,
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--world", type=Path, required=True)
-    parser.add_argument("--drones", type=int, choices=(1, 3), default=3)
+    parser.add_argument("--drones", type=int, choices=range(1, 6), default=3)
     parser.add_argument("--px4-height-fusion", action="store_true")
     parser.add_argument("--map-scan-period", type=float, default=None,
                         help="seconds between map scans per drone (0 = keyframes only; default: the launch file's)")

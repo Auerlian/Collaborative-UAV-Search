@@ -45,16 +45,16 @@ BEST_KDDRONE = 1.5262
 class DroneFlight(Node):
 
     def __init__(self, drone_id: int = 1, n_drones: int | None = None):
-        if drone_id not in (1, 2, 3):
-            raise ValueError(f"drone_id must be 1, 2, or 3, got {drone_id}")
+        if drone_id not in range(1, 6):
+            raise ValueError(f"drone_id must be between 1 and 5, got {drone_id}")
         super().__init__(f'drone_flight_{drone_id}')
         self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
 
         default_n = drone_id if n_drones is None else int(n_drones)
         self.declare_parameter('n_drones', default_n)
         declared_n = int(self.get_parameter('n_drones').value)
-        if declared_n not in (1, 2, 3):
-            raise ValueError(f"n_drones must be between 1 and 3, got {declared_n}")
+        if declared_n not in range(1, 6):
+            raise ValueError(f"n_drones must be between 1 and 5, got {declared_n}")
         if declared_n < drone_id:
             self.get_logger().warn(
                 f"n_drones={declared_n} is less than drone_id={drone_id}; clamping n_drones to {drone_id}."
@@ -975,17 +975,17 @@ def run_drone_flight(drone_id: int, args=None):
         'n_drones_pos',
         nargs='?',
         type=int,
-        choices=(1, 2, 3),
+        choices=range(1, 6),
         default=None,
-        help='Total active drones in the fleet (1-3). Can also be set via --n-drones or -p n_drones:=N.',
+        help='Total active drones in the fleet (1-5). Can also be set via --n-drones or -p n_drones:=N.',
     )
     parser.add_argument(
         '--n-drones',
         dest='n_drones_flag',
         type=int,
-        choices=(1, 2, 3),
+        choices=range(1, 6),
         default=None,
-        help='Total active drones in the fleet (1-3).',
+        help='Total active drones in the fleet (1-5).',
     )
     parsed = parser.parse_args(cli_args)
     n_drones = parsed.n_drones_flag if parsed.n_drones_flag is not None else parsed.n_drones_pos

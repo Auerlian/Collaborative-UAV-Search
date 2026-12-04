@@ -266,7 +266,7 @@ def autostart_id(px4_dir: Path, drone_type: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, interrupt_on_sigterm)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--drones', type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument('--drones', type=int, choices=range(1, 6), default=1)
     parser.add_argument('--no-gui', action='store_true')
     parser.add_argument('--model', type=Path, default=ROOT / 'drones' / 'drone_1.sdf')
     parser.add_argument('--world', type=Path, default=None,
