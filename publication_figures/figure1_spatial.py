@@ -21,7 +21,7 @@ def main():
     maps=[(codes,['#e5eaf0',C['free'],C['searched'],C['frontier'],C['occupied']]),
           (taskbase,['#ffffff','#f3f3ef',C['occupied']]),
           (riskview,['#ffffff',C['occupied'],C['low'],C['medium'],C['high'],'#f1f1ed'])]
-    fig,axes=plt.subplots(1,3,figsize=(3.5,1.85)); fig.subplots_adjust(left=.02,right=.98,bottom=.27,top=.91,wspace=.08)
+    fig,axes=plt.subplots(1,3,figsize=(3.5,1.6)); fig.subplots_adjust(left=.02,right=.98,bottom=.37,top=.96,wspace=.08)
     names=['(a) Coverage','(b) Tasks','(c) Risk']
     for ax,(array,colors),name in zip(axes.flat,maps,names):
         # Merge consecutive same-colour cells into vector rectangles.
@@ -52,6 +52,6 @@ def main():
         Line2D([],[],marker='o',ms=4,mfc='white',mec=C['search'],ls='',label='Search task'),
         Line2D([],[],marker='s',ms=4,mfc='white',mec=C['confirm'],ls='',label='Confirm task'),
         Patch(fc=C['low'],label='Low risk'),Patch(fc=C['medium'],label='Medium risk'),Patch(fc=C['high'],label='High risk')]
-    fig.legend(handles=legends,ncol=4,loc='lower center',bbox_to_anchor=(.5,.01),frameon=False,columnspacing=.6,handletextpad=.25,fontsize=5.4)
+    fig.legend(handles=legends,ncol=3,loc='lower center',bbox_to_anchor=(.5,.005),frameon=False,columnspacing=.6,handletextpad=.25,fontsize=7)
     save(fig,'figure1_spatial')
 if __name__=='__main__':main()
