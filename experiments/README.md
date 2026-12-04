@@ -17,6 +17,8 @@ tmux new -s fleet-pilot
 python3 experiments/run_scalability.py --seeds 108 111 --output mission_runs/experiments/pilot --budget-hours 24
 ```
 
+If the VM cannot see the shared worktree’s Git metadata, obtain the full commit hash on the host with `git rev-parse HEAD` and add `--git-commit <full-hash>`; verify the checkout matches that hash before starting or resuming.
+
 Detach with Ctrl-B then D; reconnect with `tmux attach -t fleet-pilot`. Stop cleanly with Ctrl-C inside tmux. Run the same command to resume; finished outcomes are skipped and interrupted runs are retried. Do not change code, seed list, order or duration when resuming the same output directory. Use a new directory for a new experiment.
 
 Run `python3 experiments/analyse_scalability.py mission_runs/experiments/pilot` at any time. Results and process logs are saved after each attempt. The report includes failed and missing runs and compares speedups only for complete successful matched seed sets.

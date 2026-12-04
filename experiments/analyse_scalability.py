@@ -61,6 +61,18 @@ def main():
         speedup=mean(matched_base)/mean(matched_n) if matched_n and mean(matched_n) else None
         differences = [p['d1_time'] - p[f'd{n}_time'] for p in complete]
         diff_lo, diff_hi = interval(differences)
+        speed_lo = speed_hi = None
+        if len(complete) >= 2:
+            rng = random.Random(20261204)
+            ratios = []
+            for _ in range(5000):
+                sample = rng.choices(complete, k=len(complete))
+                denominator = mean([p[f'd{n}_time'] for p in sample])
+                if denominator:
+                    ratios.append(mean([p['d1_time'] for p in sample]) / denominator)
+            if ratios:
+                ratios.sort()
+                speed_lo, speed_hi = ratios[int(.025 * len(ratios))], ratios[int(.975 * (len(ratios)-1))]
         prev = [p[f'd{n-1}_time'] for p in complete] if n > 1 else []
         improvement = 100 * (1 - mean(matched_n) / mean(prev)) if prev and mean(prev) else None
         aggregates.append({'drones':n,'runs':len(attempted),'successes':len(successful),
@@ -69,7 +81,7 @@ def main():
                            'std_s':statistics.stdev(successful) if len(successful)>1 else None,
                            'min_s':min(successful) if successful else None,'max_s':max(successful) if successful else None,
                            'ci_low_s':lo,'ci_high_s':hi,'matched_seeds':len(complete),
-                           'speedup':speedup,'efficiency_pct':100*speedup/n if speedup is not None else None,
+                           'speedup':speedup,'speedup_ci_low':speed_lo,'speedup_ci_high':speed_hi,'efficiency_pct':100*speedup/n if speedup is not None else None,
                            'improvement_over_previous_pct':improvement,
                            'paired_time_saved_ci_low_s':diff_lo,'paired_time_saved_ci_high_s':diff_hi})
     columns=list(aggregates[0])
@@ -101,7 +113,19 @@ def main():
             fig.tight_layout()
             fig.savefig(output / name, dpi=200)
             plt.close(fig)
-        graph('mean_time.png', 'Mean time to all targets (simulation s)', [x['mean_s'] for x in aggregates])
+        fig, ax = plt.subplots(figsize=(7, 4.5))
+        for x in aggregates:
+            if x['mean_s'] is not None:
+                if x['ci_low_s'] is not None:
+                    ax.errorbar(x['drones'], x['mean_s'], yerr=[[x['mean_s']-x['ci_low_s']],
+                                [x['ci_high_s']-x['mean_s']]], fmt='o', capsize=4, color='#286bd1')
+                else:
+                    ax.plot(x['drones'], x['mean_s'], 'o', color='#286bd1')
+        ax.set(xlabel='Number of drones', ylabel='Mean time to all targets (simulation s)', xticks=xs)
+        ax.grid(alpha=.25)
+        fig.tight_layout()
+        fig.savefig(output/'mean_time.png', dpi=200)
+        plt.close(fig)
         graph('speedup.png', 'Speedup on fully matched successful seeds', [x['speedup'] for x in aggregates], xs)
         graph('efficiency.png', 'Parallel efficiency (%)', [x['efficiency_pct'] for x in aggregates])
         graph('success_rate.png', 'Success rate', [x['success_rate'] for x in aggregates])
