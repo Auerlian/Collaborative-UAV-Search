@@ -67,6 +67,7 @@ CRASH_M = 1.5                  # around a crashed drone (and whatever it hit)
 CRASH_ROUTE_WEIGHT = 6.0       # a metre flown inside that costs this many extra: routes go round a crash site when
                                # there is a way round, and through it only when there is not (it used to set speed
                                # and height only, so routes went straight over a downed drone)
+WALL_NEAR_M = 0.3              # an obstacle this close to a tall column is part of the wall (a door's jamb)
 FURNITURE_TOP_M = 1.4          # an obstacle column whose top is below this is furniture (walls reach the ceiling)
 OVERHEAD_M = 1.45              # cells only above this in a column hang from above (lamps, door tops)
 LINTEL_SPAN_M = 0.5            # a hanging strip whose ends touch full-height wall this far apart is a door's lintel: the
@@ -636,6 +637,9 @@ class ExploreMap:
                 if total * RES > GAP_MAX_M + RES:
                     continue
                 path = self._descend(ca, owner, dist, clearance)[::-1] + self._descend(cb, owner, dist, clearance)
+                across = np.subtract(self.centre(path[-1]), self.centre(path[0]))
+                if not self._in_wall(self.centre(max(path, key=lambda c: -clearance[c])), across, d['occ']):
+                    continue
                 mask = np.zeros_like(free)
                 for c in path:
                     mask[c] = True
@@ -680,6 +684,8 @@ class ExploreMap:
                 centre, normal, _ = door
                 if any(np.linalg.norm(centre - previous) < 0.35 for previous, _ in doors):
                     continue
+                if not self._in_wall(centre, normal, d['occ']):
+                    continue
                 doors.append((centre, normal))
                 side = np.array([-normal[1], normal[0]])
                 for sign in (1.0, -1.0):
@@ -700,6 +706,52 @@ class ExploreMap:
                         if dist > DOOR_LINE_M and safe[ci, cj].all():
                             break                       # joined safe space
         return lines, doors
+
+    def _in_wall(self, centre, along, occ, reach: float = 1.0) -> bool:
+        """
+        True if the opening at `centre` (crossed in direction `along`) is in a wall: the nearest obstacles on both
+        sides of it, across the crossing, are mostly tall (standing to FURNITURE_TOP_M). A doorway is an opening in a
+        wall; a gap between a bed and a wardrobe is not, and is flown only with the normal clearance. Saved runs, 3 Dec:
+        of 422 crossings 99 were real doors and 147 had furniture on a side (flown 0.3 m from it; the rotor tips reach
+        0.24 m). With no height classes (no OctoMap columns yet, tests) every opening counts.
+        """
+        if not self.tall.any():
+            return True
+        wall = self._wall_cells(occ)
+        n = np.asarray(along, float)
+        norm = float(np.hypot(*n))
+        if norm == 0:
+            return True
+        n = n / norm
+        side = np.array([-n[1], n[0]])
+        for sign in (1.0, -1.0):
+            tall = other = 0
+            for offset in (-0.2, -0.1, 0.0, 0.1, 0.2):          # a few lines across the opening, along the crossing
+                for k in range(1, int(reach / RES) + 1):
+                    c = self.cell(np.asarray(centre) + n * offset + side * sign * k * RES)
+                    if not self.inside(c):
+                        break
+                    if occ[c]:
+                        tall += bool(wall[c])
+                        other += not wall[c]
+                        break
+            if tall == 0 or tall < other:
+                return False
+        return True
+
+    def _wall_cells(self, occ) -> np.ndarray:
+        """
+        Obstacle cells that are part of a wall (cached per map version): tall columns; hanging ones (door tops are only
+        found in walls); and any obstacle within WALL_NEAR_M of a tall column. A door's jambs are often read as
+        hanging (the lintel's edge) or as furniture (a jamb whose top the lidar did not see): judged cell by cell, 28 of
+        100 real doors lost their crossing in the replay of the saved runs.
+        """
+        if getattr(self, '_wall_cache', (None,))[0] == self.version:
+            return self._wall_cache[1]
+        near = ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M
+        wall = occ & (self.tall | self.hanging | near)
+        self._wall_cache = (self.version, wall)
+        return wall
 
     @staticmethod
     def _descend(cell, owner, dist, clearance) -> list:

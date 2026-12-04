@@ -103,7 +103,7 @@ CEILING = (2.3,)
 
 
 class WallOpeningTest(unittest.TestCase):
-    """Map columns classed by height: tall (walls), furniture, hanging."""
+    """Crossings (flown at GAP_CLEAR_M) only through openings in walls, not gaps between furniture."""
 
     def world(self):
         cells = []
@@ -128,6 +128,12 @@ class WallOpeningTest(unittest.TestCase):
         wall = m.cell((1.5, 0.0))
         self.assertTrue(m.furniture[bed] and not m.tall[bed])
         self.assertTrue(m.tall[wall])
+
+    def test_a_door_is_in_a_wall_and_a_gap_between_furniture_is_not(self):
+        m = self.world()
+        occ = m.derived()['occ']
+        self.assertTrue(m._in_wall((0.0, 0.0), (0.0, 1.0), occ), 'the doorway')
+        self.assertFalse(m._in_wall((0.0, 3.0), (0.0, 1.0), occ), 'the gap between the bed and the sofa')
 
 
 class GeneratorTest(unittest.TestCase):
