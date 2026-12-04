@@ -50,6 +50,7 @@ def main():
         Patch(fc=C['occupied'],label='Occupied'),Patch(fc=C['searched'],label='Est. searched'),Patch(fc='#e5eaf0',label='Unmapped'),Patch(fc=C['free'],label='Unsearched'),Patch(fc=C['frontier'],label='Frontier'),
         Line2D([],[],marker='D',ms=4,mfc='white',mec=C['explore'],ls='',label='Explore task'),
         Line2D([],[],marker='o',ms=4,mfc='white',mec=C['search'],ls='',label='Search task'),
+        Line2D([],[],marker='s',ms=4,mfc='white',mec=C['confirm'],ls='',label='Confirm task'),
         Patch(fc=C['low'],label='Low risk'),Patch(fc=C['medium'],label='Medium risk'),Patch(fc=C['high'],label='High risk')]
     fig.legend(handles=legends,ncol=4,loc='lower center',bbox_to_anchor=(.5,.01),frameon=False,columnspacing=.6,handletextpad=.25,fontsize=5.4)
     save(fig,'figure1_spatial')
