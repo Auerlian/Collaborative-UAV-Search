@@ -66,15 +66,29 @@ def room_map(searched=None):
     return m
 
 
+def floor(x0, x1, y0, y1, z=-0.1):
+    """The floor as the OctoMap maps it (its cells' centres 0.1 m below the floor)."""
+    return [(round(x, 2), round(y, 2), z) for x in np.arange(x0, x1, 0.2) for y in np.arange(y0, y1, 0.2)]
+
+
 def wall_with_door(top_z=(1.7, 1.9, 2.1), extra=()):
     """OctoMap cells (0.2 m) of a wall along y = 0 from x = -2 to 2 with a 1.0 m door at x = 0 whose lintel maps at
-    top_z (SLAM height drift), plus any extra cells."""
-    cells = []
+    top_z (SLAM height drift), plus any extra cells, on a floor."""
+    cells = floor(-2.1, 3.6, -1.1, 3.6)
     for x in np.arange(-1.9, 2.0, 0.2):
         door = abs(x) < 0.5
         for z in (top_z if door else np.arange(0.1, 2.4, 0.2)):
             cells.append((round(x, 2), 0.0, z))
     return cells + list(extra)
+
+
+def seen_low_under(m, xy, r=0.5):
+    """As if lidar rays had crossed the cells around xy empty at OVERFLY_SEEN_M."""
+    i, j = m.cell(xy)
+    k = int(r / ex.RES)
+    m.seen_high[i - k:i + k + 1, j - k:j + k + 1] = True
+    m.version += 1
+    m._derived = None
 
 
 class LintelTest(unittest.TestCase):
@@ -87,11 +101,31 @@ class LintelTest(unittest.TestCase):
         self.assertFalse(self.occ_at(wall_with_door(), (0.0, 0.0)), 'the doorway is open under its lintel')
         self.assertTrue(self.occ_at(wall_with_door(), (1.3, 0.0)), 'the wall beside it still blocks')
 
-    def test_a_lamp_still_blocks(self):
-        lamp = [(3.1, 3.1, 1.7), (3.1, 3.1, 1.9)]
-        self.assertTrue(self.occ_at(wall_with_door(extra=lamp), (3.1, 3.1)), 'a lamp in the open')
-        side = [(1.3, 0.3, 1.7), (1.3, 0.3, 1.9)]
-        self.assertTrue(self.occ_at(wall_with_door(extra=side), (1.3, 0.35)), 'a lamp against one wall')
+    def test_something_hanging_low_blocks_and_a_lamp_above_the_drones_is_a_risk_zone(self):
+        low = [(3.1, 3.1, 1.3), (3.1, 3.1, 1.5)]                       # 1.4 m above the floor
+        self.assertTrue(self.occ_at(wall_with_door(extra=low), (3.1, 3.1)), 'hanging into the drones\' height')
+        lamp = [(3.1, 3.1, 1.7), (3.1, 3.1, 1.9)]                      # 1.8 m above the floor
+        m = ex.ExploreMap()
+        m.set_occupied(wall_with_door(extra=lamp))
+        m.add_body((3.1, 3.1), radius=1.0)                              # floor the drones have seen
+        c = m.cell((3.1, 3.1))
+        self.assertTrue(m.derived()['occ'][c], 'until rays cross under it low down: a table may stand there')
+        seen_low_under(m, (3.1, 3.1))
+        self.assertFalse(m.derived()['occ'][c], 'not a wall: the drones fly under it')
+        self.assertTrue(m.hanging[c])
+        self.assertEqual(m.risk_at((3.1, 3.1))[1], 'hanging object')
+
+    def test_heights_are_from_the_local_floor(self):
+        # SLAM drift: here the whole map is 0.4 m low. A lamp 1.8 m above its floor is still above the drones, and
+        # the door top (2.2 m above it) still does not close the door.
+        drop = [(x, y, z - 0.4) for x, y, z in wall_with_door(extra=[(3.1, 3.1, 1.7), (3.1, 3.1, 1.9)])]
+        m = ex.ExploreMap()
+        m.set_occupied(drop)
+        seen_low_under(m, (3.1, 3.1))
+        occ = m.derived()['occ']
+        self.assertFalse(occ[m.cell((3.1, 3.1))])
+        self.assertFalse(occ[m.cell((0.0, 0.0))])
+        self.assertTrue(occ[m.cell((1.3, 0.0))])
 
 
 def column(x, y, zs):
@@ -106,7 +140,7 @@ class WallOpeningTest(unittest.TestCase):
     """Crossings (flown at GAP_CLEAR_M) only through openings in walls, not gaps between furniture."""
 
     def world(self):
-        cells = []
+        cells = floor(-3.1, 3.2, -1.1, 4.0)
         for x in np.arange(-2.9, 3.0, 0.2):
             if abs(x) >= 0.5:
                 cells += column(x, 0.0, FULL)       # a wall along y = 0 with a 1.0 m door at x = 0
@@ -129,6 +163,16 @@ class WallOpeningTest(unittest.TestCase):
         self.assertTrue(m.furniture[bed] and not m.tall[bed])
         self.assertTrue(m.tall[wall])
 
+    def test_a_wall_is_judged_by_its_whole_stack_and_a_lamp_does_not_make_a_table_a_wall(self):
+        cells = floor(-1.1, 1.2, -1.1, 1.2)
+        cells += column(-0.5, 0.0, (0.1, 0.3, 0.5, 0.7, 0.9, 1.1, 1.3, 1.7, 2.1))   # a wall, a cell or two missing
+        cells += column(0.5, 0.0, (0.3, 0.5, 0.7, 1.7, 1.9))                        # a table under a lamp
+        m = ex.ExploreMap()
+        m.set_occupied(cells)
+        wall, table = m.cell((-0.5, 0.0)), m.cell((0.5, 0.0))
+        self.assertTrue(m.tall[wall], 'seed 111, 4 Dec: walls read as furniture closed a doorway')
+        self.assertTrue(m.furniture[table] and not m.tall[table])
+
     def test_a_door_is_in_a_wall_and_a_gap_between_furniture_is_not(self):
         m = self.world()
         occ = m.derived()['occ']
@@ -139,8 +183,8 @@ class WallOpeningTest(unittest.TestCase):
 class OverflyTest(unittest.TestCase):
     """Low furniture the lidar has seen clear above is flown over (raised), not treated as a wall."""
 
-    def room(self, bed_top=(0.3, 0.5), lamp=False, scan_height=1.0, ray_end=0.5):
-        cells = []
+    def room(self, bed_top=(0.2, 0.4), lamp=False, scan_height=1.0, ray_end=0.5):
+        cells = floor(-0.1, 6.2, -0.1, 4.2)
         for x in np.arange(-0.1, 6.1, 0.2):
             cells += column(x, 0.0, FULL) + column(x, 4.0, FULL)
         for y in np.arange(0.1, 4.0, 0.2):
@@ -152,7 +196,7 @@ class OverflyTest(unittest.TestCase):
             cells += column(3.1, 0.9, (1.7,))           # a lamp hanging just beside the bed
         m = ex.ExploreMap()
         m.set_occupied(cells)
-        walls = [p for p in cells if p[2] > 0.6]
+        walls = [p for p in cells if p[2] > 0.6 and p[2] < 2.0]
         for xy in ((1.0, 2.0), (5.0, 2.0), (1.0, 3.5), (5.0, 0.5)):
             pts = [(x, y, ray_end) for x, y, _ in walls]
             m.add_scan(xy if scan_height is None else (*xy, scan_height), pts)
@@ -170,7 +214,7 @@ class OverflyTest(unittest.TestCase):
         cases = {'no ray heights': self.room(scan_height=None),
                  'rays seen only over it high (its top may be unseen)': self.room(ray_end=1.1),
                  'a lamp hangs over it': self.room(lamp=True),
-                 'a 0.8 m table': self.room(bed_top=(0.3, 0.5, 0.7))}
+                 'a 0.8 m table': self.room(bed_top=(0.2, 0.4, 0.6))}
         for why, m in cases.items():
             self.assertTrue(m.derived()['occ'][m.cell((3.0, 1.5))], why)
 

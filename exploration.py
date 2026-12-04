@@ -69,6 +69,15 @@ CRASH_ROUTE_WEIGHT = 6.0       # a metre flown inside that costs this many extra
                                # and height only, so routes went straight over a downed drone)
 WALL_NEAR_M = 0.3              # an obstacle this close to a tall column is part of the wall (a door's jamb)
 FURNITURE_TOP_M = 1.4          # an obstacle column whose top is below this is furniture (walls reach the ceiling)
+FLY_UNDER_M = 1.6              # a cell this far above the local floor (its centre; its bottom 0.1 m lower) is above the
+                               # drones: their top is at most 1.45 m above the floor 99% of the time at 1.15 m (base
+                               # 1.29 m + 0.16 m, saved runs 3 Dec). Lamps (bottom 1.6 m) map at a median +0.05 m from
+                               # the local floor; judged on the map's own height, which drifts 0.2-0.5 m from place to
+                               # place, lamps whose cells dipped under OVERHEAD_M became walls. Hanging objects from
+                               # this height are risk zones ('hanging object'), not obstacles; lower ones still block.
+STACK_GAP_M = 0.45             # cells in a column this close (one missing 0.2 m cell) are one object
+HANG_TOP_M = 2.0               # cells only above this (from the local floor) are the ceiling, not something hanging
+FLOOR_BELOW_M = 0.35           # OctoMap cells below this are the floor: the local floor height comes from them
 OVERHEAD_M = 1.45              # cells only above this in a column hang from above (lamps, door tops)
 LINTEL_SPAN_M = 0.5            # a hanging strip whose ends touch full-height wall this far apart is a door's lintel: the
                                # drones fly under it. The SLAM map's heights drift by up to ~0.4 m from place to place, so
@@ -86,6 +95,8 @@ RAISED_ALTITUDE_M = 1.3
 # 4 Dec 18:17) 110 cells were then marked to fly over furniture whose true top was 0.94 m (up to 1.02 m), mapped low.
 OVERFLY_TOP_M = 0.6            # a standing column whose top (in the band) is at most this is low enough to fly over
 OVERFLY_SEEN_M = (0.7, 0.85)   # ... if rays crossed the cell empty at these heights (so its top is below them)
+OVERFLY_HANG_M = 1.4           # no lamp (anything hanging) this close: at 1.3 m the drones' top reaches ~1.6 m, and a
+                               # raised leg reaches NEAR_FURNITURE_M past the furniture (legs are split there)
 OVERFLY_ROUTE_WEIGHT = 1.0     # extra cost per metre flown over furniture: worth it only to save a detour or a squeeze
 FRONTIER_GOAL_M = 1.2          # a frontier's goal is the safe cell nearest its middle within this distance
 CLEAR_GOOD_M = 0.45            # below this clearance a route is narrow (a doorway): slow, one drone at a time
@@ -129,6 +140,55 @@ def _run_width(occ, axis) -> np.ndarray:
     width = (nxt - prv - 1).astype(np.int64)
     width[(nxt >= big) | (prv <= -big)] = big
     return np.moveaxis(width, -1, axis)
+
+
+def _stacks(inverse, rel, use, n) -> tuple:
+    """
+    Per OctoMap column (inverse: each cell's column; rel: its height above the local floor; use: the cells counted):
+    the lowest counted cell, and the top of the stack rising from it without a gap over STACK_GAP_M. -inf/inf where
+    none.
+    """
+    lo = np.full(n, np.inf)
+    hi = np.full(n, -np.inf)
+    idx = np.flatnonzero(use)
+    if not len(idx):
+        return lo, hi
+    order = idx[np.lexsort((rel[idx], inverse[idx]))]
+    col, z = inverse[order], rel[order]
+    start = np.ones(len(order), bool)
+    start[1:] = (col[1:] != col[:-1]) | (z[1:] - z[:-1] > STACK_GAP_M)
+    seg = np.cumsum(start)
+    first = np.ones(len(order), bool)
+    first[1:] = col[1:] != col[:-1]
+    first_seg = np.zeros(n, np.int64)
+    first_seg[col[first]] = seg[first]
+    lo[col[first]] = z[first]
+    in_first = seg == first_seg[col]
+    np.maximum.at(hi, col[in_first], z[in_first])
+    return lo, hi
+
+
+def _local_floor(columns, z, inverse, cell_size, radius_m: float = 1.0) -> np.ndarray:
+    """
+    The floor's height under each OctoMap column: the lowest cell below FLOOR_BELOW_M of the columns within radius_m
+    (their 20th percentile, so the floor beside a bed wins over the bed's own bottom cells), from the nearest columns
+    where none was seen; 0 where the floor was never seen.
+    """
+    floor_z = np.full(len(columns), np.inf)
+    np.minimum.at(floor_z, inverse, np.where(z < FLOOR_BELOW_M, z, np.inf))
+    if not np.isfinite(floor_z).any():
+        return np.zeros(len(columns))
+    lo = columns.min(0)
+    shape = tuple(columns.max(0) - lo + 1)
+    grid = np.full(shape, np.nan)
+    ci, cj = (columns - lo).T
+    grid[ci, cj] = np.where(np.isfinite(floor_z), floor_z, np.nan)
+    have = ~np.isnan(grid)
+    near = ndimage.distance_transform_edt(~have, return_distances=False, return_indices=True)
+    grid = grid[tuple(near)]
+    size = 2 * int(round(radius_m / cell_size)) + 1
+    grid = ndimage.percentile_filter(grid, 20, size=size, mode='nearest')
+    return np.clip(grid[ci, cj], -0.6, 0.4)
 
 
 def keys_of(xy) -> np.ndarray:
@@ -183,6 +243,7 @@ class ExploreMap:
         self.hanging = np.zeros((1, 1), bool)     # OctoMap columns with cells only above OVERHEAD_M
         self.tall = np.zeros((1, 1), bool)        # standing columns reaching FURNITURE_TOP_M: walls, wardrobes
         self.low = np.zeros((1, 1), bool)         # standing columns no higher than OVERFLY_TOP_M: beds, sofas
+        self.overhead = np.zeros((1, 1), bool)    # hanging from FLY_UNDER_M up (lamps): see derived
         self.seen_high = np.zeros((1, 1), bool)   # cells a lidar ray crossed empty at OVERFLY_SEEN_M
         self.incidents: list = []                 # crash sites (x, y)
         self._risk = None
@@ -207,7 +268,7 @@ class ExploreMap:
         lo, hi = lo - self.margin, hi + self.margin
         shape = tuple((hi - lo + 1).tolist())
         names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging', 'tall', 'low',
-                 'seen_high')
+                 'seen_high', 'overhead')
         grown = [np.zeros(shape, getattr(self, n).dtype) for n in names]
         if self.seen.size > 1:
             o = self.k0 - lo
@@ -254,21 +315,25 @@ class ExploreMap:
             columns, first, inverse = np.unique(np.floor(every[:, :2] / cell_size + 1e-6).astype(np.int64), axis=0,
                                                 return_index=True, return_inverse=True)
             inverse = inverse.ravel()
-            lo = np.full(len(columns), np.inf)
-            hi = np.full(len(columns), -np.inf)
+            # Heights from the local floor, not the map's own height (it drifts with SLAM from place to place).
+            rel = every[:, 2] - _local_floor(columns, every[:, 2], inverse, cell_size)[inverse]
+            # In the band: from BAND's bottom (furniture) up to FLY_UNDER_M above the local floor (what the drones
+            # would hit). Above that: lamps, door tops, the ceiling.
+            in_band = (every[:, 2] >= BAND[0] - cell_size / 2) & (rel < FLY_UNDER_M)
             # lo: the column's lowest cell from the band's bottom up (the floor under a lamp or a lintel is no part
-            # of it: with the floor counted no column was ever hanging, and door tops closed doorways)
-            np.minimum.at(lo, inverse, np.where(every[:, 2] >= BAND[0] - cell_size / 2, every[:, 2], np.inf))
-            in_band = (every[:, 2] >= BAND[0] - cell_size / 2) & (every[:, 2] <= BAND[1] + cell_size / 2)
-            # hi: the column's highest cell in the band. With the ceiling counted (it is mapped over most rooms) no
-            # column was ever furniture: 24% of true furniture columns were, 69% are (saved runs, 3 Dec)
-            np.maximum.at(hi, inverse, np.where(in_band, every[:, 2], -np.inf))
+            # of it: with the floor counted no column was ever hanging, and door tops closed doorways). hi: the top
+            # of the stack standing on it (cells no more than STACK_GAP_M apart), below the ceiling. With the
+            # ceiling counted no column was ever furniture (24% of true furniture columns were, 69% are, saved runs
+            # 3 Dec); cut at FLY_UNDER_M a wall reaching it by one cell was furniture and its doorway refused
+            # (seed 111, 4 Dec 19:14); with a lamp counted the table under it was a wall.
+            lo, hi = _stacks(inverse, rel, (every[:, 2] >= BAND[0] - cell_size / 2) & (rel < HANG_TOP_M),
+                             len(columns))
             centres = every[first, :2]              # each column's own cell centre
             standing = np.isfinite(hi) & (lo < OVERHEAD_M)
             furn_xy = centres[standing & (hi < FURNITURE_TOP_M)].astype(float)
             tall_xy = centres[standing & (hi >= FURNITURE_TOP_M)].astype(float)          # walls, wardrobes
             low_xy = centres[standing & (hi <= OVERFLY_TOP_M)].astype(float)             # beds, sofas
-            hang_xy = centres[(lo >= OVERHEAD_M) & (lo <= BAND[1] + cell_size / 2)].astype(float)   # down into the band
+            hang_xy = centres[(lo >= OVERHEAD_M) & (lo < HANG_TOP_M)].astype(float)    # lamps, door tops, shelves
             hanging_pt = lo[inverse] >= OVERHEAD_M
             keys = footprint(every[in_band & ~hanging_pt, :2])       # standing: walls, furniture, people
             hang_keys = footprint(every[in_band & hanging_pt, :2])   # hanging into the band: lamps, door tops
@@ -299,6 +364,14 @@ class ExploreMap:
                 hang = np.zeros_like(self.occ)
                 hang[self._idx(hang_keys)] = True
                 self.occ |= hang & ~self._lintels(hang & ~self.occ, self.occ)
+            # Above the drones (from FLY_UNDER_M): lamps, door tops, walls seen only high up. Not walls, but only
+            # where the lidar has seen the space under them empty low down (derived); door tops never block.
+            self.overhead[:] = False
+            if len(hkeys):
+                high = np.zeros_like(self.occ)
+                high[self._idx(hkeys)] = True
+                high &= ~self.occ
+                self.overhead[:] = high & ~self._lintels(high, self.occ)
             new = self.occ & ~before
             if len(drones) and new.any():
                 cells = np.argwhere(new)
@@ -346,7 +419,7 @@ class ExploreMap:
             return np.zeros_like(self.occ)
         over = self.low & self.seen_high & ~self.tall & ~self.hanging
         if self.hanging.any():
-            over &= ndimage.distance_transform_edt(~self.hanging) * RES > NEAR_HANGING_M
+            over &= ndimage.distance_transform_edt(~self.hanging) * RES > OVERFLY_HANG_M
         return over
 
     def add_scan(self, origin_xy, points_xyz) -> None:
@@ -478,6 +551,10 @@ class ExploreMap:
             return self._derived
         over = self.overflown()
         occ = self.occ & ~self.ghost & ~over
+        # Under a lamp the drones fly only where rays crossed empty low down (OVERFLY_SEEN_M): a third of the lamps
+        # in the generated worlds hang over a table or a bed, whose top the lidar often never maps; the lamp's own
+        # cells used to block such a table by chance (saved runs, 4 Dec).
+        occ |= self.overhead & ~self.seen_high
         # Lidar rays fan out: at a few metres there are unseen slivers (1-2 cells) between neighbouring rays. Seen space
         # with such gaps closed, so they are neither unmapped space (which keeps drones CLEAR_SAFE_M away) nor holes.
         seen = self.seen | ndimage.binary_closing(self.seen, structure=np.ones((3, 3), bool))
@@ -884,7 +961,8 @@ class ExploreMap:
                                 flown=self.flown, searched=self.searched, clearance=d['clearance'].astype(np.float32),
                                 flyable=self.flyable(d), frontier=d['frontier'], why=self.why,
                                 hit_x=self.hit_x, hit_y=self.hit_y, hit_n=self.hit_n, furniture=self.furniture,
-                                hanging=self.hanging, tall=self.tall, low=self.low, seen_high=self.seen_high, **{k: np.asarray(v) for k, v in extra.items()})
+                                hanging=self.hanging, tall=self.tall, low=self.low, seen_high=self.seen_high,
+                                overhead=self.overhead, **{k: np.asarray(v) for k, v in extra.items()})
 
     def _same(self, field) -> bool:
         return field[0].shape == self.occ.shape and bool((field[3] == self.k0).all())
@@ -943,6 +1021,10 @@ class ExploreMap:
         clearance = self.derived()['clearance']
         narrow = [clearance[c] < CLEAR_GOOD_M for c in path]
         single_cell = [clearance[c] < PASS_CLEAR_M for c in path]
+        # Legs do not run on past furniture flown over (raised): split where the route enters or leaves its zone
+        over = self.derived()['over']
+        near = (ndimage.distance_transform_edt(~over) * RES <= NEAR_FURNITURE_M) if over.any() else None
+        raised = [bool(near[c]) if near is not None else False for c in path]
         points, flags, single = [], [], []
 
         def legs(lo, hi):
@@ -951,7 +1033,7 @@ class ExploreMap:
             while i <= hi:
                 # Extend the straight leg from anchor while the line stays as clear as the path and short enough.
                 j = i
-                while (j + 1 <= hi and narrow[j + 1] == narrow[anchor + 1]
+                while (j + 1 <= hi and narrow[j + 1] == narrow[anchor + 1] and raised[j + 1] == raised[anchor + 1]
                        and math.dist(path[anchor], path[j + 1]) * RES <= (
                            OPEN_LEG_M if min(clearance[c] for c in path[anchor:j + 2]) >= OPEN_CLEAR_M else MAX_LEG_M)
                        and self._line_ok(clearance, path[anchor], path[j + 1], min(clearance[c] for c in path[anchor:j + 2]))):
