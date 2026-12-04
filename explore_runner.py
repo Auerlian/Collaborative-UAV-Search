@@ -1843,7 +1843,7 @@ class ExploreRunner:
         targets = self.targets.summary()
         targets['total'] = self.targets_total
         return {'run_id': self.run_id, 'mode': 'explore', 'full_search': self.full_search, 'phase': self.phase,
-                't': self.now(), 'finished': self.finished, 'tasks': tasks, 'drones': drones,
+                't': self.now(), 'sim_start_t': self.t0, 'finished': self.finished, 'tasks': tasks, 'drones': drones,
                 'explore_share': round(self.explore_share, 2), 'work_m2': self.work_m2, 'allocation': self.allocation, 'incident_checks': dict(self.checked),
                 'notes': self.notes[-40:], 'targets': targets, 'explore': self.map.stats(),
                 'frontiers': len(self.map.frontiers()), 'risk': self.map.risk_stats()}

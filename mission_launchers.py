@@ -758,7 +758,7 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
     if mission and mode == "explore" and not detector and not full_search:
         raise LaunchError("An exploration mission stops when the detector has found every target: turn the "
                           "detector on, or choose full search")
-    drones = choice(options, "drones", (1, 3), 3)
+    drones = choice(options, "drones", (1, 2, 3, 4, 5), 3)
     slow = flag(options, "slow_machine", software_rendering())
     # The mission defaults to headless Gazebo on a slow machine: three PX4 drones are only fast enough
     # there without the Gazebo window (RViz still shows the map, paths and coverage).
@@ -766,6 +766,8 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
     folder = px4_dir(options)
     world = world_plan("generate", {**{k: v for k, v in options.items() if k not in ("drones", "gazebo_gui", "px4_dir", "slow_machine", "detector", "mode", "full_search")},
                                     "use_for_simulator": True}, runs)
+    if drones > 3:
+        world["steps"][0].argv.extend(["--spawn-count", str(drones)])
     setup_id = secrets.token_hex(8)
     record = {"setup_id": setup_id, "kind": "combined-setup", "created": datetime.now(timezone.utc).isoformat(),
               "world": world["record"], "fleet": {"drones": drones, "launcher": "px4_demo/start.py",
