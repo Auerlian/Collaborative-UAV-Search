@@ -18,14 +18,14 @@ def main():
     bounds=[ox+max(xmin-5,0)*res,ox+min(xmax+6,nx)*res,oy+max(ymin-5,0)*res,oy+min(ymax+6,ny)*res]
     taskbase=np.where(codes==4,2,np.where(codes>0,1,0))
     riskview=np.where(codes==0,0,np.where(codes==4,1,np.where(risk>0,risk+1,5)))
-    maps=[(codes,[C['unknown'],C['free'],C['searched'],C['frontier'],C['occupied']]),
+    maps=[(codes,['#e5eaf0',C['free'],C['searched'],C['frontier'],C['occupied']]),
           (taskbase,['#ffffff','#f3f3ef',C['occupied']]),
           (riskview,['#ffffff',C['occupied'],C['low'],C['medium'],C['high'],'#f1f1ed'])]
     fig,axes=plt.subplots(1,3,figsize=(3.5,1.85)); fig.subplots_adjust(left=.02,right=.98,bottom=.27,top=.91,wspace=.08)
     names=['(a) Coverage','(b) Tasks','(c) Risk']
     for ax,(array,colors),name in zip(axes.flat,maps,names):
-        # Merge consecutive same-colour cells into vector rectangles. Unknown is white background.
-        for code in range(1,len(colors)):
+        # Merge consecutive same-colour cells into vector rectangles.
+        for code in range(0,len(colors)):
             rectangles=[]
             for row in range(array.shape[0]):
                 mask=array[row]==code
@@ -47,10 +47,10 @@ def main():
         seen.add(k);kind=t['kind']; mk={'explore':'D','search':'o','confirm':'s'}[kind]
         axes[1].plot(*xy,marker=mk,ms=3.6,mfc='white',mec=C[kind],mew=.8,linestyle='none',zorder=4)
     legends=[Line2D([],[],marker='^',ms=4,mfc=C['explore'],mec='black',mew=.35,ls='',label='UAV (SLAM)'),
-        Patch(fc=C['occupied'],label='Occupied'),Patch(fc=C['searched'],label='Est. searched'),Patch(fc=C['frontier'],label='Frontier'),
+        Patch(fc=C['occupied'],label='Occupied'),Patch(fc=C['searched'],label='Est. searched'),Patch(fc='#e5eaf0',label='Unmapped'),Patch(fc=C['free'],label='Unsearched'),Patch(fc=C['frontier'],label='Frontier'),
         Line2D([],[],marker='D',ms=4,mfc='white',mec=C['explore'],ls='',label='Explore task'),
         Line2D([],[],marker='o',ms=4,mfc='white',mec=C['search'],ls='',label='Search task'),
         Patch(fc=C['low'],label='Low risk'),Patch(fc=C['medium'],label='Medium risk'),Patch(fc=C['high'],label='High risk')]
-    fig.legend(handles=legends,ncol=3,loc='lower center',bbox_to_anchor=(.5,.01),frameon=False,columnspacing=.8,handletextpad=.3)
+    fig.legend(handles=legends,ncol=4,loc='lower center',bbox_to_anchor=(.5,.01),frameon=False,columnspacing=.6,handletextpad=.25,fontsize=5.4)
     save(fig,'figure1_spatial')
 if __name__=='__main__':main()

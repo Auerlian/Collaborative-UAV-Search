@@ -25,7 +25,7 @@ The extractor chooses the closest map snapshot to the requested simulation time 
 
 ## Provenance and limitations
 
-Figures 1 and 4 use `mission-20261203T010402Z-ba7622`, a three-UAV recording. Figure 1 uses the map and frame both recorded at 220.188 s simulation time; the included JSON records source filenames and SHA-256 hashes. The map represents the mission planner's 2D projection and the UAV positions are navigation estimates, not simulator ground truth. Task symbols show recorded pending or active tasks; they do not establish completion or assignment by themselves. Risk reflects the recorded classifier, not verified physical hazard.
+Figure 1 uses `mission-20261203T183146Z-11b59d` at 66.000 s simulation time, while Figure 4 uses `mission-20261203T010402Z-ba7622`; both are three-UAV recordings. Figure 1 uses a map and frame with matching timestamps; the included JSON records source filenames and SHA-256 hashes. The map represents the mission planner's 2D projection and the UAV positions are navigation estimates, not simulator ground truth. Task symbols show recorded pending or active tasks; they do not establish completion or assignment by themselves. Frontier cells represent the planner’s recorded estimated free/unknown boundary, not verified building edges; separate exploration task goals need not coincide with the displayed frontier cells. Coarse snapshot cells prioritise occupied over frontier, and frontier over coverage, so some detail is lost. Risk reflects the recorded classifier, not verified physical hazard.
 
 Figure 2 is an explanatory schematic based on the implementation, not a recorded matrix or an experiment. Its highlighted diagonal is an illustrative one-to-one assignment. The recorded frames do not expose the actual matrix. Here $L_f$ is frontier length and $q_f$ its quality factor; the 3 m factor is the implementation's frontier depth. $A_{free}$ and $A_{searched}$ are estimated free and searched areas; $V_j$ is task value, $F_{ijk}$ are utility factors, $D_{ij}$ is estimated distance, $v_{ref}$ a reference speed and $T_j$ a task-time estimate. The equations are compact summaries: feasibility checks, role policies, weighting and priority handling are more detailed in the code. The ordinary-task linear assignment maximises the constructed matrix before subsequent goal-spacing checks; it is not proof of a globally optimal full mission. The linear assignment implementation uses SciPy's solver; “Hungarian/Kuhn–Munkres” describes the assignment problem, not necessarily the precise solver algorithm.
 
@@ -43,7 +43,7 @@ Copy the relevant PDF into the LaTeX project or adjust the path. The following e
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{figure1_spatial.pdf}
-  \caption{Recorded mission-node spatial representations at 220.188 s: (a) estimated search coverage and frontiers, (b) candidate tasks, and (c) operational risk. All panels use the same map extent and estimated UAV positions.}
+  \caption{Recorded mission-node spatial representations at 66.000 s: (a) estimated search coverage and frontiers, (b) candidate tasks, and (c) operational risk. All panels use the same map extent and estimated UAV positions.}
   \label{fig:shared-spatial}
 \end{figure}
 ```
