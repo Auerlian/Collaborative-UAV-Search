@@ -32,14 +32,21 @@ def load(path):
         return None
 
 
-def stop(processes):
+def remember(processes, seen):
+    table = ml.process_table()
+    for process in processes:
+        seen.update(ml.descendants(process.pid, table))
+
+
+def stop(processes, seen):
+    remember(processes, seen)
     for process in reversed(processes):
         if process.poll() is None:
             try:
                 os.killpg(process.pid, signal.SIGINT)
             except ProcessLookupError:
                 pass
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 90
     for process in reversed(processes):
         try:
             process.wait(timeout=max(0.01, deadline - time.monotonic()))
@@ -49,6 +56,16 @@ def stop(processes):
             except ProcessLookupError:
                 pass
             process.wait()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        table = ml.process_table()
+        alive = [pid for pid, started in seen if table.get(pid, (None, None))[1] == started]
+        for pid in alive:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if alive:
+            time.sleep(3)
 
 
 def execute(seed, count, world, output, args):
@@ -67,7 +84,7 @@ def execute(seed, count, world, output, args):
               'time_all_targets_s': None, 'mission_time_s': None, 'wall_seconds': None,
               'mission_wall_seconds': None, 'real_time_factor': None, 'drones_operational': [],
               'drones_lost': None, 'distance_m': None, 'collisions': None}
-    processes = []
+    processes, seen = [], set()
     started = time.monotonic()
     mission_wall_start = None
     last_clock = None
@@ -76,7 +93,9 @@ def execute(seed, count, world, output, args):
         for step in plan['steps']:
             if step.name in ('generate', 'rviz', 'live_feed'):
                 continue
-            time.sleep(step.delay_s)
+            for _ in range(int(step.delay_s)):
+                remember(processes, seen)
+                time.sleep(1)
             step.argv = [str(world) if str(a) == 'world.sdf' else a for a in step.argv]
             env = dict(os.environ, PYTHONUNBUFFERED='1', **step.env)
             env['ROS_DOMAIN_ID'] = str(args.ros_domain)
@@ -90,6 +109,7 @@ def execute(seed, count, world, output, args):
         deadline = time.monotonic() + args.startup_timeout
         while True:
             now = time.monotonic()
+            remember(processes, seen)
             bad = [(p.pid, p.returncode) for p in processes if p.poll() is not None]
             if bad:
                 raise RuntimeError(f'process exited unexpectedly: {bad}')
@@ -136,7 +156,7 @@ def execute(seed, count, world, output, args):
             result['status'] = 'interrupted'
     finally:
         ended = time.monotonic()
-        stop(processes)
+        stop(processes, seen)
         result['wall_seconds'] = round(ended - started, 2)
         if mission_wall_start is not None:
             result['mission_wall_seconds'] = round(ended - mission_wall_start, 2)
