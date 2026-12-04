@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 from threading import Timer
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -571,6 +572,32 @@ def make_server(port: int = 8765, directory: Path = RUNS) -> MissionServer:
     return MissionServer(port, directory)
 
 
+def bootstrap_environment() -> None:
+    """Ensure APT, Python, PX4 (../PX4-Autopilot), MicroXRCEAgent, ros2_ws, .venv-yolo, and weights are ready."""
+    if not sys.platform.startswith("linux"):
+        return
+    import setup_env
+
+    print("[mission_server] Checking Mission Control dependencies (pass --skip-setup to bypass)...", flush=True)
+    try:
+        setup_env.ensure_environment(
+            need_apt=True,
+            need_px4=True,
+            need_yolo=True,
+            need_weights=True,
+            auto_install=True,
+        )
+    except Exception as error:
+        print(
+            f"[mission_server] Warning: automatic dependency setup did not complete: {error}\n"
+            "  Mission Control will still start (check Advanced settings for missing prerequisites, "
+            "or see SETUP_REQUIREMENTS.md).",
+            flush=True,
+        )
+    else:
+        print("[mission_server] All dependencies are ready.", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=8765)
@@ -578,7 +605,11 @@ def main() -> int:
     parser.add_argument("--runs", type=Path, default=RUNS, help="Folder for saved runs and recordings")
     parser.add_argument("--no-fixture", action="store_true",
                         help="Do not create the labelled viewer fixture recording")
+    parser.add_argument("--skip-setup", action="store_true",
+                        help="Skip checking and installing system, PX4, ROS 2, and YOLO dependencies before starting")
     args = parser.parse_args()
+    if not args.skip_setup:
+        bootstrap_environment()
     try:
         server = make_server(args.port, args.runs)
     except OSError as error:

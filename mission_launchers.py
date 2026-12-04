@@ -678,11 +678,11 @@ def px4_plan(action: str, options: dict, runs: Path) -> dict:
         slow = flag(options, "slow_machine", software_rendering())
         if not (folder / "Tools" / "simulation" / "gz").is_dir():
             raise LaunchError(f"PX4 Gazebo sources are missing from {folder}")
-        gui = flag(options, "gazebo_gui", True)
+        gui = flag(options, "gazebo_gui", False)
         domain = ros_domains()["px4"]
         env = isolated(domain, None)  # px4_demo/start.py chooses its own Gazebo partition (robotics_starter_<pid>).
         return {"steps": [
-            Step("px4_world", ["python3", "start.py", "--px4-dir", str(folder)] + ([] if gui else ["--no-gui"])
+            Step("px4_world", ["python3", "start.py", "--px4-dir", str(folder)] + (["--enable-gui"] if gui else [])
                  + (["--lidar", "light"] if slow else []),
                  ros=True, delay_s=1, stop_timeout_s=30, env=env),
             Step("slam", ["ros2", "launch", "slam_backend", "slam_stack.launch.py", "rviz:=false"], ros=True, delay_s=15, env=env),
@@ -760,9 +760,8 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
                           "detector on, or choose full search")
     drones = choice(options, "drones", (1, 3), 3)
     slow = flag(options, "slow_machine", software_rendering())
-    # The mission defaults to headless Gazebo on a slow machine: three PX4 drones are only fast enough
-    # there without the Gazebo window (RViz still shows the map, paths and coverage).
-    gui = flag(options, "gazebo_gui", not (mission and slow))
+    # Gazebo GUI is disabled by default; only enabled when gazebo_gui is explicitly requested (--enable-gui).
+    gui = flag(options, "gazebo_gui", False)
     folder = px4_dir(options)
     world = world_plan("generate", {**{k: v for k, v in options.items() if k not in ("drones", "gazebo_gui", "px4_dir", "slow_machine", "detector", "mode", "full_search")},
                                     "use_for_simulator": True}, runs)
@@ -787,7 +786,7 @@ def combined_plan(action: str, options: dict, runs: Path) -> dict:
     return {"steps": world["steps"] + [
                 Step("px4_fleet", ["python3", "start.py", "--drones", str(drones),
                                     "--world", "world.sdf", "--px4-dir", str(folder)]
-                     + ([] if gui else ["--no-gui"]) + (["--lidar", "light"] if slow else []),
+                     + (["--enable-gui"] if gui else []) + (["--lidar", "light"] if slow else []),
                      ros=True, delay_s=1, stop_timeout_s=30,
                      env=isolated(domain, None)),
                 Step("multi_drone_slam", ["python3", "px4_demo/launch_generated_slam.py",
@@ -838,7 +837,7 @@ def combined_checks(action: str, options: dict) -> list:
                                   "bash handoff/tools/setup.sh (inside mission_planner_handoff)"),
                        path_check("Chameleon detector weights", PLANNER / "model_weights" / "chameleon_best.pt",
                                   "restore mission_planner_handoff/model_weights/chameleon_best.pt")]
-    elif not flag(checked, "gazebo_gui", True):
+    elif not flag(checked, "gazebo_gui", False):
         checks = [check for check in checks if check.name != "Graphical desktop"]
     return checks
 
@@ -1125,7 +1124,86 @@ class LaunchManager:
             (setups / f"{plan['record']['setup_id']}.json").write_text(json.dumps(plan["record"], indent=2) + "\n")
         (launch.folder / "launch.json").write_text(json.dumps(launch.summary(), indent=2, default=str) + "\n")
         Thread(target=self._run, args=(launch,), daemon=True).start()
+        if not plan.get("attach"):
+            Thread(target=self._monitor_memory, args=(launch,), daemon=True).start()
         return launch.summary()
+
+    @staticmethod
+    def _sample_memory() -> tuple[dict[str, float], list[tuple[int, float, str]]]:
+        """Return (system_mem_mb, [(pid, rss_mb, cmd), ...]) from /proc without external deps."""
+        mem: dict[str, float] = {}
+        try:
+            for line in Path("/proc/meminfo").read_text(errors="replace").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[0].endswith(":"):
+                    mem[parts[0][:-1]] = int(parts[1]) / 1024.0
+        except OSError:
+            pass
+        procs: list[tuple[int, float, str]] = []
+        try:
+            for entry in os.scandir("/proc"):
+                if not entry.name.isdigit():
+                    continue
+                pid = int(entry.name)
+                try:
+                    status = Path(entry.path, "status").read_text(errors="replace")
+                    rss_kb = 0
+                    name = ""
+                    for line in status.splitlines():
+                        if line.startswith("Name:"):
+                            name = line.split(":", 1)[1].strip()
+                        elif line.startswith("VmRSS:"):
+                            rss_kb = int(line.split()[1])
+                            break
+                    if rss_kb <= 0:
+                        continue
+                    raw_cmd = Path(entry.path, "cmdline").read_bytes().replace(b"\x00", b" ").decode(errors="replace").strip()
+                    cmd = (raw_cmd or name)[:110]
+                    procs.append((pid, rss_kb / 1024.0, cmd))
+                except (OSError, ValueError):
+                    continue
+        except OSError:
+            pass
+        procs.sort(key=lambda item: item[1], reverse=True)
+        return mem, procs
+
+    def _monitor_memory(self, launch: Launch, interval_s: float = 15.0) -> None:
+        """Log system RAM/swap and top-12 per-PID RSS (+ growth rate) to memory.log while launch is active."""
+        baseline: dict[int, tuple[float, float]] = {}
+        started = time.monotonic()
+        log_path = launch.folder / "memory.log"
+        while True:
+            if launch.stop_requested or launch.state in ("finished", "failed", "stopped"):
+                return
+            now = time.monotonic()
+            mem, procs = self._sample_memory()
+            total = mem.get("MemTotal", 0.0)
+            avail = mem.get("MemAvailable", 0.0)
+            used = max(0.0, total - avail)
+            swap_used = max(0.0, mem.get("SwapTotal", 0.0) - mem.get("SwapFree", 0.0))
+            inact_anon = mem.get("Inactive(anon)", 0.0)
+            act_anon = mem.get("Active(anon)", 0.0)
+            lines = [
+                f"=== {datetime.now(timezone.utc).isoformat()} (+{now - started:.0f}s) "
+                f"RAM={used:.0f}/{total:.0f}MB Swap={swap_used:.0f}MB "
+                f"ActAnon={act_anon:.0f}MB InactAnon={inact_anon:.0f}MB ==="
+            ]
+            for pid, rss_mb, cmd in procs[:12]:
+                first_t, first_mb = baseline.setdefault(pid, (now, rss_mb))
+                delta_mb = rss_mb - first_mb
+                dt_min = (now - first_t) / 60.0
+                rate = (delta_mb / dt_min) if dt_min >= 0.2 else 0.0
+                lines.append(f"  {rss_mb:7.1f} MB ({delta_mb:+7.1f} MB, {rate:+6.1f} MB/min) pid={pid:<6d} {cmd}")
+            try:
+                with log_path.open("a", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + "\n")
+            except OSError:
+                return
+            deadline = time.monotonic() + interval_s
+            while time.monotonic() < deadline:
+                if launch.stop_requested or launch.state in ("finished", "failed", "stopped"):
+                    return
+                time.sleep(0.5)
 
     def _run(self, launch: Launch) -> None:
         for index, step in enumerate(launch.plan["steps"]):

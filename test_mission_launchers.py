@@ -332,7 +332,7 @@ while True:
             self.assertNotIn("--rooms", mission)
             self.assertEqual(mission[mission.index("--drones") + 1], "3")
             fleet = next(s.argv for s in plan["steps"] if s.name == "px4_fleet")
-            self.assertIn("--no-gui", fleet)                  # headless by default on a slow machine
+            self.assertNotIn("--enable-gui", fleet)           # headless by default unless --enable-gui is requested
             self.assertEqual(fleet[fleet.index("--lidar") + 1], "light")
             self.assertEqual(plan["record"]["kind"], "combined-mission")
             self.assertTrue(plan["record"]["mission_record"].endswith("mission.json"))

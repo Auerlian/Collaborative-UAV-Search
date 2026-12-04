@@ -51,33 +51,33 @@ for the team interfaces.
 ## Shared mission records
 
 Run `python3 mission_example.py` to save and reload a small mock mission.
-[Shared mission records](MISSION_MODELS.md) explains the fields and checks.
+[Shared mission records](documentation/MISSION_MODELS.md) explains the fields and checks.
 ## Shared mapping
 Run `python3 mapping_example.py` to replay mock poses, map updates and room activity.
-[Shared mapping](SHARED_MAPPING.md) explains the inputs and rules.
+[Shared mapping](documentation/SHARED_MAPPING.md) explains the inputs and rules.
 ## Task assignment
 Run `python3 task_assignment_example.py` to assign two mock tasks to three mock UAVs, with one cancel and retry.
-[Task assignment](TASK_ASSIGNMENT.md) explains the eligibility, ordering and cancellation rules.
+[Task assignment](documentation/TASK_ASSIGNMENT.md) explains the eligibility, ordering and cancellation rules.
 ## Role assignment
 Run `python3 role_assignment_example.py` to run one mock search with fixed roles and with the dynamic Explorer/Finder rule.
-[Role assignment](ROLE_ASSIGNMENT.md) explains the role rules, requested versus applied roles and the behaviour limits.
+[Role assignment](documentation/ROLE_ASSIGNMENT.md) explains the role rules, requested versus applied roles and the behaviour limits.
 
 ## Multi-agent collaboration
 
 Run `python3 collaboration_example.py` to play a mock teammate handoff and a mock contact gap followed by an abort.
-[Multi-agent collaboration](COLLABORATION.md) explains sightings, teammate verification, message priority, reconnects and the Start/Abort/Complete signals.
+[Multi-agent collaboration](documentation/COLLABORATION.md) explains sightings, teammate verification, message priority, reconnects and the Start/Abort/Complete signals.
 
 ## Risk management and rescue
 
 Run `python3 risk_example.py` to play a mock doorway with two blockers and a mock lost UAV that is investigated from a safe point and then recovered by an operator.
-[Risk management](RISK_MANAGEMENT.md) explains the restrictions, incident states, clearance rules and what is mocked.
+[Risk management](documentation/RISK_MANAGEMENT.md) explains the restrictions, incident states, clearance rules and what is mocked.
 
 ## Strategy races
 
-Open [saved strategy and fleet experiments](STRATEGY_RACE.md) in Mission Control to replay past results.
+Open [saved strategy and fleet experiments](documentation/STRATEGY_RACE.md) in Mission Control to replay past results.
 ## Mission Control
 Run `python3 mission_server.py --open` (or double-click `Launch Mission Control.command` on macOS). The home page has one button per demo (world and dataset, vision, room search, SLAM, PX4 navigation, fleet coordination and the combined dashboard). It also opens saved runs for replay.
-[Mission Control](MISSION_CONTROL.md) explains the views, input formats, the labelled viewer fixture and the limits.
+[Mission Control](documentation/MISSION_CONTROL.md) explains the views, input formats, the labelled viewer fixture and the limits.
 
 ## The six files
 

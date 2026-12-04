@@ -267,7 +267,9 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, interrupt_on_sigterm)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--drones', type=int, choices=(1, 2, 3), default=1)
-    parser.add_argument('--no-gui', action='store_true')
+    parser.add_argument('--enable-gui', action='store_true',
+                        help='Open the Gazebo GUI window (disabled by default)')
+    parser.add_argument('--no-gui', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--model', type=Path, default=ROOT / 'drones' / 'drone_1.sdf')
     parser.add_argument('--world', type=Path, default=None,
                         help='Custom world SDF path (default: world.sdf or px4_demo/test_room.sdf)')
@@ -337,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
             world_tree.write(world_path, encoding='unicode')
 
             gz_cmd = ['gz', 'sim', '-r']
-            if args.no_gui:
+            if not args.enable_gui or args.no_gui:
                 gz_cmd.append('-s')
                 if not env.get('DISPLAY'):
                     gz_cmd.append('--headless-rendering')

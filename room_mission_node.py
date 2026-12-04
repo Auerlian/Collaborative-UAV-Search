@@ -202,7 +202,9 @@ class RosTransport:
         if entry is None:
             return None
         xyz, quat, stamp, received = entry
-        return xyz, quat, stamp, time.monotonic() - received
+        now_ns = self.node.get_clock().now().nanoseconds
+        age_s = max(0.0, (now_ns - stamp) * 1e-9) if now_ns > 0 and stamp > 0 else (time.monotonic() - received)
+        return xyz, quat, stamp, age_s
 
     def camera_age(self, uav):
         with self.lock:
