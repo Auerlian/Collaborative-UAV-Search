@@ -319,7 +319,7 @@ class MissionNode(Node):
         rotation = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])    # level: PX4 holds tilt under ~5 deg
         points = np.asarray(point_cloud2.read_points_numpy(msg.downsampled_cloud, field_names=('x', 'y', 'z')),
                             float).reshape(-1, 3)
-        self.runner.on_scan((px, py), points @ rotation.T + np.array([px, py, pz]))
+        self.runner.on_scan((px, py, pz), points @ rotation.T + np.array([px, py, pz]))
 
     def on_detections(self, msg):
         try:

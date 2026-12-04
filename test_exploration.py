@@ -257,8 +257,8 @@ class ExploreMapTest(unittest.TestCase):
         self.assertEqual(m.risk_at((6.0, 2.0)), (3, 'doorway'))
         self.assertEqual(m.risk_at((3.5, 2.6))[1], 'open')
         self.assertEqual(m.risk_at((2.2, 1.6))[1], 'furniture below')
-        leg = m.risk_along((1.0, 1.6), (3.4, 1.6))           # past the cabinet: fly higher, a little slower
-        self.assertEqual(leg['altitude'], ex.RAISED_ALTITUDE_M)
+        leg = m.risk_along((1.0, 1.6), (3.4, 1.6))           # past the cabinet: a little slower; raised only over
+        self.assertIsNone(leg['altitude'])                    # furniture it flies across (OverflyTest)
         self.assertEqual(leg['speed'], ex.RISK_SPEED_MPS[1])
         door = m.risk_along((5.0, 2.0), (7.0, 2.0))
         self.assertEqual((door['level'], door['speed']), (3, ex.RISK_SPEED_MPS[3]))

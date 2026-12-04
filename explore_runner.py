@@ -20,6 +20,7 @@ from mission_flight import CrashWatch, leg_time_limit, POSE_MAX_AGE_S, REJECT_RE
 from target_map import TargetMap
 
 ALTITUDE_M = rm.SEARCH_ALTITUDE_M
+CLIMB_TOL_M = 0.1              # below a raised leg's altitude by more than this: climb in place before flying it
 TAKEOFF_BELOW_M = 0.9
 SEARCH_SPEED_MPS = 0.5         # cap while exploring and searching: the camera must see what it flies past ...
 COVER_MAX_SPEED_MPS = 1.0      # ... and floor counts as searched only below this speed (was 0.6, but drone_flight
@@ -166,6 +167,7 @@ class XDrone:
     yield_to: tuple | None = None
     sent_xy: tuple | None = None
     leg_start_xy: tuple | None = None
+    climbing: bool = False          # the leg sent is a climb in place before a leg over low furniture
     decided_at: float = -1e9
     skipped: list = field(default_factory=list)       # [xy] of tasks it could not finish (until it finishes one)
     call_back: bool = False                           # just finished or gave up a task: ask for the next one
@@ -246,6 +248,7 @@ class ExploreRunner:
             self.targets.set_occupancy([(round(x / step), round(y / step), round(z / step)) for x, y, z in cells_xyz])
 
     def on_scan(self, origin_xy, points_xyz) -> None:
+        """origin_xy: the lidar's (x, y), or (x, y, z) so the map knows the rays' heights (low furniture flown over)."""
         self.map.add_scan(origin_xy, points_xyz)
 
     def on_detections(self, uav: str, stamp: float, pose, boxes, width: int, height: int) -> None:
@@ -1604,7 +1607,11 @@ class ExploreRunner:
         zone = self.map.risk_along(pose[0][:2], point)
         if zone['speed'] is not None:
             speed = min(speed, zone['speed'])
-        altitude = ALTITUDE_M
+        altitude = zone.get('altitude') or ALTITUDE_M
+        drone.climbing = False
+        if altitude > ALTITUDE_M + 0.05 and float(pose[0][2]) < altitude - CLIMB_TOL_M:
+            # Over low furniture: climb where it is first, so it crosses at the raised height, not climbing on the way
+            point, yaw, drone.climbing = tuple(pose[0][:2]), None, True
         drone.leg_speed, drone.altitude, drone.leg_kinds = round(speed, 2), altitude, zone['kinds']
         drone.sent_xy = tuple(point)
         drone.leg_start_xy = tuple(pose[0][:2])
@@ -1676,6 +1683,9 @@ class ExploreRunner:
         if outcome == 'SUCCEEDED':
             self._clear_passage(drone, self.transport.pose(drone.id))
             drone.rejects = drone.aborts = 0
+            if drone.climbing:                 # climbed in place for a leg over furniture: now fly that leg
+                drone.climbing = False
+                return
             # A near-zero doorway approach is already reached when sent. Replanning it immediately can recreate
             # the same approach forever; continue the already-planned crossing and retain its passage checks.
             was_short_passage = (drone.leg < len(drone.single) and drone.single[drone.leg]

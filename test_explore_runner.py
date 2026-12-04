@@ -561,3 +561,23 @@ def test_role_mix_follows_work_and_rebalances_after_loss():
     runner.incident_xy['drone3'] = (4.0, 0.0)
     runner._set_roles(drones[:2], {u: fields[u] for u in ('drone1', 'drone2')}, [])
     assert [d.role for d in drones[:2]] == ['standard'] * 2
+
+
+def test_a_leg_over_low_furniture_climbs_in_place_first():
+    runner, sim = ready_fleet({'drone1': (0.0, 0.0)})
+    drone = runner.drones['drone1']
+    from explore_runner import Goal, ALTITUDE_M
+    import exploration as ex
+    runner.map.risk_along = lambda a, b: {'level': 1, 'kinds': ['furniture below'], 'speed': None,
+                                         'altitude': ex.RAISED_ALTITUDE_M}
+    drone.goal = Goal('search-1', 'search', (3.0, 0.0), None, title='Search')
+    drone.points, drone.narrow, drone.single, drone.leg = [(3.0, 0.0)], [False], [False], 0
+    runner._fly_leg(drone, 0.0, sim.pose('drone1'), (3.0, 0.0), None, 0.5)
+    xyz = sim.goal['drone1'][0]
+    assert drone.climbing and tuple(xyz[:2]) == (0.0, 0.0) and xyz[2] == ex.RAISED_ALTITUDE_M
+    runner._leg_done(drone, 'SUCCEEDED', 1.0)
+    assert drone.leg == 0 and not drone.climbing, 'the climb is not the leg'
+    sim.pos['drone1'][2] = ex.RAISED_ALTITUDE_M
+    runner._fly_leg(drone, 2.0, sim.pose('drone1'), (3.0, 0.0), None, 0.5)
+    assert tuple(sim.goal['drone1'][0]) == (3.0, 0.0, ex.RAISED_ALTITUDE_M) and not drone.climbing
+    assert ALTITUDE_M < ex.RAISED_ALTITUDE_M

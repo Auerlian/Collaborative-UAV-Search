@@ -136,6 +136,45 @@ class WallOpeningTest(unittest.TestCase):
         self.assertFalse(m._in_wall((0.0, 3.0), (0.0, 1.0), occ), 'the gap between the bed and the sofa')
 
 
+class OverflyTest(unittest.TestCase):
+    """Low furniture the lidar has seen clear above is flown over (raised), not treated as a wall."""
+
+    def room(self, bed_top=(0.3, 0.5), lamp=False, scan_height=1.0, ray_end=0.5):
+        cells = []
+        for x in np.arange(-0.1, 6.1, 0.2):
+            cells += column(x, 0.0, FULL) + column(x, 4.0, FULL)
+        for y in np.arange(0.1, 4.0, 0.2):
+            cells += column(0.0, y, FULL) + column(6.0, y, FULL)
+        for x in np.arange(2.5, 3.6, 0.2):                 # a bed across the middle of the room
+            for y in np.arange(1.1, 3.0, 0.2):
+                cells += column(x, y, bed_top)
+        if lamp:
+            cells += column(3.1, 0.9, (1.7,))           # a lamp hanging just beside the bed
+        m = ex.ExploreMap()
+        m.set_occupied(cells)
+        walls = [p for p in cells if p[2] > 0.6]
+        for xy in ((1.0, 2.0), (5.0, 2.0), (1.0, 3.5), (5.0, 0.5)):
+            pts = [(x, y, ray_end) for x, y, _ in walls]
+            m.add_scan(xy if scan_height is None else (*xy, scan_height), pts)
+        return m
+
+    def test_a_bed_seen_clear_above_is_flown_over_raised(self):
+        m = self.room()
+        bed = m.cell((3.0, 2.0))
+        self.assertTrue(m.low[bed] and m.seen_high[bed])
+        self.assertFalse(m.derived()['occ'][bed], 'not an obstacle for routes')
+        self.assertEqual(m.risk_along((1.0, 2.0), (5.0, 2.0))['altitude'], ex.RAISED_ALTITUDE_M)
+        self.assertIsNone(m.risk_along((1.0, 0.5), (5.0, 0.5))['altitude'], 'a leg beside it is not raised')
+
+    def test_unseen_above_or_near_a_lamp_or_too_tall_still_blocks(self):
+        cases = {'no ray heights': self.room(scan_height=None),
+                 'rays seen only over it high (its top may be unseen)': self.room(ray_end=1.1),
+                 'a lamp hangs over it': self.room(lamp=True),
+                 'a 0.8 m table': self.room(bed_top=(0.3, 0.5, 0.7))}
+        for why, m in cases.items():
+            self.assertTrue(m.derived()['occ'][m.cell((3.0, 1.5))], why)
+
+
 class GeneratorTest(unittest.TestCase):
     def test_scraps_and_strips_left_after_a_search_are_not_search_tasks(self):
         def nearly_all(m):
