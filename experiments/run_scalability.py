@@ -134,9 +134,13 @@ def execute(seed, count, world, output, args):
                               drones_lost=sum(bool(d.get('crashed') or d.get('loc_lost'))
                                               for d in record.get('drones', {}).values()))
                 if len(matched) == result['target_total'] and result['target_total'] > 0:
-                    matching_times = [float(x['confirmed_t']) - float(record['sim_start_t']) for x in found
-                                      if x.get('matches') and x.get('confirmed_t') is not None]
-                    result.update(status='success', time_all_targets_s=max(matching_times), reason=None)
+                    first_per_target = {}
+                    for item in found:
+                        name, stamp = item.get('matches'), item.get('confirmed_t')
+                        if name and stamp is not None:
+                            relative = float(stamp) - float(record['sim_start_t'])
+                            first_per_target[name] = min(relative, first_per_target.get(name, relative))
+                    result.update(status='success', time_all_targets_s=max(first_per_target.values()), reason=None)
                     break
                 if record.get('finished'):
                     result.update(status='mission_failure', reason='mission ended with unmatched targets')
