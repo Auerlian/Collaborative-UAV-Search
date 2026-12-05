@@ -1,0 +1,38 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Collaborative-UAV-Search
+
+Files: *
+Copyright: 2026 Collaborative-UAV-Search Contributors
+License: Apache-2.0
+
+Files: ros2_ws/src/drone_slam_sim/*
+Copyright: 2026 Collaborative-UAV-Search Contributors
+License: MIT
+
+Files: ros2_ws/src/FAST_LIO_ROS2/*
+Copyright: HKU-MARS Lab
+License: GPL-2.0-only
+
+Files: ros2_ws/src/FAST_LIO_ROS2/include/IKFoM_toolkit/*
+Copyright: 2019-2023 The University of Hong Kong
+License: BSD-3-Clause
+
+Files: ros2_ws/src/FAST_LIO_ROS2/include/matplotlibcpp.h
+Copyright: matplotlib-cpp Contributors
+License: MIT
+
+Files: ros2_ws/src/Micro-XRCE-DDS-Agent/*
+Copyright: eProsima
+License: Apache-2.0
+
+Files: ros2_ws/src/px4_msgs/*
+Copyright: 2019 PX4 Development Team
+License: BSD-3-Clause
+
+Files: models/props/*
+Copyright: Poly Haven
+License: CC0-1.0
+
+Files: models/x500_06/* models/x500_base_06/* models/gimbal_06/*
+Copyright: PX4 Development Team
+License: BSD-3-Clause

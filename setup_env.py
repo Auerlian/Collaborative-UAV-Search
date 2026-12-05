@@ -10,18 +10,42 @@ CPU/iGPU fallback on other laptops), and colcon workspace builds are ready.
 from __future__ import annotations
 
 import argparse
+from http.cookiejar import CookieJar
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import urllib.request
 
 
 ROOT = Path(__file__).resolve().parent
 ROS2_WS = ROOT / 'ros2_ws'
 YOLO_VENV = ROOT / 'mission_planner_handoff' / '.venv-yolo'
+YOLO_WEIGHTS_PATH = ROOT / 'mission_planner_handoff' / 'model_weights' / 'chameleon_best.pt'
+YOLO_WEIGHTS_GDRIVE_ID = '1nlyUfZxIoIwIZ62qdJ_KCFZi3e-V0jbI'
+YOLO_WEIGHTS_URL = (
+    f'https://drive.usercontent.google.com/download?id={YOLO_WEIGHTS_GDRIVE_ID}&export=download&confirm=t'
+)
 PX4_REPO_URL = 'https://github.com/PX4/PX4-Autopilot.git'
+PX4_BRANCH = 'v1.17.0'
+
+REQUIRED_APT_PACKAGES = (
+    'ros-jazzy-desktop',
+    'ros-jazzy-ros-gz',
+    'ros-jazzy-pcl-ros',
+    'ros-jazzy-pcl-conversions',
+    'ros-jazzy-octomap-server',
+    'ros-jazzy-octomap-msgs',
+    'ros-jazzy-octomap-rviz-plugins',
+    'python3.12-venv',
+    'ccache',
+    'cmake',
+    'build-essential',
+    'git',
+    'patch',
+)
 
 WORKSPACE_PACKAGES = (
     'custom_action_interfaces',
@@ -153,6 +177,89 @@ def _pip_install(py_bin: str, packages: list[str], extra_args: list[str] | None 
             subprocess.check_call(fallback)
         else:
             raise
+
+
+def ensure_apt_deps(auto_install: bool = True) -> list[str]:
+    """Check and optionally install required Ubuntu/ROS 2 Jazzy APT packages."""
+    if not sys.platform.startswith('linux') or not shutil.which('dpkg-query'):
+        return []
+
+    missing: list[str] = []
+    for pkg in REQUIRED_APT_PACKAGES:
+        res = subprocess.run(
+            ['dpkg-query', '-W', '-f=${Status}', pkg],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        if res.returncode != 0 or 'install ok installed' not in res.stdout:
+            missing.append(pkg)
+
+    if not missing:
+        return []
+
+    install_cmd_str = f"sudo apt update && sudo apt install -y {' '.join(missing)}"
+    if not auto_install:
+        raise RuntimeError(f'Missing APT packages: {", ".join(missing)}. Run: {install_cmd_str}')
+
+    is_root = hasattr(os, 'geteuid') and os.geteuid() == 0
+    can_sudo = False
+    if not is_root and shutil.which('sudo'):
+        if sys.stdin.isatty():
+            can_sudo = True
+        else:
+            can_sudo = subprocess.run(
+                ['sudo', '-n', 'true'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode == 0
+
+    if not is_root and not can_sudo:
+        raise RuntimeError(
+            f'Missing APT packages ({", ".join(missing)}) and cannot prompt for sudo in a non-interactive session. '
+            f'Run manually: {install_cmd_str}'
+        )
+
+    prefix = [] if is_root else ['sudo']
+    print(f'[setup_env] Installing missing APT packages: {", ".join(missing)} ...', flush=True)
+    subprocess.check_call([*prefix, 'apt-get', 'update'])
+    subprocess.check_call([*prefix, 'apt-get', 'install', '-y', *missing])
+    return missing
+
+
+def ensure_yolo_weights(
+    weights_path: Path = YOLO_WEIGHTS_PATH,
+    url: str = YOLO_WEIGHTS_URL,
+    auto_download: bool = True,
+) -> Path:
+    """Ensure chameleon_best.pt weights exist, downloading from Google Drive if missing."""
+    if weights_path.is_file() and weights_path.stat().st_size > 1_000_000:
+        return weights_path
+
+    if not auto_download:
+        raise RuntimeError(f'YOLO weights missing at {weights_path}. Download from {url}')
+
+    weights_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = weights_path.with_suffix(weights_path.suffix + '.tmp')
+    print(f'[setup_env] Downloading YOLO weights to {weights_path} ...', flush=True)
+    try:
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        with opener.open(req, timeout=180) as resp, tmp_path.open('wb') as out:
+            shutil.copyfileobj(resp, out, length=1024 * 1024)
+        size = tmp_path.stat().st_size
+        head = tmp_path.read_bytes()[:256].lstrip().lower()
+        if size < 1_000_000 or head.startswith((b'<!doctype', b'<html')):
+            raise RuntimeError(
+                f'Downloaded weights from {url} look invalid ({size} bytes; ensure the Google Drive link is public)'
+            )
+        tmp_path.replace(weights_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    print(f'[setup_env] Saved YOLO weights ({weights_path.stat().st_size / (1024 * 1024):.1f} MB).', flush=True)
+    return weights_path
 
 
 def ensure_python_deps(auto_install: bool = True) -> None:
@@ -287,10 +394,14 @@ def ensure_px4_built(px4_dir: Path, auto_build: bool = True) -> Path:
     if not (px4_dir / 'Tools' / 'simulation' / 'gz').is_dir():
         if not auto_build:
             raise RuntimeError(f'PX4-Autopilot not found at {px4_dir}')
-        print(f'[setup_env] PX4-Autopilot not found at {px4_dir}; cloning from {PX4_REPO_URL} ...', flush=True)
+        print(
+            f'[setup_env] PX4-Autopilot not found at {px4_dir}; cloning {PX4_BRANCH} from {PX4_REPO_URL} ...',
+            flush=True,
+        )
         px4_dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.check_call([
-            'git', 'clone', '--depth', '1', '--recursive', '--shallow-submodules',
+            'git', 'clone', '--branch', PX4_BRANCH, '--depth', '1',
+            '--recursive', '--shallow-submodules',
             PX4_REPO_URL, str(px4_dir),
         ])
 
@@ -361,35 +472,59 @@ def px4_magnetometer_use_gauss(px4_dir: Path) -> bool:
     return True
 
 
+def _xrce_has_missing_libs(binary: Path) -> bool:
+    ldd = shutil.which('ldd')
+    if not ldd or not binary.is_file():
+        return False
+    res = subprocess.run([ldd, str(binary)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return 'not found' in res.stdout
+
+
 def resolve_xrce_agent(explicit: Path | str | None = None, auto_build: bool = True) -> Path:
-    """Locate or build MicroXRCEAgent."""
+    """Locate or build MicroXRCEAgent into ~/.local with embedded RPATH (no sudo ldconfig needed)."""
     if explicit:
         p = Path(explicit).expanduser().resolve()
         if p.is_file() and os.access(p, os.X_OK):
             return p
         raise RuntimeError(f'MicroXRCEAgent is not executable: {p}')
 
+    local_prefix = Path.home() / '.local'
     for cand_str in (shutil.which('MicroXRCEAgent'), '/usr/local/bin/MicroXRCEAgent',
-                     str(Path.home() / '.local' / 'bin' / 'MicroXRCEAgent')):
+                     str(local_prefix / 'bin' / 'MicroXRCEAgent')):
         if cand_str:
             p = Path(cand_str).resolve()
-            if p.is_file() and os.access(p, os.X_OK):
+            if p.is_file() and os.access(p, os.X_OK) and not _xrce_has_missing_libs(p):
                 return p
 
     agent_src = ROS2_WS / 'src' / 'Micro-XRCE-DDS-Agent'
-    local_bin = agent_src / 'build' / 'MicroXRCEAgent'
-    if local_bin.is_file() and os.access(local_bin, os.X_OK):
-        return local_bin
-
     if not auto_build or not agent_src.is_dir():
+        local_bin = agent_src / 'build' / 'MicroXRCEAgent'
+        if local_bin.is_file() and os.access(local_bin, os.X_OK):
+            return local_bin
         raise RuntimeError('MicroXRCEAgent not found on PATH and cannot be built')
 
-    print(f'[setup_env] Building MicroXRCEAgent in {agent_src / "build"} ...', flush=True)
+    jobs = str(min(2, os.cpu_count() or 2))
     build_dir = agent_src / 'build'
-    build_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.check_call(['cmake', '..'], cwd=str(build_dir))
-    subprocess.check_call(['make', f'-j{os.cpu_count() or 4}'], cwd=str(build_dir))
-    return local_bin
+    install_lib = local_prefix / 'lib'
+    # Remove stale CMake package configs from a partial previous install in ~/.local
+    for stale_pkg in ('microxrcedds_client', 'microxrcedds_agent', 'microcdr'):
+        stale_dir = local_prefix / 'share' / stale_pkg
+        if stale_dir.is_dir():
+            shutil.rmtree(stale_dir, ignore_errors=True)
+    print(f'[setup_env] Building and installing MicroXRCEAgent to {local_prefix} (-j {jobs}) ...', flush=True)
+    subprocess.check_call([
+        'cmake', '-S', str(agent_src), '-B', str(build_dir),
+        f'-DCMAKE_INSTALL_PREFIX={local_prefix}',
+        f'-DCMAKE_IGNORE_PREFIX_PATH={local_prefix}',
+        f'-DCMAKE_INSTALL_RPATH={install_lib}',
+        '-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON',
+    ])
+    subprocess.check_call(['cmake', '--build', str(build_dir), '-j', jobs])
+    subprocess.check_call(['cmake', '--install', str(build_dir)])
+    installed_bin = local_prefix / 'bin' / 'MicroXRCEAgent'
+    if installed_bin.is_file() and os.access(installed_bin, os.X_OK):
+        return installed_bin
+    return build_dir / 'MicroXRCEAgent'
 
 
 def _latest_mtime(folder: Path) -> float:
@@ -447,9 +582,13 @@ def ensure_environment(
     px4_dir: Path | str | None = None,
     need_px4: bool = True,
     need_yolo: bool = False,
+    need_apt: bool = False,
+    need_weights: bool = False,
     auto_install: bool = True,
 ) -> dict[str, object]:
-    """One-call verification & setup of Python/Torch, PX4, px4_msgs, MicroXRCEAgent, and ros2_ws."""
+    """One-call verification & setup of APT, Python/Torch, PX4, px4_msgs, MicroXRCEAgent, ros2_ws, and YOLO."""
+    if need_apt:
+        ensure_apt_deps(auto_install=auto_install)
     ensure_python_deps(auto_install=auto_install)
     resolved_px4 = locate_px4_dir(px4_dir)
     force_pkgs: list[str] = []
@@ -463,11 +602,13 @@ def ensure_environment(
     ensure_ros2_ws_built(force_pkgs=force_pkgs)
     xrce_path = resolve_xrce_agent(auto_build=auto_install) if need_px4 else None
     yolo_py = ensure_yolo_venv(auto_install=auto_install) if need_yolo else (YOLO_VENV / 'bin' / 'python')
+    weights_path = ensure_yolo_weights(auto_download=auto_install) if need_weights else YOLO_WEIGHTS_PATH
     return {
         'px4_dir': resolved_px4,
         'use_units_gauss': use_gauss,
         'xrce_agent': xrce_path,
         'yolo_python': yolo_py,
+        'yolo_weights': weights_path,
     }
 
 
@@ -476,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--px4-dir', type=Path, default=None, help='Path to PX4-Autopilot checkout')
     parser.add_argument('--no-px4', action='store_true', help='Skip PX4 SITL check/build')
     parser.add_argument('--with-yolo', action='store_true', help='Also set up .venv-yolo inference venv')
-    parser.add_argument('--verify-all', action='store_true', help='Verify Python/Torch, ROS2 ws, PX4, and YOLO')
+    parser.add_argument('--verify-all', action='store_true', help='Verify APT, Python/Torch, ROS2 ws, PX4, YOLO, and weights')
     args = parser.parse_args(argv)
 
     env_preview = os.environ.copy()
@@ -487,6 +628,8 @@ def main(argv: list[str] | None = None) -> int:
         px4_dir=args.px4_dir,
         need_px4=not args.no_px4,
         need_yolo=args.with_yolo or args.verify_all,
+        need_apt=args.verify_all,
+        need_weights=args.with_yolo or args.verify_all,
         auto_install=True,
     )
     print(f'[setup_env] Ready: {info}', flush=True)
