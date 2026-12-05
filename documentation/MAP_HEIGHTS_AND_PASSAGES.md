@@ -82,4 +82,9 @@ table were never looked for. The map now keeps two more layers, from the same Oc
   time (this drone at 0.3-1.0 m/s, the teammate within 40% of its measured speed, 1 s apart). In seed 111 runs 65% of
   the waiting was for a teammate that was flying, and 70% of it in open rooms. A teammate that is hovering, in a
   passage, out of date (no position for 1 s) or stopping on the route still holds the drone, as before.
+- **Verify and crash checks have right of way.** They end the mission or answer a crash, so a teammate searching or
+  exploring gives way: its planned route no longer holds the verifier back (only where it actually is), and if it is
+  hovering in the way it moves aside. A verifier does not pull aside for lower-priority work and is never dropped
+  for traffic; after 60 s still blocked it tries another view of the same target. A teammates' run (5 Dec) had a
+  verify dropped three times in 30 s, each time "Drone 3 is in the way", and no target confirmed in 4 minutes.
 - Narrow passages are still flown one drone at a time, and `drone_flight` still keeps drones 1 m apart.

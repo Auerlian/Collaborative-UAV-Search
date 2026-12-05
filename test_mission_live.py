@@ -149,6 +149,43 @@ class OnFurnitureTest(unittest.TestCase):
         self.assertFalse(targets.line_of_sight((1.0, 2.2, 1.3), (5.0, 2.2)))
 
 
+class OneVerifyTest(unittest.TestCase):
+    """The mission's rule (verify_confirms): seen from anywhere makes a candidate; one close verify look confirms."""
+
+    def test_far_and_search_sightings_never_confirm_one_close_verify_does(self):
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        for t, x in enumerate((-0.6, 0.6)):                           # 5-6 m away, in transit
+            sight(targets, t, (x, 2.0, 1.15, 0.05, 0.0, 0.0))
+        for t, xy in ((5, (2.4, 2.0)), (6, (2.6, 3.6)), (7, (2.4, 1.0))):   # close, from three search views
+            sight(targets, t, (*xy, 1.15, math.atan2(2.2 - xy[1], 5.0 - xy[0]), 0.0, 0.0))
+        self.assertEqual(targets.summary()['found_count'], 0, 'only a verify look confirms')
+        self.assertEqual(len(targets.candidates()), 1)
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)                    # one place, 2.4 m from it, facing it
+        hit = targets.add('drone2', 10.0, verify, self.box(verify), 640, 480, verifying=True)
+        self.assertFalse(hit['confirmed'], 'one frame is not enough')
+        hit = targets.add('drone2', 10.4, verify, self.box(verify), 640, 480, verifying=True)
+        self.assertTrue(hit['confirmed'])
+        self.assertEqual(hit['found_by'], 'drone2')
+        self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
+
+    def test_a_verify_look_from_too_far_or_weak_does_not_confirm(self):
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        far = (0.0, 2.2, 1.15, 0.0, 0.0, 0.0)                        # 5 m: beyond CONFIRM_RANGE_M
+        for t in range(4):
+            targets.add('drone1', t, far, self.box(far), 640, 480, verifying=True)
+        self.assertEqual(targets.summary()['found_count'], 0)
+        near = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        for t in range(4):
+            targets.add('drone1', 10 + t, near, self.box(near, conf=0.4), 640, 480, verifying=True)
+        self.assertEqual(targets.summary()['found_count'], 0, 'mean confidence under TARGET_MIN_CONF')
+
+    @staticmethod
+    def box(pose, conf=0.9):
+        u, v = pixel_of_tilted((5.0, 2.2), pose)
+        _, top = pixel_of_tilted((5.0, 2.2), pose, height=0.43)
+        return {'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v, 'confidence': conf}
+
+
 class SightingTraceTest(unittest.TestCase):
     def test_every_box_is_counted_as_accepted_or_with_the_reason_it_was_not(self):
         targets = TargetMap(CAMERA, [])

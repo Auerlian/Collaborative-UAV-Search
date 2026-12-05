@@ -21,10 +21,14 @@ ways, which caused false confirmations.
 
 - **Tilt.** Boxes are placed using the drone's roll and pitch as well as its yaw (the navigation pose, not truth).
 - **Timing.** An image gets the pose interpolated at its own time from poses at most 0.2 s either side, else none.
-- **Close views confirm.** Only sightings within 4 m (the cameras' search range) count towards the 3 sightings from
-  2 viewpoints. A sighting's error grows with the square of its range (1 degree: +-0.5 m at 4 m, +-1.6 m at 7 m).
-  Further ones still make a candidate, which a drone verifies from 1.8-3.2 m. A target's position is weighted by
-  1/range^4, so close sightings decide it.
+- **One verify look confirms.** As a person checks: a target seen from anywhere (in transit, searching, from afar)
+  is only a candidate; a drone then flies to a point 1.8-3.2 m from it, faces it, and looks once. Two detector
+  frames there, within 4 m and with a mean confidence of 0.6, confirm it; if the look does not see it, it is not
+  counted. Before, it took 3 sightings within 4 m from 2 viewpoints and up to two verify visits, so a verify that
+  was interrupted held a target up for minutes. A sighting's error grows with the square of its range (1 degree:
+  +-0.5 m at 4 m, +-1.6 m at 7 m), so a target's position is weighted by 1/range^4: the close look decides it.
+- **Verify has right of way** (`documentation/MAP_HEIGHTS_AND_PASSAGES.md`, passage waits): it is never dropped for
+  traffic.
 - **Every box has a recorded decision.** Accepted, or why not: no pose at the image time, not flying, above the
   horizon, wrong size for its range, too far, view blocked on the map, off the mapped floor. Counts are in the
   mission summary (`targets.sightings`); the latest 300 decisions, with the drone's task and speed, range, tilt and
@@ -49,7 +53,8 @@ judged the wrong size or too far, and had it got through, rejected as not near o
 
 ## Not done
 
-- Not yet flown live: no measured real/false target rates or time from sighting to verification yet.
+- Not yet flown live: no measured real/false target rates or time from sighting to verification yet. One look
+  confirming could let a lookalike through more easily than two views did; that is the thing to watch.
 - The camera still faces where `drone_flight` holds it in transit (item 6, in Ahmad's code).
 - The mirror false confirmation is not explained; the size check passed it. Allowing small boxes on furniture
   could let more lookalikes through there: confirmation still needs 3 close sightings from 2 viewpoints.
