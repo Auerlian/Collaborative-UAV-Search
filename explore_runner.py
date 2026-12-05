@@ -78,6 +78,12 @@ VERIFY_WAIT_S = 60.0           # a verify (or crash check) is never dropped for 
                                # another view of the same target (teammates' run, 5 Dec: dropped after 8-10 s, 3 times)
 TARGET_MIN_VIEW_M2 = 2.0       # hunting targets: smaller views wait (Gazebo run 032640 spent minutes on 1-3 m^2 ones)
 OBSERVE_S = 3.0
+VERIFY_LOOK_S = 5.0            # a verify look lasts this long: the detector gives each drone about 1 frame a second
+                               # (3 frames/s shared by three cameras), and a confirmation takes 2
+VERIFY_LATE_S = 2.5            # a look is judged this long after it ends: its frames' results arrive late (live seed
+                               # 131 hard, 5 Dec: the target was seen at 2.8 m in a frame taken 0.1 s after the look was
+                               # judged "not seen", and a real target was written off)
+VERIFY_AGAIN_MAX = 1           # a candidate written off by its look but sighted again gets this many more looks
 FINISH_LOOKING_S = 2.0         # If they're already looking, give them their last second.
 SWITCH_GAIN_S = 3.0            # A small shortcut isn't worth turning a teammate around.
 ROLE_PREFERENCE = 0.65        # Preferred work looks closer, but any drone can help.
@@ -242,6 +248,10 @@ class ExploreRunner:
         self.last_coverage_frame = {}  # per-UAV acquisition time; reject duplicate or old frames
         self.stall_mark, self.stall_since = None, 0.0    # (explored + searched m^2, found) and when it last grew
         self.verify_tries = {}                        # target id -> verification flights so far
+        self.verify_looks = {}                        # drone id -> [[start, end or None, target id]] (mission time)
+        self.verify_pending = []                      # [(target id, drone id, look end)]: judged VERIFY_LATE_S later
+        self.verify_failed = {}                       # target id -> when its look was judged "not seen"
+        self.verify_again = {}                        # target id -> extra looks given after it was sighted again
         self.done_views = set()                       # search viewpoints already flown and looked from
         self._layout_cache, self._layout_warned = (None, None), False     # rooms (mission_risk), per map version
         self._task_ids, self._next_task_id = [], 0    # stable ids of explore regions while the map grows
@@ -278,7 +288,7 @@ class ExploreRunner:
         if self.phase != 'search':          # all found (or nothing left): a sighting on the way home is not a 4th of 3
             return
         # At a verify point, hovering and facing the candidate: these sightings confirm (one look, close by).
-        verifying = bool(drone.goal is not None and drone.goal.kind == 'confirm' and drone.observing_since is not None)
+        verifying = self._in_verify_look(uav, stamp)
         context = {'job': drone.goal.kind if drone.goal else None, 'speed': round(drone.speed, 2)}
         if drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
             for box in boxes:                   # its pose is wrong: kept out of the shared targets
@@ -301,9 +311,18 @@ class ExploreRunner:
             # Only on floor the drones have seen to be empty: a box through an unmapped outer wall was placed
             # 2 m outside the building (Gazebo run 023706).
             # On floor the drones have seen to be empty, or on a furniture top they have mapped (a target on a bed).
-            self.targets.add(uav, stamp, pose, box, width, height, context=context, heights=self.map.surface_heights,
-                             verifying=verifying,
-                             accept=lambda xy: self.map.near_free(xy) or self.map.on_furniture(xy))
+            hit = self.targets.add(uav, stamp, pose, box, width, height, context=context,
+                                   heights=self.map.surface_heights, verifying=verifying,
+                                   accept=lambda xy: self.map.near_free(xy) or self.map.on_furniture(xy))
+            # Written off by its look, but seen again since: one more look (the look may have missed it).
+            if (hit is not None and not hit['confirmed'] and hit['id'] in self.verify_failed
+                    and stamp - self.t0 > self.verify_failed[hit['id']]
+                    and self.verify_again.get(hit['id'], 0) < VERIFY_AGAIN_MAX):
+                self.verify_again[hit['id']] = self.verify_again.get(hit['id'], 0) + 1
+                self.verify_tries[hit['id']] = 0
+                del self.verify_failed[hit['id']]
+                self.note(f'{uav}: sighted the target at ({hit["xy"][0]:.1f}, {hit["xy"][1]:.1f}) again after its verify '
+                          'look; it gets another look')
         after = self.targets.summary()['found_count']
         if after > before:
             # The list is in sighting order, not confirmation order: name the one confirmed just now.
@@ -312,6 +331,33 @@ class ExploreRunner:
                       f'({found["xy"][0]:.1f}, {found["xy"][1]:.1f})')
             if not self.full_search and after >= self.targets_total and self.stopped_t is None:
                 self._all_found_at(self.now())
+
+    def _in_verify_look(self, uav, stamp) -> bool:
+        """The frame was taken during one of this drone's verify looks (by its own acquisition time, however late its
+        result arrives). Without a usable stamp: whether the drone is looking now."""
+        drone = self.drones[uav]
+        if not (math.isfinite(stamp) and stamp > 0):
+            return bool(drone.goal is not None and drone.goal.kind == 'confirm' and drone.observing_since is not None)
+        t = stamp - self.t0
+        return any(start - 0.2 <= t <= (end if end is not None else math.inf)
+                   for start, end, _ in self.verify_looks.get(uav, ()))
+
+    def _judge_verifies(self, now):
+        """Looks whose late frames have had VERIFY_LATE_S to arrive: a candidate still not confirmed is written off."""
+        keep = []
+        for target_id, uav, end in self.verify_pending:
+            t = next((x for x in self.targets.targets if x['id'] == target_id), None)
+            if t is None or t['confirmed']:
+                continue
+            if now < end + VERIFY_LATE_S:
+                keep.append((target_id, uav, end))
+                continue
+            self.verify_failed[target_id] = now
+            self.note(f'{uav}: the sighting at ({t["xy"][0]:.1f}, {t["xy"][1]:.1f}) was not seen in its verify look; '
+                      'not counted as a target')
+        self.verify_pending = keep
+        for uav, looks in self.verify_looks.items():
+            self.verify_looks[uav] = [lk for lk in looks if lk[1] is None or now - lk[1] < 30.0]
 
     def _all_found_at(self, t):
         """
@@ -351,6 +397,8 @@ class ExploreRunner:
         now = self.clock() - self.t0
         if self.land_all:
             self._land_all_where_they_are()
+        if self.verify_pending:
+            self._judge_verifies(now)
         poses = {u: self.transport.pose(u) for u in self.drones}
         self._check_crashes(now, poses)
         self._sense(now, poses)
@@ -1935,7 +1983,10 @@ class ExploreRunner:
         goal = drone.goal
         if goal.kind in ('search', 'confirm', 'check'):
             drone.observing_since = now
-            drone.hover_until = now + (DWELL_S if goal.kind == 'search' else OBSERVE_S)
+            drone.hover_until = now + (DWELL_S if goal.kind == 'search' else
+                                       VERIFY_LOOK_S if goal.kind == 'confirm' else OBSERVE_S)
+            if goal.kind == 'confirm' and goal.target is not None:
+                self.verify_looks.setdefault(drone.id, []).append([now, None, goal.target])
             return
         if goal.kind == 'explore':
             if goal.frontier is None:
@@ -1954,11 +2005,12 @@ class ExploreRunner:
         goal = drone.goal
         if goal.kind == 'confirm' and goal.target is not None:
             self.verify_tries[goal.target] = self.verify_tries.get(goal.target, 0) + 1
+            for look in self.verify_looks.get(drone.id, []):
+                if look[1] is None:
+                    look[1] = now                    # its frames taken until now still count, however late
             confirmed = any(t['id'] == goal.target and t['confirmed'] for t in self.targets.targets)
-            if not confirmed and self.verify_tries[goal.target] >= VERIFY_TRIES:
-                t = next(t for t in self.targets.targets if t['id'] == goal.target)
-                self.note(f'{drone.id}: the sighting at ({t["xy"][0]:.1f}, {t["xy"][1]:.1f}) was not seen again; '
-                          'not counted as a target')
+            if not confirmed:
+                self.verify_pending.append((goal.target, drone.id, now))
         # A finished task leaves the task list at once. It used to stay there until the next fleet decision, and the
         # drone that had just finished it called back and was given it again: it was nearest, being where the drone
         # was (Gazebo run 2 Dec 01:39: one search completed three times in 10 s).

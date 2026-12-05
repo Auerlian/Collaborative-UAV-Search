@@ -507,6 +507,61 @@ class AllFoundTest(unittest.TestCase):
         self.assertFalse(any('returning to base' in n['note'] for n in runner.notes))
 
 
+class VerifyTimingTest(unittest.TestCase):
+    """Live seed 131 hard, 5 Dec: a verify look's frame came back 0.1 s after the look was judged, and a real target
+    was written off. Frames count by when they were taken; a look is judged VERIFY_LATE_S after it ends."""
+
+    def setup(self):
+        from explore_runner import Goal
+        starts = {'drone1': (1.0, 1.5), 'drone2': (1.0, 2.5)}
+        sim = Sim([(4.5, 0.8)], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='verify', targets_total=2)
+        runner.set_camera(CAMERA)
+        fly(runner, sim, 3)
+        self.box(runner, 'drone1', 4.0, (1.5, 0.8, 1.15, 0.0))           # in passing: a candidate, not confirmed
+        target = runner.targets.targets[0]
+        self.assertFalse(target['confirmed'])
+        drone = runner.drones['drone2']
+        drone.goal = Goal(f'confirm-{target["id"]}', 'confirm', (2.3, 0.8), 0.0, title='Verify target',
+                          target=target['id'])
+        runner._arrived(drone, 10.0)                                      # the look: 10.0 - 15.0
+        runner._goal_done(drone, 15.0)
+        return runner, target
+
+    @staticmethod
+    def box(runner, uav, stamp, pose, now=None):
+        u, v = project((4.5, 0.8), pose)
+        _, top = project((4.5, 0.8), pose, height=0.43)
+        runner.clock = lambda: now if now is not None else stamp
+        runner.on_detections(uav, stamp, pose, [{'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v, 'confidence': 0.9}],
+                             640, 480)
+
+    def test_frames_taken_in_the_look_confirm_however_late_they_arrive(self):
+        runner, target = self.setup()
+        here = (2.3, 0.8, 1.15, 0.0)
+        for stamp in (12.0, 14.5):                                        # taken during the look ...
+            self.box(runner, 'drone2', stamp, here, now=16.0)             # ... returned after it ended
+        self.assertTrue(target['confirmed'])
+        runner._judge_verifies(20.0)
+        self.assertFalse(any('not counted' in n['note'] for n in runner.notes))
+
+    def test_a_look_that_sees_nothing_is_written_off_only_after_the_late_frames(self):
+        runner, target = self.setup()
+        runner._judge_verifies(16.0)
+        self.assertFalse(any('not counted' in n['note'] for n in runner.notes), 'still waiting for late frames')
+        runner._judge_verifies(15.0 + 2.6)
+        self.assertTrue(any('not seen in its verify look' in n['note'] for n in runner.notes))
+        self.box(runner, 'drone1', 25.0, (2.0, 0.8, 1.15, 0.0))           # sighted again later
+        self.assertEqual(runner.verify_tries.get(target['id']), 0, 'it gets another look')
+        self.assertTrue(any('gets another look' in n['note'] for n in runner.notes))
+
+    def test_a_frame_taken_before_the_drone_reached_the_verify_point_does_not_count(self):
+        runner, target = self.setup()
+        for stamp in (8.0, 9.0):
+            self.box(runner, 'drone2', stamp, (2.3, 0.8, 1.15, 0.0), now=16.0)
+        self.assertFalse(target['confirmed'])
+
+
 def fly_more(runner, sim, dt):
     """One more step of fly() on the clock the runner already has."""
     t = runner.clock() + dt
