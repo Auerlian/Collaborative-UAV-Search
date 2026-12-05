@@ -335,3 +335,30 @@ class ExploreMapTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CleanMapTest(unittest.TestCase):
+    """Mission Control's clean map: walls, furniture as objects, ghost walls left out (drawing only)."""
+
+    def test_a_ghost_wall_that_rays_keep_crossing_is_not_drawn_but_still_blocks(self):
+        world = SimWorld()
+        m = ex.ExploreMap()
+        heights = np.arange(0.1, 2.4, 0.2)                 # walls are mapped floor to ceiling
+        ghost = [(3.1, round(y, 2), z) for y in np.arange(1.1, 3.0, 0.2) for z in heights]   # no wall there in truth
+        for k, xy in enumerate(((1.0, 2.0), (1.5, 1.2), (1.5, 2.8), (2.0, 2.0), (1.0, 1.0), (1.0, 3.0), (2.2, 1.5),
+                                (2.2, 2.5))):
+            pts = world.scan(xy)
+            m.add_scan((*xy, 1.15), pts)                    # the lidar's height: rays at the drones' height
+            m.set_occupied([(x, y, z) for x, y, _ in world.octomap() for z in heights] + ghost)
+        cell = m.cell((3.1, 2.0))
+        self.assertTrue(m.occ[cell] and m.tall[cell], 'mapped as a full-height wall')
+        self.assertLessEqual(int(m.wall_evidence[cell]), ex.GHOST_EVIDENCE)
+        self.assertFalse(m.wall_map()[cell], 'not drawn as a wall')
+        self.assertTrue(m.derived()['occ'][cell], 'routes still avoid it')
+        wall = m.cell((0.0, 2.0))
+        self.assertTrue(m.wall_map()[wall], 'the real end wall is drawn')
+        self.assertGreater(m.stats()['ghost_wall_m2'], 0.0)
+        snap = m.snapshot()
+        self.assertEqual(len(snap['walls']), len(snap['codes']))
+        self.assertIn('1', snap['walls'])
+

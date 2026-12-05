@@ -99,6 +99,13 @@ OVERFLY_TOP_M = 0.6            # a standing column whose top (in the band) is at
 OVERFLY_SEEN_M = (0.7, 0.85)   # ... if rays crossed the cell empty at these heights (so its top is below them)
 OVERFLY_HANG_M = 1.4           # no lamp (anything hanging) this close: at 1.3 m the drones' top reaches ~1.6 m, and a
                                # raised leg reaches NEAR_FURNITURE_M past the furniture (legs are split there)
+PASS_BAND_M = (1.0, 1.4)       # a lidar ray crossing a cell at these heights (the drones' own) is evidence against a wall
+WALL_EVIDENCE_MAX = 30         # per cell: +2 for each scan with a ray ending there, -1 for each with a ray through
+GHOST_EVIDENCE = -6            # a wall cell at or below this is a ghost: rays at the drones' height go straight through
+                               # (a wall recorded while SLAM's pose was off, seed 111, 5 Dec). Not drawn; still blocks
+FEATURE_MIN_M2 = 0.1           # furniture pieces smaller than this (specks of 1-10 cells) are not drawn: they still block
+WALL_SPECK_CELLS = 6           # wall fragments smaller than this are not drawn either (saved runs, 5 Dec: 23 of 45
+                               # obstacle pieces were under 10 cells)
 RAISED_UNDER_M = 0.5           # furniture whose lowest mapped cell's underside is at least this high stands on legs
                                # (tables: ~0.6 m in the OctoMap); its floor is the 'under' layer. Beds and sofas map
                                # down to 0.2-0.4 m (their sides) and are solid.
@@ -258,6 +265,7 @@ class ExploreMap:
         self.under = np.zeros((1, 1), np.float32) # raised furniture (tables): its underside, m above the floor (0: none)
         self.searched_top = np.zeros((1, 1), bool)    # furniture tops the cameras have seen from above
         self.searched_under = np.zeros((1, 1), bool)  # floor under raised furniture the cameras have seen
+        self.wall_evidence = np.zeros((1, 1), np.int16)  # lidar for (+) and against (-) a wall here (PASS_BAND_M)
         self.incidents: list = []                 # crash sites (x, y)
         self._risk = None
         self.version = 0
@@ -281,7 +289,7 @@ class ExploreMap:
         lo, hi = lo - self.margin, hi + self.margin
         shape = tuple((hi - lo + 1).tolist())
         names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging', 'tall', 'low',
-                 'seen_high', 'overhead', 'top', 'under', 'searched_top', 'searched_under')
+                 'seen_high', 'overhead', 'top', 'under', 'searched_top', 'searched_under', 'wall_evidence')
         grown = [np.zeros(shape, getattr(self, n).dtype) for n in names]
         if self.seen.size > 1:
             o = self.k0 - lo
@@ -468,11 +476,15 @@ class ExploreMap:
         samples = origin + (vec / length[:, None] * reach[:, None])[:, None, :] * t
         keys = np.unique(keys_of(samples.reshape(-1, 2)), axis=0)
         high_keys = np.empty((0, 2), np.int64)
+        pass_keys = np.empty((0, 2), np.int64)
         if oz is not None:
             z = oz + (pts[keep][ok, 2] - oz)[:, None] * (reach / length)[:, None] * t[..., 0]
             at = (z >= OVERFLY_SEEN_M[0]) & (z <= OVERFLY_SEEN_M[1])
             if at.any():
                 high_keys = np.unique(keys_of(samples[at]), axis=0)
+            through = (z >= PASS_BAND_M[0]) & (z <= PASS_BAND_M[1])
+            if through.any():
+                pass_keys = np.unique(keys_of(samples[through]), axis=0)
         hits = ends[ok]                # wall points (not the drone's own body, under RAY_STOP_SHORT_M)
         hit_keys = keys_of(hits)
         with self.lock:
@@ -484,6 +496,13 @@ class ExploreMap:
             np.add.at(self.hit_x, (hi, hj), hits[:, 0].astype(np.float32))
             np.add.at(self.hit_y, (hi, hj), hits[:, 1].astype(np.float32))
             np.add.at(self.hit_n, (hi, hj), 1)
+            ev = self.wall_evidence
+            if len(pass_keys):
+                pi, pj = self._idx(pass_keys)
+                ev[pi, pj] = np.maximum(ev[pi, pj] - 1, -WALL_EVIDENCE_MAX)
+            uh = np.unique(hit_keys, axis=0)
+            ui, uj = self._idx(uh)
+            ev[ui, uj] = np.minimum(ev[ui, uj] + 2, WALL_EVIDENCE_MAX)
             self.version += 1
             self._derived = None
 
@@ -714,7 +733,8 @@ class ExploreMap:
                     'tops_m2': round(float((self.top > 0).sum()) * area, 1),
                     'tops_searched_m2': round(float(((self.top > 0) & self.searched_top).sum()) * area, 1),
                     'under_m2': round(float((self.under > 0).sum()) * area, 1),
-                    'under_searched_m2': round(float(((self.under > 0) & self.searched_under).sum()) * area, 1)}
+                    'under_searched_m2': round(float(((self.under > 0) & self.searched_under).sum()) * area, 1),
+                    'ghost_wall_m2': round(float(self.ghost_walls().sum()) * area, 1)}
 
     # ----- planning -----
     def costs_from(self, xy, max_cells: int = 400000):
@@ -1057,6 +1077,7 @@ class ExploreMap:
                                 hanging=self.hanging, tall=self.tall, low=self.low, seen_high=self.seen_high,
                                 overhead=self.overhead, top=self.top, under=self.under,
                                 searched_top=self.searched_top, searched_under=self.searched_under,
+                                wall_evidence=self.wall_evidence,
                                 **{k: np.asarray(v) for k, v in extra.items()})
 
     def _same(self, field) -> bool:
@@ -1624,6 +1645,94 @@ class ExploreMap:
                         best = (score, xy, -math.pi + 2 * math.pi * k / CAM_YAWS, gain, k)
             return None if best is None else best[1:]
 
+    # ----- furniture as objects -----
+    def _feature_labels(self):
+        """(labels, kinds): the furniture and lamp pieces (cached per map version), see features()."""
+        if getattr(self, '_feature_cache', (None,))[0] == self.version:
+            return self._feature_cache[1]
+        near_wall = ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M if self.tall.any() else \
+            np.zeros_like(self.tall)
+        furn = (self.furniture | self.low) & ~self.tall & ~near_wall
+        lamps = (self.overhead | self.hanging) & ~furn & ~self.tall & ~near_wall & ~self._lintels(self.hanging, self.occ)
+        labels = np.zeros(self.occ.shape, np.int32)
+        kinds = {}
+        for mask, kind in ((furn, 'furniture'), (lamps, 'lamp')):
+            if not mask.any():
+                continue
+            joined, n = ndimage.label(ndimage.binary_dilation(mask), structure=np.ones((3, 3), bool))
+            parts = np.where(mask, joined, 0)
+            for k in range(1, n + 1):
+                cells = parts == k
+                if cells.sum() * RES * RES < FEATURE_MIN_M2:
+                    continue
+                fid = len(kinds) + 1
+                labels[cells] = fid
+                kinds[fid] = kind
+        self._feature_cache = (self.version, (labels, kinds))
+        return labels, kinds
+
+    def features(self) -> list:
+        """
+        The furniture as objects for Mission Control and the search: connected furniture cells that are not part of
+        a wall (within WALL_NEAR_M of a tall column), joined across one-cell gaps, and the lamps (hanging, not a door
+        top), each at least FEATURE_MIN_M2. Each: {'id', 'kind' (table: mostly raised; low: flown over height;
+        furniture; lamp), 'label', 'centre', 'box' [x0, y0, x1, y1], 'area_m2', 'top_m', 'under_m',
+        'top_unseen_m2', 'under_unseen_m2'}. Drawing only: every obstacle cell still blocks routes.
+        """
+        with self.lock:
+            labels, kinds = self._feature_labels()
+            out = []
+            for fid, kind in kinds.items():
+                cells = labels == fid
+                idx = np.argwhere(cells)
+                (i0, j0), (i1, j1) = idx.min(0), idx.max(0)
+                x0, y0 = self.centre((i0, j0))
+                x1, y1 = self.centre((i1, j1))
+                tops = self.top[cells]
+                tops = tops[tops > 0]
+                unders = self.under[cells]
+                raised = unders > 0
+                top = float(np.percentile(tops, 90)) if len(tops) else None
+                under = float(np.median(unders[raised])) if raised.any() else None
+                if kind == 'furniture':
+                    if raised.mean() >= 0.5:
+                        kind = 'table'
+                    elif self.low[cells].mean() >= 0.5:
+                        kind = 'low'
+                name = {'table': 'Table', 'low': 'Low furniture', 'furniture': 'Furniture', 'lamp': 'Lamp'}[kind]
+                area = RES * RES
+                out.append({'id': f'feature-{fid}', 'kind': kind,
+                            'label': name + (f' {top:.1f} m' if top is not None and kind != 'lamp' else ''),
+                            'centre': [round(float((x0 + x1) / 2), 2), round(float((y0 + y1) / 2), 2)],
+                            'box': [round(float(x0 - RES / 2), 2), round(float(y0 - RES / 2), 2),
+                                    round(float(x1 + RES / 2), 2), round(float(y1 + RES / 2), 2)],
+                            'area_m2': round(float(cells.sum()) * area, 2),
+                            'top_m': None if top is None else round(top, 2),
+                            'under_m': None if under is None else round(under, 2),
+                            'top_unseen_m2': round(float((cells & (self.top > 0) & ~self.searched_top).sum()) * area, 2),
+                            'under_unseen_m2': round(float((cells & (self.under > 0) & ~self.searched_under).sum())
+                                                     * area, 2)})
+            return out
+
+    def ghost_walls(self) -> np.ndarray:
+        """Obstacle cells, not furniture or hanging, that lidar rays at the drones' height keep passing through
+        (wall_evidence at or below GHOST_EVIDENCE): walls recorded where SLAM's pose was off. Drawing only."""
+        return (self.occ & ~self.furniture & ~self.low & ~self.hanging & ~self.overhead
+                & (self.wall_evidence <= GHOST_EVIDENCE))
+
+    def wall_map(self) -> np.ndarray:
+        """Obstacle cells drawn as walls: tall columns, and anything within WALL_NEAR_M of one (doors' jambs, a wall's
+        unseen top), without fragments under WALL_SPECK_CELLS. Drawing only, like features()."""
+        occ = self.occ & ~self.ghost & ~self.ghost_walls()
+        near = (ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M) if self.tall.any() else \
+            np.zeros_like(occ)
+        wall = occ & (self.tall | near)
+        labels, n = ndimage.label(wall, structure=np.ones((3, 3), bool))
+        if n:
+            sizes = ndimage.sum(wall, labels, index=np.arange(1, n + 1))
+            wall &= np.isin(labels, 1 + np.flatnonzero(sizes >= WALL_SPECK_CELLS))
+        return wall
+
     # ----- for Mission Control -----
     def snapshot(self, step: int = 2) -> dict:
         """The map at step*RES resolution: codes 0 unknown, 1 seen empty, 2 searched, 3 frontier, 4 occupied
@@ -1650,8 +1759,11 @@ class ExploreMap:
             surf[((self.top > 0) & self.searched_top) | ((self.under > 0) & self.searched_under)] = 1
             surf[((self.top > 0) & ~self.searched_top) | ((self.under > 0) & ~self.searched_under)] = 2
             surf = surf[:h, :w].reshape(h // step, step, w // step, step).max(axis=(1, 3))
+            walls = self.wall_map()[:h, :w].reshape(h // step, step, w // step, step).any(axis=(1, 3))
             return {'origin': [float(self.k0[0] * RES), float(self.k0[1] * RES)], 'res': RES * step,
                     'surfaces': ''.join(map(str, surf.ravel().tolist())),
+                    'walls': ''.join(map(str, walls.astype(np.uint8).ravel().tolist())),
+                    'features': self.features(),
                     'shape': list(coarse.shape), 'codes': ''.join(map(str, coarse.ravel().tolist())),
                     'risk': ''.join(map(str, level.ravel().tolist())), 'kind': ''.join(map(str, kind.ravel().tolist())),
                     'kinds': {str(k): v for k, v in RISK_KINDS.items()},

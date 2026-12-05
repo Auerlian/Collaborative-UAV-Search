@@ -223,6 +223,12 @@ class OverflyTest(unittest.TestCase):
 def surfaces_world(lamp=False, screen=False):
     """A floor with a bed (sides mapped from 0.3 m, top 0.6 m), a table (only its top at 0.7 m: legroom under it), a
     wall and, optionally, a lamp over the table or a full-height screen at x = 1.5 beside the bed."""
+    m = ex.ExploreMap()
+    m.set_occupied(surfaces_cells(lamp, screen))
+    return m
+
+
+def surfaces_cells(lamp=False, screen=False):
     cells = floor(-1.1, 4.2, -1.1, 3.2)
     for x in np.arange(0.1, 1.2, 0.2):
         for y in np.arange(0.1, 2.0, 0.2):
@@ -236,9 +242,7 @@ def surfaces_world(lamp=False, screen=False):
         cells += column(-0.9, y, FULL)                  # a wall
         if screen and 0.0 < y < 2.0:
             cells += column(1.5, y, FULL)
-    m = ex.ExploreMap()
-    m.set_occupied(cells)
-    return m
+    return cells
 
 
 class SurfaceLayerTest(unittest.TestCase):
@@ -313,6 +317,23 @@ class SurfaceLayerTest(unittest.TestCase):
         again = m.best_view(field, min_gain=0.3)
         self.assertTrue(again is None or math.dist(again[0], xy) > 0.1 or abs(again[1] - yaw) > 0.1)
 
+
+    def test_furniture_is_a_list_of_objects_and_walls_are_not_among_them(self):
+        m = surfaces_world()
+        lamp = column(3.7, 2.5, (1.7, 1.9)) + column(3.9, 2.5, (1.7, 1.9)) + column(3.7, 2.7, (1.7, 1.9))
+        m.set_occupied(surfaces_cells() + lamp)
+        feats = {f['kind']: f for f in m.features()}
+        self.assertEqual(set(feats), {'low', 'table', 'lamp'}, [f['label'] for f in m.features()])
+        bed, table = feats['low'], feats['table']
+        self.assertEqual(bed['label'], 'Low furniture 0.6 m')
+        self.assertAlmostEqual(table['top_m'], 0.8)
+        self.assertAlmostEqual(table['under_m'], 0.6)
+        self.assertTrue(bed['box'][0] <= 0.6 <= bed['box'][2] and bed['box'][1] <= 1.0 <= bed['box'][3])
+        self.assertGreater(table['under_unseen_m2'], 0.5)
+        wall = m.cell((-0.9, 1.0))
+        self.assertTrue(m.wall_map()[wall] and not m.wall_map()[m.cell((0.6, 1.0))], 'the wall is wall, the bed not')
+        snap = m.snapshot()
+        self.assertEqual({f['kind'] for f in snap['features']}, {'low', 'table', 'lamp'})
 
     def test_mission_control_gets_the_furniture_layer(self):
         m = surfaces_world()
