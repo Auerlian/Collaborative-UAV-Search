@@ -15,6 +15,10 @@ TARGET_VIEWS = 2               # ... from this many viewpoints (camera positions
 VIEW_APART_M = 1.0             # Gazebo run 032640: three sightings 0.3 m apart confirmed a piece of furniture
 TARGET_MIN_CONF = 0.6          # ... with this mean detector confidence
 TARGET_MAX_RANGE_M = 7.0       # a box further away places the target too loosely (0.7 m off at 9.5 m): skipped
+CONFIRM_RANGE_M = 4.0          # only sightings this close count towards confirming (the cameras' search range). A
+                               # sighting's error grows with the square of its range (1 degree of tilt: +-0.5 m at 4 m,
+                               # +-1.6 m at 7 m). Further ones make a candidate to verify from close by: pilot runs
+                               # seed 127 (4 Dec, twice) confirmed a second target 3 m from a real one.
 TARGET_HEIGHT_M = 0.43         # the chameleon figure (generate_world.TARGET): a box of the wrong size is not it
 SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
 TWIN_M = 2.0                   # sightings this close to a confirmed target are that target
@@ -168,25 +172,38 @@ class TargetMap:
         if best is None:
             best = {'id': len(self.targets) + 1, 'xy': [float(point[0]), float(point[1])], 'sightings': 0,
                     'first_t': sim_t, 'drones': [], 'confidence': 0.0, 'confirmed': False, 'confirmed_t': None,
-                    'views': [], 'conf_sum': 0.0}
+                    'views': [], 'conf_sum': 0.0, 'close_sightings': 0, 'close_views': [], 'close_conf': 0.0,
+                    'weight': 0.0}
             self.targets.append(best)
-        n = best['sightings']
-        best['xy'] = [(best['xy'][0] * n + float(point[0])) / (n + 1), (best['xy'][1] * n + float(point[1])) / (n + 1)]
-        best['sightings'] = n + 1
+        # Position: weighted by 1/range^4 (the error's spread grows with range^2), so close sightings decide it.
+        w = 1.0 / max(reach, 1.0) ** 4
+        total = best.get('weight', 0.0) + w
+        best['xy'] = [(best['xy'][k] * (total - w) + float(point[k]) * w) / total for k in (0, 1)]
+        best['weight'] = total
+        best['sightings'] += 1
         best['last_t'] = sim_t
         conf = float(box.get('confidence', 0.0))
         best['confidence'] = max(best['confidence'], conf)
         best['conf_sum'] += conf
-        if all(math.dist(v, origin[:2]) >= VIEW_APART_M for v in best['views']):
-            best['views'].append([float(origin[0]), float(origin[1])])
+        view = [float(origin[0]), float(origin[1])]
+        if all(math.dist(v, view) >= VIEW_APART_M for v in best['views']):
+            best['views'].append(view)
+        if reach <= CONFIRM_RANGE_M:
+            best['close_sightings'] = best.get('close_sightings', 0) + 1
+            best['close_conf'] = best.get('close_conf', 0.0) + conf
+            close_views = best.setdefault('close_views', [])
+            if all(math.dist(v, view) >= VIEW_APART_M for v in close_views):
+                close_views.append(view)
         if drone not in best['drones']:
             best['drones'].append(drone)
-        if (not best['confirmed'] and best['sightings'] >= TARGET_CONFIRM and len(best['views']) >= TARGET_VIEWS
-                and best['conf_sum'] / best['sightings'] >= TARGET_MIN_CONF):
+        close_n = best.get('close_sightings', 0)
+        if (not best['confirmed'] and close_n >= TARGET_CONFIRM and len(best.get('close_views', ())) >= TARGET_VIEWS
+                and best['close_conf'] / close_n >= TARGET_MIN_CONF):
             twin = next((t for t in self.targets if t is not best and t['confirmed']
                          and math.dist(t['xy'], best['xy']) < TWIN_M), None)
             if twin is not None:              # the same target seen again from further off: fold it in
                 twin['sightings'] += best['sightings']
+                twin['close_sightings'] = twin.get('close_sightings', 0) + best['close_sightings']
                 twin['drones'] = sorted(set(twin['drones']) | set(best['drones']))
                 self.targets.remove(best)
                 return twin
@@ -203,8 +220,9 @@ class TargetMap:
 
     def summary(self) -> dict:
         confirmed = [t for t in self.targets if t['confirmed']]
+        hidden = ('views', 'conf_sum', 'close_views', 'close_conf', 'weight')
         return {'total': len(self.truth),
-                'found': [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in t.items() if k not in ('views', 'conf_sum')}
+                'found': [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in t.items() if k not in hidden}
                           for t in confirmed],
                 'found_count': len(confirmed),
                 'matched_count': len({t['matches'] for t in confirmed if t.get('matches')}),

@@ -74,6 +74,39 @@ class TiltAndTimingTest(unittest.TestCase):
         self.assertIsNone(pose_between(gap, 10.5), 'no pose within 0.2 s on either side')
 
 
+def sight(targets, t, pose, xy=(5.0, 2.2), seen_at=None, drone='drone1', conf=0.9):
+    """One box of a target standing at xy, as the camera at pose sees it (placed from seen_at if given)."""
+    u, v = pixel_of_tilted(xy, pose)
+    _, top = pixel_of_tilted(xy, pose, height=0.43)
+    return targets.add(drone, t, seen_at or pose, {'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v, 'confidence': conf},
+                       640, 480)
+
+
+class CloseConfirmationTest(unittest.TestCase):
+    def test_far_sightings_make_a_candidate_and_close_ones_confirm_it(self):
+        targets = TargetMap(CAMERA, [])
+        for t, x in enumerate((-0.5, -0.4, 0.6, 0.7)):              # 5-6 m away, two viewpoints
+            sight(targets, t, (x, 2.0, 1.15, 0.05, 0.0, 0.0))
+        self.assertEqual(targets.summary()['found_count'], 0, 'far sightings alone never confirm')
+        self.assertEqual(len(targets.candidates()), 1, 'but they are a candidate to verify')
+        for t, xy in ((10, (2.4, 2.0)), (11, (2.4, 2.0)), (12, (2.6, 3.6))):  # verified from 1.8-3.2 m
+            sight(targets, t, (*xy, 1.15, math.atan2(2.2 - xy[1], 5.0 - xy[0]), 0.0, 0.0))
+        found = targets.summary()['found']
+        self.assertEqual(len(found), 1)
+        self.assertLess(math.dist(found[0]['xy'], (5.0, 2.2)), 0.05)
+
+    def test_a_far_sighting_placed_off_by_tilt_barely_moves_the_target(self):
+        targets = TargetMap(CAMERA, [])
+        for t, xy in ((1, (2.4, 2.0)), (2, (2.4, 2.0)), (3, (2.6, 3.6))):
+            sight(targets, t, (*xy, 1.15, math.atan2(2.2 - xy[1], 5.0 - xy[0]), 0.0, 0.0))
+        tilted = (-1.0, 2.0, 1.15, 0.0, 0.0, math.radians(4))       # 6 m away, nose down, taken as level
+        hit = sight(targets, 4, tilted, seen_at=tilted[:4])
+        self.assertTrue(hit is None or hit['confirmed'], 'merged into the confirmed target or dropped')
+        found = targets.summary()['found']
+        self.assertEqual(len(found), 1, 'no second target')
+        self.assertLess(math.dist(found[0]['xy'], (5.0, 2.2)), 0.1)
+
+
 class TargetPlacementTest(unittest.TestCase):
     def test_a_box_is_placed_where_the_target_stands(self):
         targets = TargetMap(CAMERA, [{'name': 'target_0', 'xy': [3.2, 1.1]}])
