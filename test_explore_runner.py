@@ -186,7 +186,7 @@ class ExploreRunnerTest(unittest.TestCase):
         runner.set_camera(CAMERA)
         return runner, sim
 
-    def test_the_fleet_finds_every_target_then_flies_home_and_lands(self):
+    def test_the_fleet_finds_every_target_then_all_land_where_they_are(self):
         runner, sim = self.make([(4.5, 0.8), (10.0, 3.2)])
 
         def only_seen(u, xy):     # every goal is in space the drones have seen empty
@@ -198,8 +198,9 @@ class ExploreRunnerTest(unittest.TestCase):
         self.assertEqual(summary['targets']['found_count'], 2)
         self.assertEqual(summary['phase'], 'done')
         for u, p in sim.pos.items():
-            self.assertLess(math.dist(p[:2], runner.drones[u].home), 0.5, f'{u} landed away from home')
-            self.assertEqual(p[2], 0.0)
+            self.assertEqual(p[2], 0.0, f'{u} landed')              # where it was: no flight home (human-run tests)
+        self.assertEqual(summary['t'], summary['time_all_found_s'], 'the timer stopped at the last confirmation')
+        self.assertFalse(any('returning to base' in n['note'] for n in runner.notes))
         found = sorted(tuple(t['xy']) for t in summary['targets']['found'])
         for (fx, fy), (tx, ty) in zip(found, sorted([(4.5, 0.8), (10.0, 3.2)])):
             self.assertLess(math.hypot(fx - tx, fy - ty), 0.6)
@@ -481,6 +482,29 @@ class FurnitureTaskTest(unittest.TestCase):
         titles = sorted(t['title'] for t in tasks if t.get('feature'))
         self.assertEqual(titles, ['Look under table 0.8 m', 'Search top of low furniture 0.6 m'], titles)
         self.assertTrue(all(t['kind'] == 'search' and t['value'] >= 0.3 for t in tasks if t.get('feature')))
+
+
+class AllFoundTest(unittest.TestCase):
+    def test_when_every_target_is_found_the_timer_stops_and_all_land_where_they_are(self):
+        starts = {'drone1': (1.0, 1.5), 'drone2': (1.0, 2.5)}
+        sim = KidnapSim([(10.0, 3.2), (4.5, 0.8)], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='all-found', targets_total=3)
+        runner.set_camera(CAMERA)
+        fly(runner, sim, 30)
+        where = {u: tuple(sim.pos[u][:2]) for u in starts}
+        t_found = runner.now()
+        runner._all_found_at(t_found)                     # the third confirmation (on_detections)
+        for _ in range(6):
+            fly_more(runner, sim, 0.5)
+        for d in runner.drones.values():
+            self.assertTrue(d.landed and d.done and d.goal is None, d.id)
+            self.assertLess(math.dist(where[d.id], sim.pos[d.id][:2]), 0.5, 'landed where it was, not at base')
+        self.assertTrue(runner.finished)
+        summary = runner.summary()
+        self.assertEqual(summary['t'], t_found, 'the timer stopped at the last confirmation')
+        self.assertEqual(summary['time_all_found_s'], t_found)
+        self.assertGreater(runner.now(), t_found + 2.0)
+        self.assertFalse(any('returning to base' in n['note'] for n in runner.notes))
 
 
 def fly_more(runner, sim, dt):

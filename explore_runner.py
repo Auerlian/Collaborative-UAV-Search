@@ -229,8 +229,10 @@ class ExploreRunner:
         self.blocked: dict[str, str] = {}
         self.incident_xy: dict[str, tuple] = {}
         self.notes, self.history = [], []             # history: finished goals, for Mission Control
-        self.phase = 'search'                         # search -> home (all found, or nothing left) -> done
+        self.phase = 'search'                         # search -> home (nothing left) or landing (all found) -> done
         self.finished = False
+        self.stopped_t = None                         # all targets found: the mission time it stopped at
+        self.land_all = False                         # ... and every drone is to land where it is (next tick)
         self.nothing_since = None
         self.recheck_started = None
         self.recheck_finished = False
@@ -303,6 +305,31 @@ class ExploreRunner:
             found = max(self.targets.summary()['found'], key=lambda t: t.get('confirmed_t') or 0.0)
             self.note(f'{uav} confirmed target {after} of {self.targets_total} at '
                       f'({found["xy"][0]:.1f}, {found["xy"][1]:.1f})')
+            if not self.full_search and after >= self.targets_total and self.stopped_t is None:
+                self._all_found_at(self.now())
+
+    def _all_found_at(self, t):
+        """
+        Every target is found (a find-targets mission): the mission's time stops here, as in the human-run tests,
+        and every flying drone lands where it is; none flies home. The landing is done by the next tick (this is
+        called from the detector's callback).
+        """
+        self.stopped_t = t
+        self.land_all = True
+        self.note(f'all {self.targets_total} targets found at {t:.1f} s: the timer stops and every drone lands '
+                  'where it is')
+
+    def _land_all_where_they_are(self):
+        self.land_all = False
+        self.phase = 'landing'
+        for drone in self.drones.values():
+            if drone.crashed or drone.done:
+                continue
+            self._drop(drone, 'all targets found')
+            drone.switch_to, drone.passage = None, None
+            if drone.airborne and not drone.landed:
+                self._land(drone)                      # PX4 lands it straight down where it is
+            drone.done = True
 
     # ----- time and notes -----
     def now(self) -> float:
@@ -317,6 +344,8 @@ class ExploreRunner:
             self.write_record()
             return
         now = self.clock() - self.t0
+        if self.land_all:
+            self._land_all_where_they_are()
         poses = {u: self.transport.pose(u) for u in self.drones}
         self._check_crashes(now, poses)
         self._sense(now, poses)
@@ -2004,7 +2033,8 @@ class ExploreRunner:
         targets = self.targets.summary()
         targets['total'] = self.targets_total
         return {'run_id': self.run_id, 'mode': 'explore', 'full_search': self.full_search, 'phase': self.phase,
-                't': self.now(), 'sim_start_t': self.t0, 'finished': self.finished, 'tasks': tasks, 'drones': drones,
+                't': self.now() if self.stopped_t is None else self.stopped_t, 'time_all_found_s': self.stopped_t,
+                'sim_start_t': self.t0, 'finished': self.finished, 'tasks': tasks, 'drones': drones,
                 'explore_share': round(self.explore_share, 2), 'work_m2': self.work_m2, 'allocation': self.allocation, 'incident_checks': dict(self.checked),
                 'notes': self.notes[-40:], 'targets': targets, 'explore': self.map.stats(),
                 'frontiers': len(self.map.frontiers()), 'risk': self.map.risk_stats()}
