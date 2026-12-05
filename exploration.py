@@ -730,15 +730,18 @@ class ExploreMap:
 
     def surface_heights(self, xy):
         """For points (N x 2): the furniture top (m above the floor) and raised furniture's underside under each,
-        0 where there is none (target_map.TargetMap.surface_point)."""
+        0 where there is none, and whether an obstacle without a top (a wall, a tall bookshelf) stands there
+        (target_map.TargetMap.surface_point)."""
         pts = np.asarray(xy, float).reshape(-1, 2)
         with self.lock:
+            occ = self.derived()['occ']
             k = keys_of(pts) - self.k0
             ok = (k[:, 0] >= 0) & (k[:, 0] < self.top.shape[0]) & (k[:, 1] >= 0) & (k[:, 1] < self.top.shape[1])
-            top, under = np.zeros(len(pts)), np.zeros(len(pts))
+            top, under, solid = np.zeros(len(pts)), np.zeros(len(pts)), np.zeros(len(pts), bool)
             top[ok] = self.top[k[ok, 0], k[ok, 1]]
             under[ok] = self.under[k[ok, 0], k[ok, 1]]
-            return top, under
+            solid[ok] = occ[k[ok, 0], k[ok, 1]] & (self.top[k[ok, 0], k[ok, 1]] <= 0)
+            return top, under, solid
 
     def on_furniture(self, xy) -> bool:
         """True if xy is on a mapped furniture top (a target there stands on it, not on open floor)."""

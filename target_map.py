@@ -26,6 +26,8 @@ VERIFY_CONFIRM_SIGHTINGS = 2   # with verify_confirms (the mission): a target is
                                # at one verify point, close by and facing it (as a person checks: seen from afar, then
                                # walked up to and checked once). Sightings from anywhere else only make candidates.
 TARGET_HEIGHT_M = 0.43         # the chameleon figure (generate_world.TARGET): a box of the wrong size is not it
+TARGET_MAX_BASE_M = 1.0        # a target met at an obstacle's face (in a bookshelf) sits at most this high: its boards
+                               # are at 0.06-0.81 m; boxes higher up a wall (posters, mirrors) are not targets
 ON_FURNITURE_MIN_SHARE = 0.12  # a target on furniture may show this little of itself (a figure poking 6-14 cm out of a
                                # mattress: generate_world's hard targets); on the floor it must show half or more
 SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
@@ -47,6 +49,13 @@ def attitude(q) -> tuple:
     roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
     pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w * y - z * x))))
     return yaw, roll, pitch
+
+
+def on_surface_top(heights, point) -> bool:
+    """point is on a mapped furniture top (not just met at an obstacle's face)."""
+    if heights is None:
+        return False
+    return bool(np.asarray(heights(np.asarray(point, float).reshape(1, 2))[0], float)[0] > 0)
 
 
 def pose_between(history, t, max_gap: float = POSE_MATCH_S, fallback_gap: float = POSE_FALLBACK_S):
@@ -162,11 +171,20 @@ class TargetMap:
         n = max(2, int(t_floor * float(np.linalg.norm(ray)) / 0.05))
         ts = np.linspace(0.0, t_floor, n)
         pts = origin[None, :] + ts[:, None] * ray[None, :]
-        top, under = (np.asarray(a, float) for a in heights(pts[:, :2]))
-        hit = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under)
+        found = heights(pts[:, :2])
+        top, under = (np.asarray(a, float) for a in found[:2])
+        solid = np.asarray(found[2], bool) if len(found) > 2 else np.zeros(len(pts), bool)
+        on_top = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under)
+        # The face of an obstacle with no top (a tall bookshelf): the target is in it, where the ray meets it. Carried
+        # on to the floor behind, it was placed 1.4 m past the target and its view was "blocked on the map" (live
+        # seed 131 hard, 5 Dec: a verify look saw it 6 times at 0.88-0.95, every one rejected).
+        at_face = solid & (pts[:, 2] > 0.05)
+        hit = on_top | at_face
         if not hit.any():
             return np.asarray(point, float), 0.0
         k = int(np.argmax(hit))
+        if not on_top[k]:
+            return pts[max(0, k - 1), :2], float(pts[k, 2])
         # Where the ray crosses that top's height, between the last sample above it and this one (not the sample:
         # 5 cm along a ray this shallow is ~10 cm across the bed).
         t_cross = (top[k] - origin[2]) / ray[2]
@@ -236,6 +254,8 @@ class TargetMap:
             point, base = self.surface_point(point, heights)
         reach = math.dist(origin[:2], point)
         why.update(range_m=reach, xy=[round(float(point[0]), 2), round(float(point[1]), 2)], base_m=base)
+        if base > TARGET_MAX_BASE_M and not on_surface_top(heights, point):
+            return self.decide(drone, sim_t, 'too high on a wall for a target', **why)
         if not self.plausible_size(box, origin, point, width, base):
             return self.decide(drone, sim_t, 'wrong size for its range', **why)
         if reach > TARGET_MAX_RANGE_M:
