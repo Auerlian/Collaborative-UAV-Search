@@ -150,3 +150,24 @@ def test_two_incidents_do_not_keep_switching_the_assigned_check():
     assert drone.goal is goal
     assert drone.switch_to is None
     assert not drone.cancel_requested
+
+
+def test_a_waiting_drone_pulls_aside_once_then_gives_up_the_task():
+    # Seed 111, 4 Dec: with a spot free every recheck, a drone pulled aside 12 times in 45 s and kept its task.
+    runner, sim = fleet()
+    drone = runner.drones['drone1']
+    drone.goal = Goal('search-1', 'search', (4.0, 0.0), title='Search')
+    drone.points, drone.narrow, drone.single = [(4.0, 0.0)], [False], [False]
+    spots = []
+    with patch.object(runner, '_make_way'), \
+            patch.object(runner.map, 'waiting_spot', side_effect=lambda *a, **k: spots.append(1) or (0.0, -1.0)), \
+            patch.object(runner.map, 'risk_along', return_value={'speed': None, 'kinds': []}):
+        for t in (1.0, 3.0, 5.0, 7.0):
+            drone.yield_to = None                      # the pull-aside leg has finished
+            runner._wait_for(drone, 'drone2', t, sim.pose(drone.id), [(1.0, 0.0)])
+        assert len(spots) == 1 and drone.goal is not None, 'pulled aside once, then held'
+        drone.yield_to = None
+        runner._wait_for(drone, 'drone2', PASS_WAIT_S + 2.0, sim.pose(drone.id), [(1.0, 0.0)])
+    assert drone.goal is None, 'gave up the task after the wait limit'
+    assert not drone.yielded
+

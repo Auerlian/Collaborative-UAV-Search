@@ -165,6 +165,7 @@ class XDrone:
     altitude: float = ALTITUDE_M                      # ... and the height it flies it at
     leg_kinds: list = field(default_factory=list)
     yield_to: tuple | None = None
+    yielded: bool = False           # pulled aside once already while waiting for this passage
     sent_xy: tuple | None = None
     leg_start_xy: tuple | None = None
     climbing: bool = False          # the leg sent is a climb in place before a leg over low furniture
@@ -1485,14 +1486,6 @@ class ExploreRunner:
             drone.pass_wait = now
             self.note(f'{drone.id}: waiting for {blocker} to clear the route')
         drone.waiting_for = blocker
-        if drone.passage is None and (other.waiting_for != drone.id or not self._goes_first(drone, other)):
-            spot = self.map.waiting_spot(tuple(pose[0][:2]), keep_clear,
-                                         radius=YIELD_RADIUS_M, gap=PASS_APART_M)
-            if spot is not None:
-                drone.yield_to = spot
-                self.note(f'{drone.id}: yielding to {blocker} at a low-risk spot')
-                self._fly_leg(drone, now, pose, spot, None, DOOR_SPEED_MPS)
-                return
         # A teammate that is moving clears the way soon: wait longer for it (PASS_WAIT_MOVING_S). Run 2 Dec 03:24: two
         # drones took turns in a corridor, each dropping its task after 8 s while the other was still flying through
         # (11 of 12 drops). The 8 s switch stays for a teammate that is not moving.
@@ -1500,10 +1493,22 @@ class ExploreRunner:
         limit = PASS_WAIT_MOVING_S if moving else PASS_WAIT_S
         # A teammate is temporary traffic, not evidence that the route home is impassable.
         # Keep waiting and checking the route instead of spending a home failure and landing early.
+        # Checked before pulling aside: it used to come after, so a drone that found a spot every recheck pulled aside
+        # again and again and never gave up the task (seed 111, 4 Dec: 12 times in 45 s on one verify task).
         if now - drone.pass_wait > limit and drone.passage is None and drone.goal.kind != 'home':
-            drone.pass_wait, drone.waiting_for = None, None
+            drone.pass_wait, drone.waiting_for, drone.yielded = None, None, False
             self._fail_goal(drone, now, f'{blocker} is in the way')
             return
+        # Pull aside once per wait, then hold there.
+        if (drone.passage is None and not drone.yielded
+                and (other.waiting_for != drone.id or not self._goes_first(drone, other))):
+            spot = self.map.waiting_spot(tuple(pose[0][:2]), keep_clear,
+                                         radius=YIELD_RADIUS_M, gap=PASS_APART_M)
+            if spot is not None:
+                drone.yield_to, drone.yielded = spot, True
+                self.note(f'{drone.id}: yielding to {blocker} at a low-risk spot')
+                self._fly_leg(drone, now, pose, spot, None, DOOR_SPEED_MPS)
+                return
         drone.wait_until = now + YIELD_RECHECK_S
 
     def _make_way(self, idle, waiting, now, waiting_pose):
@@ -1590,7 +1595,7 @@ class ExploreRunner:
                 return
         if stretch is not None and drone.passage is None:
             drone.passage = stretch
-        drone.pass_wait, drone.waiting_for = None, None
+        drone.pass_wait, drone.waiting_for, drone.yielded = None, None, False
         yaw = drone.goal.yaw if drone.leg == len(drone.points) - 1 else None
         speed = DOOR_SPEED_MPS if drone.narrow[drone.leg] else self._speed(drone.goal.kind)
         self._fly_leg(drone, now, pose, point, yaw, speed)
@@ -1799,7 +1804,7 @@ class ExploreRunner:
     def _release(self, drone):
         drone.yield_to, drone.sent_xy = None, None
         drone.goal, drone.points, drone.narrow, drone.leg = None, [], [], 0
-        drone.single, drone.pass_wait, drone.waiting_for = [], None, None
+        drone.single, drone.pass_wait, drone.waiting_for, drone.yielded = [], None, None, False
         self._clear_passage(drone, self.transport.pose(drone.id))
         drone.in_flight, drone.hover_until = False, 0.0
         drone.cancel_requested, drone.cancelling_blocked = False, False
