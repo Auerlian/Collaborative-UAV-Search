@@ -251,3 +251,16 @@ def test_a_teammate_searching_in_the_way_moves_aside_for_a_verify():
         runner._make_way(mate, drone, 6.0, sim.pose(drone.id))
     assert mate.yield_to is None, 'a teammate verifying too keeps its place'
 
+
+def test_a_reservation_holds_only_the_part_of_the_passage_still_ahead():
+    # Live seed 131 hard, 5 Dec: drone1 had reserved a single-file stretch from (-6.15, 4.24) south and was 1.6-2.6 m
+    # down it, yet drone3 kept waiting for the stretch's start (0.5 m from its own route) and dropped five tasks.
+    runner, sim = fleet()
+    me, other = runner.drones['drone1'], runner.drones['drone2']
+    other.passage = (3, [(0.0, 0.0), (0.0, -2.0), (0.0, -4.0), (0.0, -8.0)])
+    other.last_xyz = (0.0, -3.0, 1.15)                       # already 3 m along it
+    behind = [(-3.0, 0.4), (3.0, 0.4)]                       # crosses the stretch's start
+    ahead = [(-3.0, -6.0), (3.0, -6.0)]                      # crosses where it is still going
+    assert runner._passage_clear(me, behind) is None, 'the part it has flown is free'
+    assert runner._passage_clear(me, ahead) == 'drone2', 'the part ahead is still held'
+    assert runner._passage_clear(me, [(-3.0, -3.2), (3.0, -3.2)]) == 'drone2', 'and where it is'

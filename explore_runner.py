@@ -1076,7 +1076,7 @@ class ExploreRunner:
         if drone.crashed or drone.done or drone.landed or not drone.airborne or drone.last_xyz is None:
             return []
         if drone.passage is not None:
-            return _samples(drone.passage[1])
+            return self._passage_ahead(drone) + [tuple(drone.last_xyz[:2])]
         return [tuple(drone.last_xyz[:2])]
 
     def _allocate(self, now, poses, ready, fields) -> bool:
@@ -1589,13 +1589,28 @@ class ExploreRunner:
             prev = tuple(drone.points[k])
         return None
 
+    @staticmethod
+    def _passage_ahead(drone) -> list:
+        """
+        The part of a drone's reserved passage still ahead of it: from the sample nearest where it is now. What it has
+        flown is free again (where it is still counts, in _passage_clear). The whole stretch used to stay reserved
+        until the drone left it, so a teammate waited for a point the reserving drone had passed 2-3 m before (live
+        seed 131 hard, 5 Dec: drone3 dropped five tasks in 70 s behind drone1's reservation).
+        """
+        samples = _samples(drone.passage[1])
+        if drone.last_xyz is None:
+            return samples
+        here = drone.last_xyz[:2]
+        k = min(range(len(samples)), key=lambda i: math.dist(samples[i], here))
+        return samples[k:]
+
     def _passage_clear(self, drone, line):
         """Find the teammate using this stretch, even if it is hovering between tasks."""
         mine = _samples(line)
         for other in self.drones.values():
             if other is drone or self._landed_on_ground(other):
                 continue
-            if other.passage is not None and _apart(mine, _samples(other.passage[1])) < PASS_APART_M:
+            if other.passage is not None and _apart(mine, self._passage_ahead(other)) < PASS_APART_M:
                 return other.id
             # A drone on the floor (landed, done or crashed) is under the flying height, not in the way: a drone that
             # landed at base blocked a teammate's route home for good (button test, 2 Dec).
@@ -1617,8 +1632,8 @@ class ExploreRunner:
         """Pull aside if there is a clear spot. Otherwise wait here and check again."""
         other = self.drones[blocker]
         reserved = (reason == 'passage' and other.passage is not None and checked_path
-                    and _apart(_samples(checked_path), _samples(other.passage[1])) < PASS_APART_M)
-        blocker_path = (list(other.passage[1]) if reserved else
+                    and _apart(_samples(checked_path), self._passage_ahead(other)) < PASS_APART_M)
+        blocker_path = (self._passage_ahead(other) if reserved else
                         [tuple(other.last_xyz[:2])] if reason == 'passage' and other.last_xyz is not None else
                         self._active_line(other))
         drone.wait_context = {'t': now, 'reason': reason, 'blocker': blocker,
@@ -1693,7 +1708,7 @@ class ExploreRunner:
 
     def _active_line(self, drone):
         if drone.passage is not None:
-            return _samples(drone.passage[1])
+            return self._passage_ahead(drone)
         if drone.in_flight and drone.sent_xy is not None and drone.last_xyz is not None:
             return _samples((drone.last_xyz[:2], drone.sent_xy))
         return [drone.last_xyz[:2]] if drone.last_xyz is not None else []
