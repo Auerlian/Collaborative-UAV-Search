@@ -72,7 +72,8 @@ NOTHING_LEFT_S = 20.0          # no goal for any drone this long (sim): everythi
 RECHECK_MAX_ATTEMPTS = 6       # bounded fleet-wide second look, including failed or blocked attempts
 RECHECK_LIMIT_S = 120.0        # simulation seconds; wait for a safe passage before changing a flight
 CHECK_STANDOFF_M = 1.5
-VERIFY_RANGE_M = (1.8, 3.2)    # a target sighted but not confirmed is looked at once from this close, facing it ...
+VERIFY_RANGE_M = (1.2, 1.8, 3.2)   # a target sighted but not confirmed is looked at once from this close, facing it
+                               # (from where it was seen most clearly, when that is close enough, _confirm_task) ...
 VERIFY_TRIES = 1               # ... and that one look decides it (target_map.VERIFY_CONFIRM_SIGHTINGS), as a person checks
 VERIFY_WAIT_S = 60.0           # a verify (or crash check) is never dropped for traffic: after this long waiting it tries
                                # another view of the same target (teammates' run, 5 Dec: dropped after 8-10 s, 3 times)
@@ -1373,26 +1374,33 @@ class ExploreRunner:
                     'from closer (no route to it yet)', frontier=tuple(f['xy']))
 
     def _confirm_task(self, drone, field, exclude):
-        """Go up to a sighted target and look at it once: a point VERIFY_RANGE_M away, facing it with line of sight on
-        the map (the nearest such point; it may be where it was first seen, if that was this close)."""
+        """Go up to a sighted target and look at it once, facing it with line of sight on the map: from where it was
+        seen most clearly (its 'best_view', within 1.0-3.5 m) if that point can be flown to, else the nearest point
+        VERIFY_RANGE_M away. A figure in a bath, seen at 0.90 from 1.67 m in passing, was hidden by the rim from a
+        point on the 1.8 m ring (live seed 131 hard, 5 Dec)."""
+        def usable(p, t):
+            c = self.map.cell(p)
+            return not (not self.map.inside(c) or not math.isfinite(field[0][c]) or exclude(p)
+                        or not self.map.safe()[c] or self.map.derived()['clearance'][c] < ex.VIEW_CLEARANCE_M
+                        or not self.targets.line_of_sight((p[0], p[1], ALTITUDE_M), t['xy'])
+                        or not self._seen_clear(p, t['xy']))
+
         best = None
         for t in self.targets.candidates():
             if self._claimed(f'confirm-{t["id"]}') or self.verify_tries.get(t['id'], 0) >= VERIFY_TRIES:
                 continue
-            for r in VERIFY_RANGE_M:
-                for k in range(16):
-                    a = k * math.pi / 8
-                    p = (t['xy'][0] + r * math.cos(a), t['xy'][1] + r * math.sin(a))
-                    c = self.map.cell(p)
-                    if (not self.map.inside(c) or not math.isfinite(field[0][c]) or exclude(p)
-                            or not self.map.safe()[c] or self.map.derived()['clearance'][c] < ex.VIEW_CLEARANCE_M
-                            or not self.targets.line_of_sight((p[0], p[1], ALTITUDE_M), t['xy'])
-                            or not self._seen_clear(p, t['xy'])):
-                        continue
-                    cost = field[0][c]
-                    if best is None or cost < best[0]:
-                        yaw = math.atan2(t['xy'][1] - p[1], t['xy'][0] - p[0])
-                        best = (cost, t, p, yaw)
+            seen = t.get('best_view')
+            if seen is not None and 1.0 <= math.dist(seen, t['xy']) <= 3.5 and usable(tuple(seen), t):
+                points = [tuple(seen)]
+            else:
+                points = [(t['xy'][0] + r * math.cos(k * math.pi / 8), t['xy'][1] + r * math.sin(k * math.pi / 8))
+                          for r in VERIFY_RANGE_M for k in range(16)]
+                points = [p for p in points if usable(p, t)]
+            for p in points:
+                cost = field[0][self.map.cell(p)]
+                if best is None or cost < best[0]:
+                    yaw = math.atan2(t['xy'][1] - p[1], t['xy'][0] - p[0])
+                    best = (cost, t, p, yaw)
         if best is None:
             return None
         cost, t, p, yaw = best

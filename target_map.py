@@ -293,6 +293,10 @@ class TargetMap:
         best['confidence'] = max(best['confidence'], conf)
         best['conf_sum'] += conf
         view = [float(origin[0]), float(origin[1])]
+        # Where it was seen most clearly from close by: a verify goes back there (a person walks back to where they saw
+        # it). From a point on a ring 1.8 m out, a figure standing in a bath was all behind the rim (5 Dec).
+        if reach <= 3.5 and conf > best.get('best_conf', 0.0):
+            best['best_view'], best['best_conf'] = view, conf
         if all(math.dist(v, view) >= VIEW_APART_M for v in best['views']):
             best['views'].append(view)
         if reach <= CONFIRM_RANGE_M:
@@ -341,7 +345,7 @@ class TargetMap:
 
     def summary(self) -> dict:
         confirmed = [t for t in self.targets if t['confirmed']]
-        hidden = ('views', 'conf_sum', 'close_views', 'close_conf', 'weight', 'verify_conf')
+        hidden = ('views', 'conf_sum', 'close_views', 'close_conf', 'weight', 'verify_conf', 'best_view')
         return {'total': len(self.truth),
                 'found': [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in t.items() if k not in hidden}
                           for t in confirmed],

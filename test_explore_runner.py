@@ -590,6 +590,20 @@ class VerifyTimingTest(unittest.TestCase):
         self.box(runner, 'drone2', 31.0, (2.3, 0.8, 1.15, 0.0), now=32.0)     # one clear frame (0.9)
         self.assertTrue(target['confirmed'] and runner._look_done(drone))
 
+    def test_a_verify_goes_back_to_where_the_target_was_seen_most_clearly(self):
+        # 5 Dec: a figure in a bath, seen at 0.90 from 1.67 m in passing, was behind the rim from the 1.8 m ring.
+        runner, target = self.setup()
+        self.assertIsNotNone(target.get('best_view'))
+        drone = runner.drones['drone2']
+        runner.verify_tries.clear()
+        runner.drones['drone1'].last_xyz = (5.0, 3.2, 1.15)              # the drone that saw it has flown on
+        runner.transport.pos['drone1'][:2] = [5.0, 3.2]
+        pose = runner.transport.pose('drone2')
+        field = runner.map.costs_from(pose[0][:2])
+        goal = runner._confirm_task(drone, field, runner._excluded(drone, 40.0))
+        self.assertIsNotNone(goal)
+        self.assertLess(math.dist(goal.xy, target['best_view']), 1e-6, (goal.xy, target['best_view']))
+
     def test_a_frame_taken_before_the_drone_reached_the_verify_point_does_not_count(self):
         runner, target = self.setup()
         for stamp in (8.0, 9.0):
