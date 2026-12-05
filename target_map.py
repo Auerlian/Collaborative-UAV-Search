@@ -20,8 +20,10 @@ CONFIRM_RANGE_M = 4.0          # only sightings this close count towards confirm
                                # sighting's error grows with the square of its range (1 degree of tilt: +-0.5 m at 4 m,
                                # +-1.6 m at 7 m). Further ones make a candidate to verify from close by: pilot runs
                                # seed 127 (4 Dec, twice) confirmed a second target 3 m from a real one.
-VERIFY_SURE_CONF = 0.8         # ... or one frame there this sure: a clear look close up (live seed 131 hard, 5 Dec: the
-                               # look got one frame, the target at 3.1 m at 0.88; lookalikes there scored 0.36-0.69)
+VERIFY_MIN_CONF = 0.75         # ... with this mean confidence (verify frames on 5 Dec, seed 131 hard and seed 127:
+                               # real targets 0.87-0.95, lookalikes 0.35-0.71; a lookalike passed a 0.6 mean, run e224b7)
+VERIFY_SURE_CONF = 0.85        # ... or one frame there this sure: a clear look close up (the look got one frame, the
+                               # target at 3.1 m at 0.88)
 VERIFY_CONFIRM_SIGHTINGS = 2   # with verify_confirms (the mission): a target is confirmed by this many detector frames
                                # at one verify point, close by and facing it (as a person checks: seen from afar, then
                                # walked up to and checked once). Sightings from anywhere else only make candidates.
@@ -237,7 +239,9 @@ class TargetMap:
         context: what the drone was doing (task, speed), kept with the decision (decide). heights: the drones' map's
         furniture tops (surface_point): a box whose ray meets one is a target standing on it, not on the floor
         beyond (generate_world's hard targets: on beds, in baths). verifying: the drone is at a verify point,
-        looking at a candidate (only these sightings confirm when verify_confirms).
+        looking at a candidate (only these sightings confirm when verify_confirms): True, or that candidate's id, when
+        a sighting of any other target in the frame is not that look's (run e224b7: a lookalike next to the candidate
+        being looked at was credited with the look and confirmed).
         """
         tilt = math.degrees(math.hypot(pose[4], pose[5])) if len(pose) >= 6 else None
         why = dict(context=context, conf=float(box.get('confidence', 0.0)), tilt_deg=tilt)
@@ -305,7 +309,7 @@ class TargetMap:
             close_views = best.setdefault('close_views', [])
             if all(math.dist(v, view) >= VIEW_APART_M for v in close_views):
                 close_views.append(view)
-            if verifying:
+            if verifying is True or (verifying and verifying == best['id']):
                 best['verify_sightings'] = best.get('verify_sightings', 0) + 1
                 best['verify_conf'] = best.get('verify_conf', 0.0) + conf
                 best['verify_best'] = max(best.get('verify_best', 0.0), conf)
@@ -313,7 +317,7 @@ class TargetMap:
             best['drones'].append(drone)
         if self.verify_confirms:
             vn = best.get('verify_sightings', 0)
-            ready = ((vn >= VERIFY_CONFIRM_SIGHTINGS and best['verify_conf'] / vn >= TARGET_MIN_CONF)
+            ready = ((vn >= VERIFY_CONFIRM_SIGHTINGS and best['verify_conf'] / vn >= VERIFY_MIN_CONF)
                      or best.get('verify_best', 0.0) >= VERIFY_SURE_CONF)
         else:
             close_n = best.get('close_sightings', 0)

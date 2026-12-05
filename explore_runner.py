@@ -292,7 +292,7 @@ class ExploreRunner:
             return
         if self.phase != 'search':          # all found (or nothing left): a sighting on the way home is not a 4th of 3
             return
-        # At a verify point, hovering and facing the candidate: these sightings confirm (one look, close by).
+        # At a verify point, hovering and facing the candidate: its sightings confirm (one look, close by).
         verifying = self._in_verify_look(uav, stamp, pose)
         context = {'job': drone.goal.kind if drone.goal else None, 'speed': round(drone.speed, 2)}
         if drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
@@ -339,25 +339,27 @@ class ExploreRunner:
             if not self.full_search and after >= self.targets_total and self.stopped_t is None:
                 self._all_found_at(self.now())
 
-    def _in_verify_look(self, uav, stamp, pose=None) -> bool:
+    def _in_verify_look(self, uav, stamp, pose=None):
         """
         The frame was taken during one of this drone's verify looks (by its own acquisition time, however late its
         result arrives), or up to VERIFY_LATE_S after it while the drone was still at its verify point. Without a
-        usable stamp: whether the drone is looking now.
+        usable stamp: whether the drone is looking now. Returns the id of the candidate looked at (only its sightings
+        count for the look), or None.
         """
         drone = self.drones[uav]
         if not (math.isfinite(stamp) and stamp > 0):
-            return bool(drone.goal is not None and drone.goal.kind == 'confirm' and drone.observing_since is not None)
+            looking = drone.goal is not None and drone.goal.kind == 'confirm' and drone.observing_since is not None
+            return drone.goal.target if looking else None
         t = stamp - self.t0
-        for start, end, _, point, _ in self.verify_looks.get(uav, ()):
+        for start, end, target, point, _ in reversed(self.verify_looks.get(uav, ())):
             if t < start - 0.2:
                 continue
             if end is None or t <= end:
-                return True
+                return target
             if (t <= end + VERIFY_LATE_S and pose is not None
                     and math.dist((float(pose[0]), float(pose[1])), point) <= VERIFY_NEAR_M):
-                return True
-        return False
+                return target
+        return None
 
     def _look_done(self, drone) -> bool:
         """A verify look ends early once its target is confirmed or VERIFY_FRAMES frames from the point are back."""

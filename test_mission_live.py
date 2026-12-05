@@ -193,10 +193,10 @@ class OneVerifyTest(unittest.TestCase):
         self.assertEqual(targets.summary()['found_count'], 0, 'only a verify look confirms')
         self.assertEqual(len(targets.candidates()), 1)
         verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)                    # one place, 2.4 m from it, facing it
-        hit = targets.add('drone2', 10.0, verify, self.box(verify, conf=0.7), 640, 480, verifying=True)
-        self.assertFalse(hit['confirmed'], 'one frame at 0.7 is not enough')
-        hit = targets.add('drone2', 10.4, verify, self.box(verify, conf=0.7), 640, 480, verifying=True)
-        self.assertTrue(hit['confirmed'], 'two frames at 0.7 are')
+        hit = targets.add('drone2', 10.0, verify, self.box(verify, conf=0.78), 640, 480, verifying=True)
+        self.assertFalse(hit['confirmed'], 'one frame at 0.78 is not enough')
+        hit = targets.add('drone2', 10.4, verify, self.box(verify, conf=0.78), 640, 480, verifying=True)
+        self.assertTrue(hit['confirmed'], 'two frames at 0.78 are')
         self.assertEqual(hit['found_by'], 'drone2')
         self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
 
@@ -206,6 +206,23 @@ class OneVerifyTest(unittest.TestCase):
         verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
         hit = targets.add('drone3', 10.0, verify, self.box(verify, conf=0.88), 640, 480, verifying=True)
         self.assertTrue(hit['confirmed'], 'one frame at 0.88, close and facing it (5 Dec: the look got one frame)')
+
+    def test_a_lookalike_scoring_like_run_e224b7_does_not_confirm(self):
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        for t, conf in enumerate((0.64, 0.71, 0.45)):              # its three verify frames (mean 0.60)
+            hit = targets.add('drone1', 10 + t, verify, self.box(verify, conf=conf), 640, 480, verifying=True)
+        self.assertFalse(hit['confirmed'])
+
+    def test_a_look_at_one_candidate_does_not_count_for_another(self):
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        sight(targets, 0, (-0.6, 2.0, 1.15, 0.05, 0.0, 0.0))                 # candidate 1 at (5, 2.2)
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        for t in range(3):
+            hit = targets.add('drone1', 10 + t, verify, self.box(verify, conf=0.9), 640, 480, verifying=99)
+        self.assertFalse(hit['confirmed'], 'the look was for candidate 99')
+        hit = targets.add('drone1', 20, verify, self.box(verify, conf=0.9), 640, 480, verifying=hit['id'])
+        self.assertTrue(hit['confirmed'])
 
     def test_a_verify_look_from_too_far_or_weak_does_not_confirm(self):
         targets = TargetMap(CAMERA, [], verify_confirms=True)
