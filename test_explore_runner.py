@@ -564,6 +564,32 @@ class VerifyTimingTest(unittest.TestCase):
             self.box(runner, 'drone2', stamp, (2.4, 0.9, 1.15, 0.0), now=19.0)
         self.assertTrue(target['confirmed'])
 
+    def test_a_look_waits_for_frames_not_seconds(self):
+        from explore_runner import Goal, VERIFY_FRAMES, VERIFY_LOOK_MAX_S
+        runner, target = self.setup()
+        drone = runner.drones['drone2']
+        drone.goal = Goal('confirm-x', 'confirm', (2.3, 0.8), 0.0, title='Verify target', target=target['id'])
+        runner._arrived(drone, 30.0)
+        self.assertEqual(drone.hover_until, 30.0 + VERIFY_LOOK_MAX_S)
+        here = (2.3, 0.8, 1.15, 0.0)
+        runner.clock = lambda: 40.0
+        for k in range(VERIFY_FRAMES - 1):                                   # empty frames from the point
+            runner.on_detections('drone2', 31.0 + k, here, [], 640, 480)
+        self.assertFalse(runner._look_done(drone), 'still waiting for frames, not for seconds')
+        runner.on_detections('drone2', 34.0, (3.9, 0.8, 1.15, 0.0), [], 640, 480)   # not at the point
+        self.assertFalse(runner._look_done(drone))
+        runner.on_detections('drone2', 35.0, here, [], 640, 480)
+        self.assertTrue(runner._look_done(drone), f'{VERIFY_FRAMES} frames from the point are back')
+
+    def test_a_look_ends_as_soon_as_its_target_is_confirmed(self):
+        from explore_runner import Goal
+        runner, target = self.setup()
+        drone = runner.drones['drone2']
+        drone.goal = Goal('confirm-x', 'confirm', (2.3, 0.8), 0.0, title='Verify target', target=target['id'])
+        runner._arrived(drone, 30.0)
+        self.box(runner, 'drone2', 31.0, (2.3, 0.8, 1.15, 0.0), now=32.0)     # one clear frame (0.9)
+        self.assertTrue(target['confirmed'] and runner._look_done(drone))
+
     def test_a_frame_taken_before_the_drone_reached_the_verify_point_does_not_count(self):
         runner, target = self.setup()
         for stamp in (8.0, 9.0):

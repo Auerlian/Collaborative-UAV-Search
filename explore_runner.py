@@ -78,8 +78,10 @@ VERIFY_WAIT_S = 60.0           # a verify (or crash check) is never dropped for 
                                # another view of the same target (teammates' run, 5 Dec: dropped after 8-10 s, 3 times)
 TARGET_MIN_VIEW_M2 = 2.0       # hunting targets: smaller views wait (Gazebo run 032640 spent minutes on 1-3 m^2 ones)
 OBSERVE_S = 3.0
-VERIFY_LOOK_S = 5.0            # a verify look lasts this long: the detector gives each drone about 1 frame a second
-                               # (3 frames/s shared by three cameras), and a confirmation takes 2
+VERIFY_FRAMES = 3              # a verify look lasts until the detector has returned this many frames taken at the point
+VERIFY_LOOK_MAX_S = 20.0       # ... or this long (sim); it ends at once when the target is confirmed. The detector runs
+                               # 3 frames/s of wall time across three cameras, about 0.2 frames per sim second each at
+                               # the sim's 0.2x: a 5 s look got 1 frame (live seed 131 hard, 5 Dec)
 VERIFY_LATE_S = 2.5            # frames taken this long after a look still count while the drone is at its verify point
 VERIFY_NEAR_M = 0.8            # ... (within this): the detector's frames come late and bunched (live seed 131 hard,
                                # 5 Dec: none in the 5 s look, three at 0.9 just after it, from the verify point)
@@ -250,7 +252,7 @@ class ExploreRunner:
         self.last_coverage_frame = {}  # per-UAV acquisition time; reject duplicate or old frames
         self.stall_mark, self.stall_since = None, 0.0    # (explored + searched m^2, found) and when it last grew
         self.verify_tries = {}                        # target id -> verification flights so far
-        self.verify_looks = {}                        # drone id -> [[start, end or None, target id, point]] (mission t)
+        self.verify_looks = {}                        # drone id -> [[start, end or None, target, point, frames]]
         self.verify_pending = []                      # [(target id, drone id, look end)]: judged VERIFY_LATE_S later
         self.verify_failed = {}                       # target id -> when its look was judged "not seen"
         self.verify_again = {}                        # target id -> extra looks given after it was sighted again
@@ -297,6 +299,8 @@ class ExploreRunner:
                 self.targets.decide(uav, stamp, 'drone localisation lost', context,
                                     conf=float(box.get('confidence', 0.0)))
             return
+        if pose is not None:
+            self._count_look_frame(uav, stamp, pose)
         if pose is None:                    # no navigation pose within target_map.POSE_MATCH_S of the image
             for box in boxes:
                 self.targets.decide(uav, stamp, 'no pose at the image time', context,
@@ -344,7 +348,7 @@ class ExploreRunner:
         if not (math.isfinite(stamp) and stamp > 0):
             return bool(drone.goal is not None and drone.goal.kind == 'confirm' and drone.observing_since is not None)
         t = stamp - self.t0
-        for start, end, _, point in self.verify_looks.get(uav, ()):
+        for start, end, _, point, _ in self.verify_looks.get(uav, ()):
             if t < start - 0.2:
                 continue
             if end is None or t <= end:
@@ -353,6 +357,25 @@ class ExploreRunner:
                     and math.dist((float(pose[0]), float(pose[1])), point) <= VERIFY_NEAR_M):
                 return True
         return False
+
+    def _look_done(self, drone) -> bool:
+        """A verify look ends early once its target is confirmed or VERIFY_FRAMES frames from the point are back."""
+        if drone.goal is None or drone.goal.kind != 'confirm' or drone.goal.target is None:
+            return False
+        if any(t['id'] == drone.goal.target and t['confirmed'] for t in self.targets.targets):
+            return True
+        look = next((lk for lk in self.verify_looks.get(drone.id, ()) if lk[1] is None), None)
+        return look is not None and look[4] >= VERIFY_FRAMES
+
+    def _count_look_frame(self, uav, stamp, pose):
+        """A detector frame (with boxes or none) taken at the point of this drone's open verify look."""
+        if pose is None or not (math.isfinite(stamp) and stamp > 0):
+            return
+        t = stamp - self.t0
+        for look in self.verify_looks.get(uav, ()):
+            if (look[1] is None and t >= look[0] - 0.2
+                    and math.dist((float(pose[0]), float(pose[1])), look[3]) <= VERIFY_NEAR_M):
+                look[4] += 1
 
     def _judge_verifies(self, now):
         """Looks whose late frames have had VERIFY_JUDGE_S to arrive: a candidate still not confirmed is written off."""
@@ -1503,7 +1526,7 @@ class ExploreRunner:
                 self._idle(drone, now, pose)
             return
         if drone.hover_until:
-            if now >= drone.hover_until:
+            if now >= drone.hover_until or self._look_done(drone):
                 self._goal_done(drone, now)
             return
         if drone.leg >= len(drone.points):
@@ -1996,9 +2019,9 @@ class ExploreRunner:
         if goal.kind in ('search', 'confirm', 'check'):
             drone.observing_since = now
             drone.hover_until = now + (DWELL_S if goal.kind == 'search' else
-                                       VERIFY_LOOK_S if goal.kind == 'confirm' else OBSERVE_S)
+                                       VERIFY_LOOK_MAX_S if goal.kind == 'confirm' else OBSERVE_S)
             if goal.kind == 'confirm' and goal.target is not None:
-                self.verify_looks.setdefault(drone.id, []).append([now, None, goal.target, tuple(goal.xy)])
+                self.verify_looks.setdefault(drone.id, []).append([now, None, goal.target, tuple(goal.xy), 0])
             return
         if goal.kind == 'explore':
             if goal.frontier is None:
