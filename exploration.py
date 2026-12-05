@@ -1542,7 +1542,7 @@ class ExploreMap:
         return [self.centre(c) for c in path[::every]]
 
     def best_view(self, field, claimed=(), exclude=None, speed: float = 0.5, dwell: float = 4.0,
-                  min_gain: float = MIN_GAIN_M2, only=None):
+                  min_gain: float = MIN_GAIN_M2, only=None, surfaces=None):
         """
         The viewpoint (xy, yaw, gain m2, cost m) that shows the most unsearched floor per second of flying and
         looking, among reachable cells on a VIEW_SPACING_M lattice. claimed: [(xy, yaw)] teammates' viewpoints,
@@ -1562,6 +1562,10 @@ class ExploreMap:
                 target &= only
                 surf_top[:] = False
                 surf_under[:] = False
+            if surfaces is not None:                 # one piece of furniture (feature_mask): its top and legroom only
+                target[:] = False
+                surf_top &= surfaces
+                surf_under &= surfaces
             for xy, yaw in claimed:
                 c = self.cell(xy)
                 k = int(round((yaw + math.pi) / (2 * math.pi) * CAM_YAWS)) % CAM_YAWS
@@ -1734,6 +1738,13 @@ class ExploreMap:
         (wall_evidence at or below GHOST_EVIDENCE): walls recorded where SLAM's pose was off. Drawing only."""
         return (self.occ & ~self.furniture & ~self.low & ~self.hanging & ~self.overhead
                 & (self.wall_evidence <= GHOST_EVIDENCE))
+
+    def feature_mask(self, feature_id: str):
+        """The cells of one of features()' pieces ('feature-N'), or None if the map has changed it away."""
+        with self.lock:
+            labels, kinds = self._feature_labels()
+            fid = int(feature_id.rsplit('-', 1)[1])
+            return (labels == fid) if fid in kinds else None
 
     def wall_map(self) -> np.ndarray:
         """Obstacle cells drawn as walls: tall columns, and anything within WALL_NEAR_M of one (doors' jambs, a wall's

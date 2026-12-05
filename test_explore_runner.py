@@ -465,6 +465,24 @@ class KidnapTest(unittest.TestCase):
                                                                                 'y2': 400, 'confidence': 0.9}], 640, 480)
         self.assertEqual(runner.targets.counts.get('drone localisation lost'), 1)
 
+class FurnitureTaskTest(unittest.TestCase):
+    def test_with_the_floor_searched_each_piece_of_furniture_is_a_task(self):
+        from test_task_allocation import surfaces_world
+        runner = ExploreRunner(['drone1'], Sim([], {'drone1': (3.4, 2.6)}), run_id='furniture', targets_total=1)
+        m = surfaces_world()
+        for x in np.arange(1.4, 4.0, 0.6):
+            for y in np.arange(1.8, 3.0, 0.6):
+                m.add_body((x, y), radius=0.6)
+        m.searched[:] = True                                 # every floor cell searched
+        runner.map = m
+        drone = runner.drones['drone1']
+        fields = {'drone1': m.costs_from((3.4, 2.6))}
+        tasks = runner._candidates([drone], fields, None, 10.0)
+        titles = sorted(t['title'] for t in tasks if t.get('feature'))
+        self.assertEqual(titles, ['Look under table 0.8 m', 'Search top of low furniture 0.6 m'], titles)
+        self.assertTrue(all(t['kind'] == 'search' and t['value'] >= 0.3 for t in tasks if t.get('feature')))
+
+
 def fly_more(runner, sim, dt):
     """One more step of fly() on the clock the runner already has."""
     t = runner.clock() + dt

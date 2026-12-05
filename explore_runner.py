@@ -88,6 +88,8 @@ UNREACHED_SHARE = 0.5          # a frontier with no route yet still counts this 
 EXPLORE_VALUE = 0.6            # an explore task is worth this share of the unseen floor behind it (m^2): what the drone
                                # sees well on the way; the rest becomes search work
 MAX_PATCHES = 12               # search patches scored per decision (the largest)
+MAX_FURNITURE_TASKS = 4        # pieces of furniture (map features) with the most unseen top or legroom scored per decision
+FURNITURE_MIN_M2 = 0.3         # ... at least this much of it unseen
 PATCH_MIN_GAIN_M2 = 0.3        # a patch's viewpoint must show at least this much of it
 KEEP_UNKNOWN_M2 = 1000.0       # the value given to a drone's own task that came with none
 FRAGMENT_MERGE_M = 2.5         # frontier fragments this close (goal to goal, chained) are one explore task
@@ -985,6 +987,30 @@ class ExploreRunner:
             space = layout.space_at(xy) if layout is not None else 0
             tasks.append({'id': tid, 'kind': 'search', 'goals': [xy], 'yaw': yaw, 'value': gain,
                           'room_searched': rooms.get(space, 0.0), 'title': f'Search {self._compass(xy)} floor'})
+        # Furniture (the map's features): its top and the floor under it are searched from views of their own, so
+        # what is on a bed or under a table is looked for as a task like any floor, not only from views chosen for
+        # floor (Search at more than one height, MAP_HEIGHTS_AND_PASSAGES.md).
+        pieces = [f for f in self.map.features() if f['kind'] != 'lamp'
+                  and f['top_unseen_m2'] + f['under_unseen_m2'] >= FURNITURE_MIN_M2]
+        for piece in sorted(pieces, key=lambda f: -(f['top_unseen_m2'] + f['under_unseen_m2']))[:MAX_FURNITURE_TASKS]:
+            mask = self.map.feature_mask(piece['id'])
+            field = next((fields[d.id] for d in drones if fields.get(d.id) is not None), None)
+            if mask is None or field is None:
+                continue
+            view = self.map.best_view(field, claimed=claimed, speed=ta.TRAVEL_MPS, dwell=DWELL_S,
+                                      min_gain=PATCH_MIN_GAIN_M2, surfaces=mask)
+            if view is None:
+                continue
+            xy, yaw, gain, _ = view
+            x, y = self.map.cell(xy) + self.map.k0
+            tid = f'search-{x}-{y}-{round(yaw, 2)}'
+            if tid in self.done_views or tid in held or any(t['id'] == tid for t in tasks):
+                continue
+            under = piece['under_unseen_m2'] > 0 and piece['under_unseen_m2'] >= piece['top_unseen_m2']
+            what = (f'Look under {piece["label"].lower()}' if under else f'Search top of {piece["label"].lower()}')
+            space = layout.space_at(xy) if layout is not None else 0
+            tasks.append({'id': tid, 'kind': 'search', 'goals': [xy], 'yaw': yaw, 'value': gain,
+                          'room_searched': rooms.get(space, 0.0), 'title': what, 'feature': piece['id']})
         ids = {t['id'] for t in tasks}
         for g in list(self.waiting_tasks.values()):     # tasks a drone gave up stay open to the fleet
             if g.id in ids or g.id in self.done_views or self._claimed(g.id):
