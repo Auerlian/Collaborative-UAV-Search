@@ -286,6 +286,20 @@ class SurfaceLayerTest(unittest.TestCase):
         self.assertTrue(m.searched_under[m.cell((2.5, 0.6))], 'from 2.4 m the line passes under the top')
         self.assertGreater(m.stats()['under_searched_m2'], 0.5)
 
+    def test_floor_beyond_a_table_is_seen_under_its_top(self):
+        m = surfaces_world()
+        m.add_body((2.5, 0.0), radius=0.3)                 # floor the drones have seen, behind the table
+        m.add_body((2.5, 3.0), radius=0.3)
+        behind = m.cell((2.5, 0.2))
+        self.assertTrue(m.derived()['free'][behind])
+        m.add_view((2.5, 3.0), -math.pi / 2)
+        self.assertTrue(m.searched[behind], 'the line passes under the table top (0.6 m underside)')
+        close = surfaces_world()
+        close.add_body((2.5, 0.0), radius=0.3)
+        close.add_body((2.5, 2.4), radius=0.3)
+        close.add_view((2.5, 2.4), -math.pi / 2)
+        self.assertFalse(close.searched[behind], 'from closer the line meets the table top: hidden')
+
     def test_a_drone_flying_higher_sees_a_bed_top_from_farther(self):
         low, high = surfaces_world(), surfaces_world()
         low.add_view((0.6, 3.1), -math.pi / 2)

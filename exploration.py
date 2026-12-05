@@ -609,7 +609,7 @@ class ExploreMap:
                 self._mark_surfaces(c, cam_z, yaw)
             k = int(round((yaw + math.pi) / (2 * math.pi) * 72)) % 72
             fi, fj, li, lj = self.footprints[k]
-            vis = self._visible(c, fi, fj, li, lj)
+            vis = self._visible(c, fi, fj, li, lj, cam_z)
             ci, cj = c[0] + fi[vis], c[1] + fj[vis]
             free = d['free'][ci, cj]
             before = int(self.searched[ci[free], cj[free]].sum())
@@ -641,15 +641,24 @@ class ExploreMap:
                 self.searched[ci[free], cj[free]] = True
             return int(self.searched.sum()) - before
 
-    def _visible(self, c, fi, fj, li, lj):
+    def _visible(self, c, fi, fj, li, lj, cam_z=SEARCH_HEIGHT_M):
+        """
+        Which floor cells of a footprint a camera at cell c, cam_z m up, has a line of sight to: the line falls from
+        cam_z to the floor, and an obstacle blocks it only where the line is within its span (derived span_lo to
+        span_hi, less SIGHT_TOL_M): over a bed and under a table's top it passes.
+        """
         shape = self.occ.shape
         ci, cj = c[0] + fi, c[1] + fj
         inside = (ci >= 0) & (ci < shape[0]) & (cj >= 0) & (cj < shape[1])
         si, sj = c[0] + li, c[1] + lj
         sin = (si >= 0) & (si < shape[0]) & (sj >= 0) & (sj < shape[1])
-        occ = self.derived()['occ']
+        d = self.derived()
+        t = np.linspace(0.15, 0.92, li.shape[1])                   # as _sector_offsets placed the samples
+        ray = np.broadcast_to(cam_z * (1.0 - t), li.shape)
         blocked = np.zeros(li.shape, bool)
-        blocked[sin] = occ[si[sin], sj[sin]]
+        lo, hi = d['span_lo'][si[sin], sj[sin]], d['span_hi'][si[sin], sj[sin]]
+        r = ray[sin]
+        blocked[sin] = (r < hi - SIGHT_TOL_M) & (r > lo - SIGHT_TOL_M)
         return inside & ~blocked.any(1)
 
     # ----- derived layers -----
@@ -680,8 +689,14 @@ class ExploreMap:
         near_unknown = ndimage.binary_dilation(open_unknown, structure=np.ones((3, 3), bool))
         frontier = free & near_unknown & (clearance >= CLEAR_MIN_M)
         unknown_clear = ndimage.distance_transform_edt(~open_unknown) * RES if open_unknown.any() else np.full(occ.shape, 99.0)
+        # What each obstacle blocks of a sight line to the floor (_visible): the heights between span_lo and span_hi.
+        # Walls, lamps and obstacles of unknown height block it at every height; furniture from the floor (or, raised,
+        # from its underside) to its top, so the floor beyond a bed or past a table's legs can be seen.
+        solid = occ & ((self.top <= 0) | self.tall | self.hanging)
+        span_lo = np.where(occ & ~solid & (self.under > 0), self.under, -np.inf).astype(np.float32)
+        span_hi = np.where(solid, np.inf, np.where(occ, self.top, -np.inf)).astype(np.float32)
         self._derived = {'free': free, 'clearance': clearance, 'frontier': frontier, 'unknown': unknown, 'occ': occ,
-                         'unknown_clear': unknown_clear, 'over': over}
+                         'unknown_clear': unknown_clear, 'over': over, 'span_lo': span_lo, 'span_hi': span_hi}
         return self._derived
 
     def frontiers(self) -> list:
