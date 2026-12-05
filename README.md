@@ -210,3 +210,25 @@ Verified in the existing Ubuntu / Jazzy / Harmonic VM: the vertical flight test
 passed for drone 0 in the one-drone setup and drone 2 in the three-drone setup.
 Camera images and lidar scans were received from all three drones. GUI operation
 and other imported drone models have not been checked in this starter.
+
+## Third-Party Attributions & Licenses
+
+First-party project code is licensed under `Apache-2.0` (with `ros2_ws/src/drone_slam_sim` under `MIT`), and file-level licensing across the repository is tracked via [`.reuse/dep5`](.reuse/dep5) and [`LICENSES/`](LICENSES/).
+
+The following upstream open-source repositories, libraries, and assets are used or vendored in this project:
+
+| Component | Location / Scope | Upstream Source | License |
+|---|---|---|---|
+| **FAST_LIO_ROS2** | `ros2_ws/src/FAST_LIO_ROS2/` | HKU-MARS Lab (`FAST_LIO_ROS2`, LOAM) | `GPL-2.0-only` *(see `LICENSE`; `package.xml` lists `BSD`)* |
+| **ikd-Tree** | `ros2_ws/src/FAST_LIO_ROS2/include/ikd-Tree/` | `hku-mars/ikd-Tree` | `GPL-2.0-only` |
+| **IKFoM_toolkit** | `ros2_ws/src/FAST_LIO_ROS2/include/IKFoM_toolkit/` | The University of Hong Kong (Dongjiao HE) | `BSD-3-Clause` |
+| **matplotlib-cpp** | `ros2_ws/src/FAST_LIO_ROS2/include/matplotlibcpp.h` | `lava/matplotlib-cpp` | `MIT` |
+| **Micro-XRCE-DDS-Agent** | `ros2_ws/src/Micro-XRCE-DDS-Agent/` | eProsima | `Apache-2.0` |
+| **px4_msgs** | `ros2_ws/src/px4_msgs/` | `PX4/px4_msgs` (`1.17.0`) | `BSD-3-Clause` |
+| **PX4-Autopilot** | External clone (`../PX4-Autopilot`, `v1.17.0`) & `models/x500_06`, `models/x500_base_06`, `models/gimbal_06` | `PX4/PX4-Autopilot` | `BSD-3-Clause` |
+| **Ultralytics YOLO** | Python runtime (`.venv-yolo`) | Ultralytics | `AGPL-3.0` |
+| **PyQt5** | Python GUI / tests (`mission_planner_handoff`) | Riverbank Computing | `GPL-3.0` |
+| **Poly Haven Props** | `models/props/` | [Poly Haven](https://polyhaven.com) (see [`models/props/CREDITS.md`](models/props/CREDITS.md)) | `CC0-1.0` |
+| **Gazebo Fuel Models** | Downloaded at runtime by Gazebo | OpenRobotics & GoogleResearch (see [`models/props/CREDITS.md`](models/props/CREDITS.md) and [`MA52_CV_LICENSES_AND_SOURCES.md`](mission_planner_handoff/docs/MA52_CV_LICENSES_AND_SOURCES.md)) | `CC-BY-4.0`, `CC0-1.0`, `CC-BY-NC-4.0` |
+
+Additional Python (`torch`, `torchvision`, `numpy`, `scipy`, `open3d`, `gtsam`, `opencv-python`, `scikit-optimize`, `matplotlib`, `pyyaml`, `playwright`, `Pillow`, etc.) and ROS 2 Jazzy / Gazebo Harmonic APT dependencies are documented in [`documentation/SETUP_REQUIREMENTS.md`](documentation/SETUP_REQUIREMENTS.md).
