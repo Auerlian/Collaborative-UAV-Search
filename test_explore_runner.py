@@ -547,13 +547,22 @@ class VerifyTimingTest(unittest.TestCase):
 
     def test_a_look_that_sees_nothing_is_written_off_only_after_the_late_frames(self):
         runner, target = self.setup()
-        runner._judge_verifies(16.0)
+        runner._judge_verifies(18.0)
         self.assertFalse(any('not counted' in n['note'] for n in runner.notes), 'still waiting for late frames')
-        runner._judge_verifies(15.0 + 2.6)
+        runner._judge_verifies(15.0 + 5.1)
         self.assertTrue(any('not seen in its verify look' in n['note'] for n in runner.notes))
         self.box(runner, 'drone1', 25.0, (2.0, 0.8, 1.15, 0.0))           # sighted again later
         self.assertEqual(runner.verify_tries.get(target['id']), 0, 'it gets another look')
         self.assertTrue(any('gets another look' in n['note'] for n in runner.notes))
+
+    def test_frames_just_after_the_look_count_only_at_the_verify_point(self):
+        # 5 Dec: no frames in the 5 s look, three at 0.9 just after it, from the verify point.
+        runner, target = self.setup()
+        self.box(runner, 'drone2', 16.0, (3.6, 0.8, 1.15, 0.0), now=19.0)     # 1.3 m on: moving away, not the look
+        self.assertFalse(target['confirmed'])
+        for stamp in (15.8, 16.9):                                            # still at the verify point
+            self.box(runner, 'drone2', stamp, (2.4, 0.9, 1.15, 0.0), now=19.0)
+        self.assertTrue(target['confirmed'])
 
     def test_a_frame_taken_before_the_drone_reached_the_verify_point_does_not_count(self):
         runner, target = self.setup()
