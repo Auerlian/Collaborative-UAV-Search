@@ -27,19 +27,70 @@ def write_csv(path, rows, columns):
         writer.writerows(rows)
 
 
+def geometry(world):
+    """run_scalability.world_geometry_sha256 for results recorded before it was kept (None without the world)."""
+    if not world.exists():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('rs', Path(__file__).with_name('run_scalability.py'))
+    rs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rs)
+    return rs.world_geometry_sha256(world)
+
+
+def overall(results):
+    """The whole-experiment figures the report quotes: success, targets located, deployments lost, false confirmations."""
+    done = [r for r in results if r['status'] not in ('interrupted', 'infrastructure_failure')]
+    targets = sum(r.get('target_total') or 0 for r in done)
+    deployed = sum(r['drones'] for r in done)
+    pct = lambda a, b: f'{100 * a / b:.1f}%' if b else '—'
+    success = sum(r['status'] == 'success' for r in done)
+    found = sum(r.get('matched_targets') or 0 for r in done)
+    lost = sum(r.get('drones_lost') or 0 for r in done)
+    false = sum(r.get('false_confirmations') or 0 for r in done)
+    return ['## Overall', '', f'Scored runs: {len(done)} (infrastructure failures and interrupted runs are not scored).',
+            f'Successful: {success} ({pct(success, len(done))}). Targets located: {found} of {targets} ({pct(found, targets)}).',
+            f'UAV deployments lost: {lost} of {deployed} ({pct(lost, deployed)}). False confirmations: {false}.']
+
+
+def comparison(results, earlier):
+    """Run-by-run before/after on the same seed and fleet size, checking the worlds are the same building."""
+    old = {}
+    for path in sorted((earlier / 'runs').glob('*/result.json')):
+        r = json.loads(path.read_text())
+        r['world'] = r.get('world_geometry_sha256') or geometry(earlier / 'worlds' / f"seed-{r['seed']}.sdf")
+        r.setdefault('false_confirmations', max(0, (r.get('confirmed_targets') or 0) - (r.get('matched_targets') or 0)))
+        old[(r['seed'], r['drones'])] = r
+    fmt = lambda r: ('—' if not r else f"{r['status']}, {r.get('matched_targets')}/{r.get('target_total')}"
+                     + (f", {r['time_all_targets_s']:.0f} s" if r.get('time_all_targets_s') else '')
+                     + f", lost {r.get('drones_lost') or 0}"
+                     + (f", {r['false_confirmations']} false" if r.get('false_confirmations') else ''))
+    lines = [f'## Compared with {earlier.name}', '', '| Seed | Drones | Before | After | Same world |', '|---:|---:|---|---|---|']
+    for r in sorted(results, key=lambda x: (x['seed'], x['drones'])):
+        before = old.get((r['seed'], r['drones']))
+        same = '—' if not before else ('yes' if before.get('world') == r['world'] else 'NO')
+        lines.append(f"| {r['seed']} | {r['drones']} | {fmt(before)} | {fmt(r)} | {same} |")
+    return lines
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--compare', type=Path, help='an earlier experiment folder to compare run by run (same seeds)')
     args = parser.parse_args()
     output = args.output.resolve()
     manifest = json.loads((output / 'manifest.json').read_text())
     results = [json.loads(p.read_text()) for p in sorted((output / 'runs').glob('*/result.json'))]
     for r in results:
+        r['world'] = r.get('world_geometry_sha256') or geometry(output / 'worlds' / f"seed-{r['seed']}.sdf")
+        if r.get('false_confirmations') is None and r.get('confirmed_targets') is not None:
+            r['false_confirmations'] = max(0, r['confirmed_targets'] - (r.get('matched_targets') or 0))
         r['fleet_operational'] = len(set(r.get('drones_operational') or [])) >= r['drones']
         r['valid_for_comparison'] = r['fleet_operational'] and r['status'] == 'success'
     fields = ['run_id','seed','drones','status','fleet_operational','valid_for_comparison','reason','target_total','confirmed_targets','matched_targets',
               'confirmation_times_s','time_all_targets_s','mission_time_s','wall_seconds','mission_wall_seconds',
-              'real_time_factor','drones_operational','drones_lost','collisions','distance_m','world_sha256','git_commit']
+              'real_time_factor','drones_operational','drones_lost','drones_crashed','localisation_lost','false_confirmations',
+              'collisions','distance_m','world_sha256','world_geometry_sha256','git_commit']
     write_csv(output/'runs.csv', results, fields)
     by = {(r['seed'], r['drones']): r for r in results}
     paired=[]
@@ -50,7 +101,7 @@ def main():
             row[f'd{n}_status'] = ('not_operational' if r.get('status') == 'success' and not r.get('fleet_operational')
                                    else r.get('status','not_run'))
             row[f'd{n}_time']=r.get('time_all_targets_s')
-            row[f'd{n}_world']=r.get('world_sha256')
+            row[f'd{n}_world']=r.get('world')
         paired.append(row)
     write_csv(output/'paired.csv', paired, ['seed']+[f'd{n}_{x}' for n in range(1,6) for x in ('status','time','world')])
     complete=[p for p in paired if all(p[f'd{n}_status']=='success' for n in range(1,6))
@@ -99,6 +150,9 @@ def main():
     for r in aggregates:
         fmt=lambda x: '—' if x is None else f'{x:.2f}'
         lines.append(f"| {r['drones']} | {r['runs']} | {r['successes']} | {fmt(r['mean_s'])} | {fmt(r['speedup'])} |")
+    lines += ['', *overall(results)]
+    if args.compare:
+        lines += ['', *comparison(results, args.compare.resolve())]
     (output/'report.md').write_text('\n'.join(lines)+'\n')
     try:
         import matplotlib
