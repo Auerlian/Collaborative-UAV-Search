@@ -114,6 +114,10 @@ UNKNOWN_MIN_CELLS = 60         # unknown pockets smaller than this (0.6 m^2) are
 FRONTIER_VISITED_M = 1.5       # a frontier a drone has already stood at is not offered again
 CAM_NEAR_M, CAM_FAR_M = 1.3, 4.0   # floor the camera sees from 1.15 m (mount pitched 20 deg down), usable range
 CAM_HALF_FOV = 0.55            # rad (the camera's 1.2 rad, less a margin at the edges)
+SEARCH_HEIGHT_M = 1.15         # the camera height CAM_NEAR_M/CAM_FAR_M hold for (room_mission.SEARCH_ALTITUDE_M)
+CAM_DEPRESSION = (math.atan2(SEARCH_HEIGHT_M, CAM_FAR_M), math.atan2(SEARCH_HEIGHT_M, CAM_NEAR_M))  # rad below level
+SIGHT_TOL_M = 0.1              # a sight line must pass this far over a top (or under an underside): OctoMap cells
+SIGHT_SAMPLES = 24             # points tested along a sight line to a furniture top or under a table
 CAM_YAWS = 16                  # viewpoint headings tried
 VIEW_SPACING_M = 0.6           # viewpoint candidates on this lattice
 VIEW_CLEARANCE_M = 0.45
@@ -527,11 +531,63 @@ class ExploreMap:
         raised = np.isfinite(low) & (low >= RAISED_UNDER_M)
         self.under[raised] = low[raised]
 
-    def add_view(self, xy, yaw, *, record_heading=False, mark_searched=True) -> int:
-        """Update estimated visible floor and, optionally, detector-frame heading evidence."""
+    def _surface_view(self, c, cam_z, yaw=None) -> tuple:
+        """
+        Furniture tops and floor under raised furniture that a camera at cell c, cam_z m above the floor, sees: facing
+        yaw (within CAM_HALF_FOV), or all round when yaw is None. Returns (i, j, bearing, is_top) of the cells seen.
+        A surface is in view when the camera looks down at it at an angle in CAM_DEPRESSION (the floor's 1.3-4.0 m
+        at 1.15 m) and its sight line clears every column on the way: walls and obstacles of unknown height block it,
+        furniture where the line passes between its underside (the floor, unless raised) and its top.
+        """
+        none = (np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0), np.empty(0, bool))
+        if not self.inside(c):
+            return none
+        r = int(math.ceil(CAM_FAR_M / RES))
+        i0, j0 = max(0, c[0] - r), max(0, c[1] - r)
+        i1, j1 = min(self.top.shape[0], c[0] + r + 1), min(self.top.shape[1], c[1] + r + 1)
+        top, under = self.top[i0:i1, j0:j1], self.under[i0:i1, j0:j1]
+        ti, tj = np.nonzero(top > 0)
+        ui, uj = np.nonzero(under > 0)
+        if not len(ti) and not len(ui):
+            return none
+        gi = np.concatenate([ti, ui]) + i0
+        gj = np.concatenate([tj, uj]) + j0
+        h = np.concatenate([top[ti, tj], np.zeros(len(ui), np.float32)]).astype(float)
+        is_top = np.concatenate([np.ones(len(ti), bool), np.zeros(len(ui), bool)])
+        dist = np.hypot(gi - c[0], gj - c[1]) * RES
+        bearing = np.arctan2(gj - c[1], gi - c[0])
+        drop = cam_z - h
+        near, far = drop / math.tan(CAM_DEPRESSION[1]), np.minimum(drop / math.tan(CAM_DEPRESSION[0]), CAM_FAR_M)
+        ok = (drop > SIGHT_TOL_M) & (dist >= near) & (dist <= far)
+        if yaw is not None:
+            ok &= np.abs((bearing - yaw + math.pi) % (2 * math.pi) - math.pi) <= CAM_HALF_FOV
+        gi, gj, h, is_top, bearing, drop = gi[ok], gj[ok], h[ok], is_top[ok], bearing[ok], drop[ok]
+        if not len(gi):
+            return none
+        t = np.linspace(0.1, 0.97, SIGHT_SAMPLES)[None, :]
+        si = np.rint(c[0] + (gi[:, None] - c[0]) * t).astype(np.int64)
+        sj = np.rint(c[1] + (gj[:, None] - c[1]) * t).astype(np.int64)
+        ray = cam_z - drop[:, None] * t                          # the sight line's height at each point
+        s_top, s_under = self.top[si, sj], self.under[si, sj]
+        present = (self.occ[si, sj] & ~self.ghost[si, sj]) | (s_top > 0)
+        solid = self.tall[si, sj] | self.hanging[si, sj] | (s_top <= 0)
+        blocked = present & (solid | ((ray < s_top - SIGHT_TOL_M) & (ray > s_under - SIGHT_TOL_M)))
+        seen = ~blocked.any(1)
+        return gi[seen], gj[seen], bearing[seen], is_top[seen]
+
+    def _mark_surfaces(self, c, cam_z, yaw) -> None:
+        si, sj, _, is_top = self._surface_view(c, cam_z, yaw)
+        self.searched_top[si[is_top], sj[is_top]] = True
+        self.searched_under[si[~is_top], sj[~is_top]] = True
+
+    def add_view(self, xy, yaw, *, record_heading=False, mark_searched=True, cam_z=SEARCH_HEIGHT_M) -> int:
+        """Update estimated visible floor (and furniture tops and floor under tables, seen from cam_z m) and,
+        optionally, detector-frame heading evidence."""
         with self.lock:
             d = self.derived()
             c = self.cell(xy)
+            if mark_searched:
+                self._mark_surfaces(c, cam_z, yaw)
             k = int(round((yaw + math.pi) / (2 * math.pi) * 72)) % 72
             fi, fj, li, lj = self.footprints[k]
             vis = self._visible(c, fi, fj, li, lj)
@@ -555,6 +611,7 @@ class ExploreMap:
             if not self.inside(c):
                 return 0
             d = self.derived()
+            self._mark_surfaces(c, SEARCH_HEIGHT_M, yaw)
             before = int(self.searched.sum())
             for prints, n in ((self.view_prints, CAM_YAWS), (self.footprints, 72)):
                 k = int(round((yaw + math.pi) / (2 * math.pi) * n)) % n

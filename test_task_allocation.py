@@ -1,4 +1,5 @@
 """Fleet task allocation (task_allocation.py) and the task generators it scores (exploration.ExploreMap)."""
+import math
 import unittest
 
 import numpy as np
@@ -219,9 +220,9 @@ class OverflyTest(unittest.TestCase):
             self.assertTrue(m.derived()['occ'][m.cell((3.0, 1.5))], why)
 
 
-def surfaces_world(lamp=False):
+def surfaces_world(lamp=False, screen=False):
     """A floor with a bed (sides mapped from 0.3 m, top 0.6 m), a table (only its top at 0.7 m: legroom under it), a
-    wall and, optionally, a lamp over the table."""
+    wall and, optionally, a lamp over the table or a full-height screen at x = 1.5 beside the bed."""
     cells = floor(-1.1, 4.2, -1.1, 3.2)
     for x in np.arange(0.1, 1.2, 0.2):
         for y in np.arange(0.1, 2.0, 0.2):
@@ -233,6 +234,8 @@ def surfaces_world(lamp=False):
                 cells += column(x, y, (1.9,))
     for y in np.arange(-0.9, 3.0, 0.2):
         cells += column(-0.9, y, FULL)                  # a wall
+        if screen and 0.0 < y < 2.0:
+            cells += column(1.5, y, FULL)
     m = ex.ExploreMap()
     m.set_occupied(cells)
     return m
@@ -258,6 +261,34 @@ class SurfaceLayerTest(unittest.TestCase):
         table = m.cell((2.5, 0.9))
         self.assertAlmostEqual(float(m.under[table]), 0.6, places=5)
         self.assertAlmostEqual(float(m.top[table]), 0.8, places=5)
+
+    def test_a_bed_top_is_seen_from_above_in_range_and_not_through_a_wall(self):
+        m = surfaces_world()
+        m.add_view((0.6, 2.9), -math.pi / 2)            # looking along -y down at the bed
+        self.assertTrue(m.searched_top[m.cell((0.6, 1.5))])
+        self.assertFalse(m.searched_top[m.cell((0.6, 0.2))], 'beyond the camera\'s view at a 0.55 m drop')
+        self.assertFalse(m.searched_top[m.cell((2.5, 0.9))], 'the table is out of the camera\'s field of view')
+        self.assertFalse(m.searched[m.cell((0.6, 1.5))], 'the floor layer is unchanged: the bed is not floor')
+        for screen, seen in ((False, True), (True, False)):
+            m = surfaces_world(screen=screen)
+            m.add_view((2.0, 1.0), math.pi)
+            self.assertEqual(bool(m.searched_top[m.cell((0.9, 1.0))]), seen, f'screen {screen}')
+
+    def test_the_floor_under_a_table_is_seen_from_afar_and_hidden_by_its_top_close_up(self):
+        m = surfaces_world()
+        m.add_view((2.5, 2.0), -math.pi / 2)
+        self.assertFalse(m.searched_under[m.cell((2.5, 0.6))], 'close up the table top hides it')
+        m.add_view((2.5, 3.0), -math.pi / 2)
+        self.assertTrue(m.searched_under[m.cell((2.5, 0.6))], 'from 2.4 m the line passes under the top')
+        self.assertGreater(m.stats()['under_searched_m2'], 0.5)
+
+    def test_a_drone_flying_higher_sees_a_bed_top_from_farther(self):
+        low, high = surfaces_world(), surfaces_world()
+        low.add_view((0.6, 3.1), -math.pi / 2)
+        high.add_view((0.6, 3.1), -math.pi / 2, cam_z=1.6)
+        far = low.cell((0.6, 0.6))
+        self.assertFalse(low.searched_top[far])
+        self.assertTrue(high.searched_top[far])
 
 
 class GeneratorTest(unittest.TestCase):

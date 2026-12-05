@@ -517,7 +517,7 @@ class ExploreRunner:
             fresh = (self.transport.camera_age(drone.id) <= CAMERA_FRESH_S
                      if hasattr(self.transport, 'camera_age') else True)
             if fresh and drone.speed <= COVER_MAX_SPEED_MPS and 0.8 <= float(xyz[2]) <= 1.6:
-                self.map.add_view(xyz[:2], yaw_of(quat))
+                self.map.add_view(xyz[:2], yaw_of(quat), cam_z=float(xyz[2]))
 
     def _speed(self, kind):
         return HOME_SPEED_MPS if kind == 'home' else SEARCH_SPEED_MPS
