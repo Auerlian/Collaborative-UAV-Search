@@ -372,7 +372,9 @@ class MissionNode(Node):
             self.announced = True
             t = summary['targets']
             self.get_logger().info(f'MISSION FINISHED: {t["found_count"]} of {t["total"]} targets found, '
-                                   f'{summary["explore"]["searched_m2"]} m^2 searched. '
+                                   f'{summary["explore"]["searched_m2"]} m^2 searched, '
+                                   f'{summary["explore"].get("tops_searched_m2", 0)} m^2 of furniture tops and '
+                                   f'{summary["explore"].get("under_searched_m2", 0)} m^2 under tables. '
                                    'Stop the launch to end the simulation.')
 
 

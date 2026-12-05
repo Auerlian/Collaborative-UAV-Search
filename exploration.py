@@ -1645,7 +1645,13 @@ class ExploreMap:
                 rank[r['kind'] == k] = lvl * 10 + (10 - k)
             top = rank[:h, :w].reshape(h // step, step, w // step, step).max(axis=(1, 3))
             kind = np.where(top > 0, 10 - top % 10, 0)
+            # Furniture surfaces (tops, floor under tables): 1 searched, 2 not yet (a coarse cell shows the worse).
+            surf = np.zeros(self.occ.shape, np.uint8)
+            surf[((self.top > 0) & self.searched_top) | ((self.under > 0) & self.searched_under)] = 1
+            surf[((self.top > 0) & ~self.searched_top) | ((self.under > 0) & ~self.searched_under)] = 2
+            surf = surf[:h, :w].reshape(h // step, step, w // step, step).max(axis=(1, 3))
             return {'origin': [float(self.k0[0] * RES), float(self.k0[1] * RES)], 'res': RES * step,
+                    'surfaces': ''.join(map(str, surf.ravel().tolist())),
                     'shape': list(coarse.shape), 'codes': ''.join(map(str, coarse.ravel().tolist())),
                     'risk': ''.join(map(str, level.ravel().tolist())), 'kind': ''.join(map(str, kind.ravel().tolist())),
                     'kinds': {str(k): v for k, v in RISK_KINDS.items()},

@@ -314,6 +314,17 @@ class SurfaceLayerTest(unittest.TestCase):
         self.assertTrue(again is None or math.dist(again[0], xy) > 0.1 or abs(again[1] - yaw) > 0.1)
 
 
+    def test_mission_control_gets_the_furniture_layer(self):
+        m = surfaces_world()
+        m.add_view((0.6, 2.9), -math.pi / 2)
+        snap = m.snapshot()
+        self.assertEqual(len(snap['surfaces']), len(snap['codes']))
+        self.assertTrue({'1', '2'} <= set(snap['surfaces']), 'some furniture seen, some not')
+        for k, ch in enumerate(snap['surfaces']):
+            if ch != '0':
+                self.assertEqual(snap['codes'][k], '4', 'drawn only over obstacles')
+
+
 class GeneratorTest(unittest.TestCase):
     def test_scraps_and_strips_left_after_a_search_are_not_search_tasks(self):
         def nearly_all(m):

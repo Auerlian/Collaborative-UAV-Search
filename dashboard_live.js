@@ -1049,11 +1049,13 @@
       const T = this.topDown(c) || this.topDownOf(c, [e.origin[0], e.origin[1], e.origin[0] + e.shape[0] * e.res, e.origin[1] + e.shape[1] * e.res]);
       const ctx = c.ctx; const [nx, ny] = e.shape; const cell = Math.max(1, e.res * T.s);
       const colours = {1: '#2f63d8', 2: '#36b34a', 3: '#ffc83d', 4: '#e6ebf7'};
+      const surfaceColours = {1: '#9ad8a3', 2: '#a9b9e6'};
       for (let i = 0; i < nx; i++) {
         for (let j = 0; j < ny; j++) {
           const code = e.codes.charCodeAt(i * ny + j) - 48;
           if (!code) continue;
-          ctx.fillStyle = colours[code];
+          const surface = e.surfaces ? e.surfaces.charCodeAt(i * ny + j) - 48 : 0;   // furniture top or under a table
+          ctx.fillStyle = code === 4 && surface ? surfaceColours[surface] : colours[code];
           ctx.fillRect(T.x(e.origin[0] + i * e.res), T.y(e.origin[1] + (j + 1) * e.res), cell + 0.5, cell + 0.5);
         }
       }
@@ -1067,7 +1069,8 @@
       for (const t of (s.targets || {}).found || []) this.star(ctx, T.x(t.xy[0]), T.y(t.xy[1]), 7 * c.ratio, t.found_by ? colorOf(this.world, t.found_by) : '#ffd166');
       this.drones(c, T, {});
       const ex = s.explore || {};
-      this.legend(c.panel, [['#36b34a', 'Estimated searched'], ['#2f63d8', 'Unsearched'], ['#ffc83d', 'Frontier'], ['#e6ebf7', 'Obstacle'], [null, 'Dashed: direct to goal']],
+      this.legend(c.panel, [['#36b34a', 'Estimated searched'], ['#2f63d8', 'Unsearched'], ['#ffc83d', 'Frontier'], ['#e6ebf7', 'Obstacle'],
+        ['#9ad8a3', 'Furniture top or under: seen'], ['#a9b9e6', 'Furniture top or under: not seen'], [null, 'Dashed: direct to goal']],
         ['Frontiers', String(s.frontiers ?? '—')]);
     },
     topDownOf(c, b) {
