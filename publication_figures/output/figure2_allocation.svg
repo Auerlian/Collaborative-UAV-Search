@@ -1,0 +1,338 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="252pt" height="259.2pt" viewBox="0 0 252 259.2" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-04T18:39:35.231087</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.9.4, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 259.2
+L 252 259.2
+L 252 0
+L 0 0
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="text_1">
+    <text style="font: 700 7px 'Times New Roman', serif; text-anchor: start" x="12.253211" y="28.711385" transform="rotate(-0 12.253211 28.711385)">Exploration</text>
+   </g>
+   <g id="text_2">
+    <!-- $W_E=2(3\,\mathrm{m})\sum_f L_f q_f$ -->
+    <g transform="translate(12.253211 52.150154)">
+     <text>
+      <tspan style="font: oblique 6.1px 'DejaVu Sans'" x="0 41.528749 46.614644" y="-0.8906250000000009">WLq</tspan>
+      <tspan style="font: oblique 4.27px 'DejaVu Sans'" x="6.056213 37.981874 44.941164 50.502583" y="0.09374999999999911 5.071874999999999 0.09374999999999911 0.09374999999999911">Efff</tspan>
+      <tspan style="font: 6.1px 'DejaVu Sans'" x="10.122571 16.447949 20.344861 22.734448 27.625795 33.592287" y="-0.8906250000000009">=2(3m)</tspan>
+      <tspan style="font: 6.1px 'DejaVu Sans Display'" x="35.981874" y="-0.890625">∑</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_3">
+    <text style="font: 700 7px 'Times New Roman', serif; text-anchor: start" x="12.253211" y="79.665231" transform="rotate(-0 12.253211 79.665231)">Search</text>
+   </g>
+   <g id="text_4">
+    <!-- $W_S=\max(0,A_{free}-A_{searched})$ -->
+    <g transform="translate(12.253211 103.104)">
+     <text>
+      <tspan style="font: oblique 5.8px 'DejaVu Sans'" x="0 36.839966 56.0203" y="-0.453125">WAA</tspan>
+      <tspan style="font: oblique 4.06px 'DejaVu Sans'" x="5.685425 40.773438 42.190442 43.845251 46.32157 59.953772 62.050781 64.5271 66.993591 68.648401 70.861365 73.412366 75.888684" y="0.53125">Sfreesearched</tspan>
+      <tspan style="font: 5.8px 'DejaVu Sans'" x="9.524658 15.462769 21.063965 24.587524 27.990356 30.233643 33.891968 50.08219 78.607678" y="-0.453125">=max(0,−)</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_5">
+    <text style="font: 7.3px 'Times New Roman', serif; text-anchor: start" x="10.08" y="7.368" transform="rotate(-0 10.08 7.368)">(a) Estimate work</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_2">
+    <path d="M 142.645872 55.207385
+L 154.598532 55.207385
+L 154.598532 42.978462
+L 142.645872 42.978462
+z
+" clip-path="url(#pe229e5859b)" style="fill: #5b8fc1; stroke: #000000; stroke-width: 0.4; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 142.645872 77.627077
+L 154.598532 77.627077
+L 154.598532 65.398154
+L 142.645872 65.398154
+z
+" clip-path="url(#pe229e5859b)" style="fill: #7bb9a1; stroke: #000000; stroke-width: 0.4; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 142.645872 100.046769
+L 154.598532 100.046769
+L 154.598532 87.817846
+L 142.645872 87.817846
+z
+" clip-path="url(#pe229e5859b)" style="fill: #d99569; stroke: #000000; stroke-width: 0.4; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_6">
+    <!-- $p_E=W_E/(W_E+W_S)$ -->
+    <g transform="translate(141.559266 28.711385)">
+     <text>
+      <tspan style="font: oblique 6.2px 'DejaVu Sans'" x="0 14.567749 28.219971 45.000244" y="-0.453125">pWWW</tspan>
+      <tspan style="font: oblique 4.34px 'DejaVu Sans'" x="3.967285 20.747559 34.39978 51.180054" y="0.53125">EEES</tspan>
+      <tspan style="font: 6.2px 'DejaVu Sans'" x="8.113281 23.675903 25.781616 38.545776 54.121216" y="-0.453125">=/(+)</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_7">
+    <text style="font: 7px 'Times New Roman', serif; text-anchor: start" x="160.03156" y="50.774564" transform="rotate(-0 160.03156 50.774564)">Explorer</text>
+   </g>
+   <g id="text_8">
+    <text style="font: 7px 'Times New Roman', serif; text-anchor: start" x="160.03156" y="73.194256" transform="rotate(-0 160.03156 73.194256)">Standard</text>
+   </g>
+   <g id="text_9">
+    <text style="font: 7px 'Times New Roman', serif; text-anchor: start" x="160.03156" y="95.613948" transform="rotate(-0 160.03156 95.613948)">Searcher</text>
+   </g>
+   <g id="text_10">
+    <text style="font: 7.3px 'Times New Roman', serif; text-anchor: start" x="138.29945" y="7.368" transform="rotate(-0 138.29945 7.368)">(b) Distribute roles</text>
+   </g>
+  </g>
+  <g id="axes_3">
+   <g id="patch_5">
+    <path d="M 30.725505 210.107077
+L 52.457615 210.107077
+L 52.457615 193.801846
+L 30.725505 193.801846
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #edf3ee; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 52.457615 210.107077
+L 74.189725 210.107077
+L 74.189725 193.801846
+L 52.457615 193.801846
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #ffffff; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 74.189725 210.107077
+L 95.921835 210.107077
+L 95.921835 193.801846
+L 74.189725 193.801846
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #ffffff; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 30.725505 226.412308
+L 52.457615 226.412308
+L 52.457615 210.107077
+L 30.725505 210.107077
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #ffffff; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 52.457615 226.412308
+L 74.189725 226.412308
+L 74.189725 210.107077
+L 52.457615 210.107077
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #edf3ee; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 74.189725 226.412308
+L 95.921835 226.412308
+L 95.921835 210.107077
+L 74.189725 210.107077
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #ffffff; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 30.725505 242.717538
+L 52.457615 242.717538
+L 52.457615 226.412308
+L 30.725505 226.412308
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #ffffff; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 52.457615 242.717538
+L 74.189725 242.717538
+L 74.189725 226.412308
+L 52.457615 226.412308
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #ffffff; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 74.189725 242.717538
+L 95.921835 242.717538
+L 95.921835 226.412308
+L 74.189725 226.412308
+z
+" clip-path="url(#p7f402e3ba1)" style="fill: #edf3ee; stroke: #000000; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_11">
+    <!-- $U_{ij}=\frac{V_j\prod_k F_{ijk}}{D_{ij}/v_{ref}+T_j}$ -->
+    <g transform="translate(12.253211 168.324923)">
+     <text>
+      <tspan style="font: oblique 6.1px 'DejaVu Sans'" x="0" y="-0.9121875000000017">U</tspan>
+      <tspan style="font: oblique 4.27px 'DejaVu Sans'" x="4.483093 5.674298 14.548242 18.548242 21.07675 26.083056 33.128974" y="0.0721874999999983 0.0721874999999983 1.419062499999999 -7.723437500000001 1.419062499999999 -7.723437500000001 1.419062499999999">ijDVvFT</tspan>
+      <tspan style="font: 6.1px 'DejaVu Sans'" x="8.222864" y="-0.9121875000000017">=</tspan>
+      <tspan style="font: oblique 2.989px 'DejaVu Sans'" x="17.849701 18.683544 21.481244 23.429931 23.61408 24.847992 26.694464 28.549206 29.383049 30.216893 35.74795" y="2.1081249999999976 2.1081249999999976 -7.034375000000001 -3.549687500000001 2.1081249999999976 2.1081249999999976 2.1081249999999976 -7.034375000000001 -7.034375000000001 -7.034375000000001 2.1081249999999976">ijjkrefijkj</tspan>
+      <tspan style="font: 4.27px 'DejaVu Sans Display'" x="22.429931" y="-7.7234375">∏</tspan>
+      <tspan style="font: 4.27px 'DejaVu Sans'" x="19.632231 28.701209" y="1.419062499999999">/+</tspan>
+     </text>
+     <rect x="14.548242" y="-3.024688" width="22.148395" height="0.38125"/>
+    </g>
+   </g>
+   <g id="text_12">
+    <text style="font: 6px 'Times New Roman', serif; text-anchor: start" x="18.772844" y="203.395868" transform="rotate(-0 18.772844 203.395868)">D1</text>
+   </g>
+   <g id="text_13">
+    <!-- $u_{11}$ -->
+    <g transform="translate(36.91156 203.395868)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">11</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_14">
+    <!-- $u_{12}$ -->
+    <g transform="translate(58.64367 203.395868)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">12</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_15">
+    <!-- $u_{13}$ -->
+    <g transform="translate(80.37578 203.395868)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">13</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_16">
+    <text style="font: 6px 'Times New Roman', serif; text-anchor: start" x="18.772844" y="219.701099" transform="rotate(-0 18.772844 219.701099)">D2</text>
+   </g>
+   <g id="text_17">
+    <!-- $u_{21}$ -->
+    <g transform="translate(36.91156 219.701099)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">21</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_18">
+    <!-- $u_{22}$ -->
+    <g transform="translate(58.64367 219.701099)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">22</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_19">
+    <!-- $u_{23}$ -->
+    <g transform="translate(80.37578 219.701099)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">23</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_20">
+    <text style="font: 6px 'Times New Roman', serif; text-anchor: start" x="18.772844" y="236.006329" transform="rotate(-0 18.772844 236.006329)">D3</text>
+   </g>
+   <g id="text_21">
+    <!-- $u_{31}$ -->
+    <g transform="translate(36.91156 236.006329)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">31</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_22">
+    <!-- $u_{32}$ -->
+    <g transform="translate(58.64367 236.006329)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">32</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_23">
+    <!-- $u_{33}$ -->
+    <g transform="translate(80.37578 236.006329)">
+     <text>
+      <tspan style="font: oblique 6px 'DejaVu Sans'" x="0" y="-0.71875">u</tspan>
+      <tspan style="font: 4.2px 'DejaVu Sans'" x="3.802734 6.474902" y="0.265625">33</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_24">
+    <text style="font: 6px 'Times New Roman', serif; text-anchor: middle" x="41.59156" y="191.763692" transform="rotate(-0 41.59156 191.763692)">T1</text>
+   </g>
+   <g id="text_25">
+    <text style="font: 6px 'Times New Roman', serif; text-anchor: middle" x="63.32367" y="191.763692" transform="rotate(-0 63.32367 191.763692)">T2</text>
+   </g>
+   <g id="text_26">
+    <text style="font: 6px 'Times New Roman', serif; text-anchor: middle" x="85.05578" y="191.763692" transform="rotate(-0 85.05578 191.763692)">T3</text>
+   </g>
+   <g id="text_27">
+    <text style="font: 7.3px 'Times New Roman', serif; text-anchor: start" x="10.08" y="143.924308" transform="rotate(-0 10.08 143.924308)">(c) Score candidate pairs</text>
+   </g>
+  </g>
+  <g id="axes_4">
+   <g id="text_28">
+    <text style="font: 6.7px 'Times New Roman', serif; text-anchor: start" x="140.472661" y="165.267692" transform="rotate(-0 140.472661 165.267692)">Maximise total utility</text>
+   </g>
+   <g id="text_29">
+    <!-- $\max\;\sum_{ij}U_{ij}x_{ij}$ -->
+    <g transform="translate(140.472661 185.649231)">
+     <text>
+      <tspan style="font: 6.6px 'DejaVu Sans'" x="0 6.453552 10.513306" y="-0.875">max</tspan>
+      <tspan style="font: 6.6px 'DejaVu Sans Display'" x="16.226628" y="-0.875">∑</tspan>
+      <tspan style="font: oblique 4.62px 'DejaVu Sans'" x="18.226628 19.515074 27.075688 28.364134 33.76464 35.053086" y="5.987499999999999 5.987499999999999 0.2734375 0.2734375 0.2734375 0.2734375">ijijij</tspan>
+      <tspan style="font: oblique 6.6px 'DejaVu Sans'" x="22.226628 29.843986" y="-0.875">Ux</tspan>
+     </text>
+    </g>
+   </g>
+   <g id="text_30">
+    <text style="font: 6.1px 'Times New Roman', serif; text-anchor: start" x="140.472661" y="206.030769" transform="rotate(-0 140.472661 206.030769)">At most one per UAV and task</text>
+   </g>
+   <g id="text_31">
+    <text style="font: 6.1px 'Times New Roman', serif; text-anchor: start" x="140.472661" y="225.393231" transform="rotate(-0 140.472661 225.393231)">Then check goal spacing</text>
+   </g>
+   <g id="text_32">
+    <text style="font: 5.7px 'Times New Roman', serif; text-anchor: start" x="140.472661" y="244.755692" transform="rotate(-0 140.472661 244.755692)">Checks / confirmations: priority pass</text>
+   </g>
+   <g id="text_33">
+    <text style="font: 7.3px 'Times New Roman', serif; text-anchor: start" x="138.29945" y="143.924308" transform="rotate(-0 138.29945 143.924308)">(d) Assign ordinary tasks</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pe229e5859b">
+   <rect x="138.29945" y="10.368" width="108.66055" height="101.907692"/>
+  </clipPath>
+  <clipPath id="p7f402e3ba1">
+   <rect x="10.08" y="146.924308" width="108.66055" height="101.907692"/>
+  </clipPath>
+ </defs>
+</svg>

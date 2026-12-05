@@ -136,6 +136,8 @@ def _launch_setup(context):
     drone1_spawn = _parse_xyzyaw(context, 'drone1_spawn')
     drone2_spawn = _parse_xyzyaw(context, 'drone2_spawn')
     drone3_spawn = _parse_xyzyaw(context, 'drone3_spawn')
+    drone4_spawn = _parse_xyzyaw(context, 'drone4_spawn')
+    drone5_spawn = _parse_xyzyaw(context, 'drone5_spawn')
 
     fastlio_config = os.path.join(
         get_package_share_directory('fast_lio'),
@@ -201,6 +203,8 @@ def _launch_setup(context):
                     'drone1_spawn': drone1_spawn,
                     'drone2_spawn': drone2_spawn,
                     'drone3_spawn': drone3_spawn,
+                    'drone4_spawn': drone4_spawn,
+                    'drone5_spawn': drone5_spawn,
                 },
             ],
         )
@@ -286,6 +290,8 @@ def generate_launch_description():
             default_value='10.0,17.320508,0.0,0.0',
             description='Initial [x,y,z,yaw] (m, rad) of drone3 relative to map frame',
         ),
+        DeclareLaunchArgument('drone4_spawn', default_value='0.0,0.0,0.0,0.0'),
+        DeclareLaunchArgument('drone5_spawn', default_value='0.0,0.0,0.0,0.0'),
         DeclareLaunchArgument('map_frame', default_value='map'),
         DeclareLaunchArgument('use_sim_time', default_value='true'),
         DeclareLaunchArgument('keyframe_distance', default_value='0.35'),

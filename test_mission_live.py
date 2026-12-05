@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from target_map import BASE_LINK_HEIGHT_M, TargetMap
+from target_map import attitude, BASE_LINK_HEIGHT_M, pose_between, TargetMap
 
 CAMERA = {'K': [554.26, 0, 320, 0, 554.26, 240, 0, 0, 1], 'mount_xyz_rpy': [0.2, 0, -0.02, 0, 0.35, 0],
           'resolution': {'width': 640, 'height': 480}}
@@ -21,6 +21,155 @@ def pixel_of(point, pose, height=0.0):
     p = 0.35
     d = np.array([math.cos(p) * d[0] - math.sin(p) * d[2], d[1], math.sin(p) * d[0] + math.cos(p) * d[2]])
     return 320 - 554.26 * d[1] / d[0], 240 - 554.26 * d[2] / d[0]
+
+
+def rotation(yaw, roll=0.0, pitch=0.0):
+    cy, sy, cp, sp, cr, sr = (math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch), math.cos(roll),
+                              math.sin(roll))
+    return (np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]])
+            @ np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]]))
+
+
+def pixel_of_tilted(point, pose, height=0.0):
+    """pixel_of for a pose (x, y, z, yaw, roll, pitch): a drone tilted as it speeds up, slows down or turns."""
+    x, y, z, yaw, roll, pitch = pose
+    rot = rotation(yaw, roll, pitch)
+    cam = np.array([x, y, z + BASE_LINK_HEIGHT_M]) + rot @ np.array([0.2, 0, -0.02])
+    d = rot.T @ (np.array([point[0], point[1], height]) - cam)               # into the body frame
+    p = 0.35
+    d = np.array([math.cos(p) * d[0] - math.sin(p) * d[2], d[1], math.sin(p) * d[0] + math.cos(p) * d[2]])
+    return 320 - 554.26 * d[1] / d[0], 240 - 554.26 * d[2] / d[0]
+
+
+class TiltAndTimingTest(unittest.TestCase):
+    def test_a_tilted_drone_places_the_box_where_the_target_stands(self):
+        targets = TargetMap(CAMERA, [])
+        for roll, pitch in ((0.0, math.radians(5)), (0.0, math.radians(-5)), (math.radians(4), math.radians(3))):
+            pose = (0.5, 0.3, 1.15, 0.4, roll, pitch)
+            u, v = pixel_of_tilted((5.0, 2.2), pose)
+            self.assertLess(math.dist(targets.floor_point(pose, u, v, 640, 480), (5.0, 2.2)), 0.02)
+            level = targets.floor_point(pose[:4], u, v, 640, 480)
+            self.assertTrue(level is None or math.dist(level, (5.0, 2.2)) > 0.5,
+                            f'taken as level it is metres off: {level}')
+
+    def test_attitude_from_a_quaternion(self):
+        yaw, roll, pitch = 0.7, 0.05, -0.08
+        cy, sy, cp, sp, cr, sr = (math.cos(yaw / 2), math.sin(yaw / 2), math.cos(pitch / 2), math.sin(pitch / 2),
+                                  math.cos(roll / 2), math.sin(roll / 2))
+        q = (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy,
+             cr * cp * cy + sr * sp * sy)
+        for got, want in zip(attitude(q), (yaw, roll, pitch)):
+            self.assertAlmostEqual(got, want, places=9)
+
+    def test_an_image_gets_the_pose_at_its_own_time_or_none(self):
+        hist = [(10.0, 0.0, 0.0, 1.15, 3.1, 0.0, 0.0), (10.1, 0.15, 0.0, 1.15, -3.1, 0.0, 0.02)]
+        pose = pose_between(hist, 10.05)
+        self.assertAlmostEqual(pose[0], 0.075)
+        self.assertAlmostEqual(abs(pose[3]), math.pi, places=6, msg='yaw the short way round, not through 0')
+        self.assertAlmostEqual(pose[5], 0.01)
+        self.assertEqual(pose_between(hist, 10.25)[:3], (0.15, 0.0, 1.15), 'just after the last pose: that one')
+        self.assertIsNone(pose_between(hist, 10.5), '0.4 s after: in transit that is 0.6 m off')
+        self.assertIsNone(pose_between([], 10.0))
+        gap = [(10.0, 0.0, 0.0, 1.15, 0.0), (11.0, 1.0, 0.0, 1.15, 0.0)]
+        self.assertIsNone(pose_between(gap, 10.5), 'no pose within 0.2 s on either side')
+
+
+def sight(targets, t, pose, xy=(5.0, 2.2), seen_at=None, drone='drone1', conf=0.9):
+    """One box of a target standing at xy, as the camera at pose sees it (placed from seen_at if given)."""
+    u, v = pixel_of_tilted(xy, pose)
+    _, top = pixel_of_tilted(xy, pose, height=0.43)
+    return targets.add(drone, t, seen_at or pose, {'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v, 'confidence': conf},
+                       640, 480)
+
+
+class CloseConfirmationTest(unittest.TestCase):
+    def test_far_sightings_make_a_candidate_and_close_ones_confirm_it(self):
+        targets = TargetMap(CAMERA, [])
+        for t, x in enumerate((-0.5, -0.4, 0.6, 0.7)):              # 5-6 m away, two viewpoints
+            sight(targets, t, (x, 2.0, 1.15, 0.05, 0.0, 0.0))
+        self.assertEqual(targets.summary()['found_count'], 0, 'far sightings alone never confirm')
+        self.assertEqual(len(targets.candidates()), 1, 'but they are a candidate to verify')
+        for t, xy in ((10, (2.4, 2.0)), (11, (2.4, 2.0)), (12, (2.6, 3.6))):  # verified from 1.8-3.2 m
+            sight(targets, t, (*xy, 1.15, math.atan2(2.2 - xy[1], 5.0 - xy[0]), 0.0, 0.0))
+        found = targets.summary()['found']
+        self.assertEqual(len(found), 1)
+        self.assertLess(math.dist(found[0]['xy'], (5.0, 2.2)), 0.05)
+
+    def test_a_far_sighting_placed_off_by_tilt_barely_moves_the_target(self):
+        targets = TargetMap(CAMERA, [])
+        for t, xy in ((1, (2.4, 2.0)), (2, (2.4, 2.0)), (3, (2.6, 3.6))):
+            sight(targets, t, (*xy, 1.15, math.atan2(2.2 - xy[1], 5.0 - xy[0]), 0.0, 0.0))
+        tilted = (-1.0, 2.0, 1.15, 0.0, 0.0, math.radians(4))       # 6 m away, nose down, taken as level
+        hit = sight(targets, 4, tilted, seen_at=tilted[:4])
+        self.assertTrue(hit is None or hit['confirmed'], 'merged into the confirmed target or dropped')
+        found = targets.summary()['found']
+        self.assertEqual(len(found), 1, 'no second target')
+        self.assertLess(math.dist(found[0]['xy'], (5.0, 2.2)), 0.1)
+
+
+def bed_heights(xy):
+    """A bed (top 0.6 m) from x 4.2 to 5.8 and y 1.4 to 3.0, in the drones' map: (top, underside) per point."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    on = (xy[:, 0] >= 4.2) & (xy[:, 0] <= 5.8) & (xy[:, 1] >= 1.4) & (xy[:, 1] <= 3.0)
+    return np.where(on, 0.6, 0.0), np.zeros(len(xy))
+
+
+class OnFurnitureTest(unittest.TestCase):
+    def poke(self, targets, t, heights):
+        """A figure on the bed at (5.0, 2.2) showing its top 0.1 m above the mattress."""
+        pose = (1.5, 2.2, 1.15, 0.0, 0.0, 0.0)
+        u, v = pixel_of_tilted((5.0, 2.2), pose, height=0.6)
+        _, top = pixel_of_tilted((5.0, 2.2), pose, height=0.7)
+        return targets.add('drone1', t, pose, {'x1': u - 6, 'x2': u + 6, 'y1': top, 'y2': v, 'confidence': 0.9},
+                           640, 480, heights=heights)
+
+    def test_a_target_poking_out_of_a_bed_is_placed_on_it(self):
+        targets = TargetMap(CAMERA, [])
+        hit = self.poke(targets, 1.0, bed_heights)
+        self.assertIsNotNone(hit, list(targets.trace))
+        self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
+        self.assertEqual(hit['base_m'], 0.6)
+
+    def test_without_the_map_s_heights_it_was_put_behind_the_bed_and_rejected(self):
+        targets = TargetMap(CAMERA, [])
+        self.assertIsNone(self.poke(targets, 1.0, None))
+        self.assertIn(targets.trace[-1]['decision'], ('wrong size for its range', 'too far'))
+        self.assertGreater(targets.trace[-1]['range_m'], 4.5, 'projected to the floor beyond the bed')
+
+    def test_lines_of_sight_pass_over_a_bed_but_not_through_a_wall(self):
+        from target_map import OCTOMAP_STEP_M as S
+        targets = TargetMap(CAMERA, [])
+        bed = [(int(round(3.0 / S)), int(round(y / S)), int(round(z / S))) for y in np.arange(1.0, 3.4, 0.05)
+               for z in (0.3, 0.5)]
+        targets.set_occupancy(bed)
+        self.assertTrue(targets.line_of_sight((1.0, 2.2, 1.3), (5.0, 2.2)), 'over a 0.6 m bed to the floor beyond')
+        self.assertFalse(targets.line_of_sight((1.0, 2.2), (5.0, 2.2)), 'no camera height: any mapped column blocks')
+        wall = [(i, j, int(round(z / S))) for i, j, _ in bed for z in np.arange(0.3, 2.0, 0.2)]
+        targets.set_occupancy(wall)
+        self.assertFalse(targets.line_of_sight((1.0, 2.2, 1.3), (5.0, 2.2)))
+
+
+class SightingTraceTest(unittest.TestCase):
+    def test_every_box_is_counted_as_accepted_or_with_the_reason_it_was_not(self):
+        targets = TargetMap(CAMERA, [])
+        pose = (2.4, 2.0, 1.15, 0.05, 0.0, 0.0)
+        sight(targets, 1.0, pose)                                               # fine
+        targets.add('drone1', 2.0, pose, {'x1': 300, 'x2': 340, 'y1': 0, 'y2': 10, 'confidence': 0.9}, 640, 480,
+                    context={'job': 'explore', 'speed': 1.2})                   # above the horizon
+        u, v = pixel_of_tilted((5.0, 2.2), pose)
+        targets.add('drone1', 3.0, pose, {'x1': u - 8, 'x2': u + 8, 'y1': v - 200, 'y2': v}, 640, 480)   # too tall
+        sight(targets, 4.0, (2.4, 2.0, 0.3, 0.05, 0.0, 0.0))                   # landed
+        top = pixel_of_tilted((5.0, 2.2), pose, height=0.43)[1]
+        targets.add('drone1', 5.0, pose, {'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v}, 640, 480,
+                    accept=lambda xy: False)                                    # off the mapped floor
+        counts = targets.summary()['sightings']
+        self.assertEqual(counts, {'accepted': 1, 'box bottom above the horizon': 1, 'wrong size for its range': 1,
+                                  'drone not flying': 1, 'off the mapped floor': 1})
+        trace = list(targets.trace)
+        self.assertEqual([e['decision'] for e in trace][1], 'box bottom above the horizon')
+        self.assertEqual((trace[1]['job'], trace[1]['speed']), ('explore', 1.2), 'what the drone was doing')
+        self.assertAlmostEqual(trace[0]['range_m'], 2.4, delta=0.05, msg='from the camera, 0.2 m ahead')
+        self.assertTrue(trace[0]['close'])
 
 
 class TargetPlacementTest(unittest.TestCase):

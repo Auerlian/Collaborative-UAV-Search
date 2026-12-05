@@ -18,6 +18,7 @@ from tf2_ros.buffer import Buffer
 from tf2_ros.transform_listener import TransformListener
 
 from custom_action_interfaces.action import TargetSetpointCoordinates
+from drone_flight.heading import enu_to_ned_yaw, TravelHeading
 from px4_msgs.msg import (
     OffboardControlMode,
     SensorCombined,
@@ -42,16 +43,18 @@ BEST_KDDRONE = 1.5262
 class DroneFlight(Node):
 
     def __init__(self, drone_id: int = 1, n_drones: int | None = None):
-        if drone_id not in (1, 2, 3):
-            raise ValueError(f"drone_id must be 1, 2, or 3, got {drone_id}")
+        if drone_id not in range(1, 6):
+            raise ValueError(f"drone_id must be between 1 and 5, got {drone_id}")
         super().__init__(f'drone_flight_{drone_id}')
         self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
 
         default_n = drone_id if n_drones is None else int(n_drones)
         self.declare_parameter('n_drones', default_n)
+        # Face the way it travels while moving (heading.py). Off: the heading is held in transit, as before.
+        self.declare_parameter('face_travel', False)
         declared_n = int(self.get_parameter('n_drones').value)
-        if declared_n not in (1, 2, 3):
-            raise ValueError(f"n_drones must be between 1 and 3, got {declared_n}")
+        if declared_n not in range(1, 6):
+            raise ValueError(f"n_drones must be between 1 and 5, got {declared_n}")
         if declared_n < drone_id:
             self.get_logger().warn(
                 f"n_drones={declared_n} is less than drone_id={drone_id}; clamping n_drones to {drone_id}."
@@ -747,6 +750,8 @@ class DroneFlight(Node):
         self.px4_impact_info = ""
         self.px4_flip_detected = False
         self.monitoring_collisions = True
+        face_travel = bool(self.get_parameter('face_travel').value)
+        travel_heading, heading_t = None, time.monotonic()
 
         try:
             while rclpy.ok():
@@ -831,7 +836,15 @@ class DroneFlight(Node):
                     blocked_handle = 0
                     v_pre = vbest
 
-                self.set_command(vbest, speed, yaw)
+                target_yaw = float('nan')
+                if face_travel:
+                    if travel_heading is None:
+                        travel_heading = TravelHeading(yaw)
+                    now_t = time.monotonic()
+                    dt, heading_t = min(0.2, now_t - heading_t), now_t
+                    target_yaw = enu_to_ned_yaw(travel_heading.update(yaw, (vbest[0].item(), vbest[1].item()),
+                                                                      speed, dt))
+                self.set_command(vbest, speed, yaw, target_yaw)
 
                 feedback_msg = TargetSetpointCoordinates.Feedback()
                 feedback_msg.current_x = float(u)
@@ -972,17 +985,17 @@ def run_drone_flight(drone_id: int, args=None):
         'n_drones_pos',
         nargs='?',
         type=int,
-        choices=(1, 2, 3),
+        choices=range(1, 6),
         default=None,
-        help='Total active drones in the fleet (1-3). Can also be set via --n-drones or -p n_drones:=N.',
+        help='Total active drones in the fleet (1-5). Can also be set via --n-drones or -p n_drones:=N.',
     )
     parser.add_argument(
         '--n-drones',
         dest='n_drones_flag',
         type=int,
-        choices=(1, 2, 3),
+        choices=range(1, 6),
         default=None,
-        help='Total active drones in the fleet (1-3).',
+        help='Total active drones in the fleet (1-5).',
     )
     parsed = parser.parse_args(cli_args)
     n_drones = parsed.n_drones_flag if parsed.n_drones_flag is not None else parsed.n_drones_pos

@@ -150,3 +150,50 @@ def test_two_incidents_do_not_keep_switching_the_assigned_check():
     assert drone.goal is goal
     assert drone.switch_to is None
     assert not drone.cancel_requested
+
+
+def test_a_waiting_drone_pulls_aside_once_then_gives_up_the_task():
+    # Seed 111, 4 Dec: with a spot free every recheck, a drone pulled aside 12 times in 45 s and kept its task.
+    runner, sim = fleet()
+    drone = runner.drones['drone1']
+    drone.goal = Goal('search-1', 'search', (4.0, 0.0), title='Search')
+    drone.points, drone.narrow, drone.single = [(4.0, 0.0)], [False], [False]
+    spots = []
+    with patch.object(runner, '_make_way'), \
+            patch.object(runner.map, 'waiting_spot', side_effect=lambda *a, **k: spots.append(1) or (0.0, -1.0)), \
+            patch.object(runner.map, 'risk_along', return_value={'speed': None, 'kinds': []}):
+        for t in (1.0, 3.0, 5.0, 7.0):
+            drone.yield_to = None                      # the pull-aside leg has finished
+            runner._wait_for(drone, 'drone2', t, sim.pose(drone.id), [(1.0, 0.0)])
+        assert len(spots) == 1 and drone.goal is not None, 'pulled aside once, then held'
+        drone.yield_to = None
+        runner._wait_for(drone, 'drone2', PASS_WAIT_S + 2.0, sim.pose(drone.id), [(1.0, 0.0)])
+    assert drone.goal is None, 'gave up the task after the wait limit'
+    assert not drone.yielded
+
+
+def crossing(other_xy, other_goal, speed, fresh=True, start=(-4.0, 0.0), goal=(4.0, 0.0)):
+    """drone1 about to fly start -> goal; drone2 flying other_xy -> other_goal at `speed` (m/s)."""
+    runner, sim = fleet()
+    me, other = runner.drones['drone1'], runner.drones['drone2']
+    sim.pos['drone1'][:2] = list(start)
+    me.last_xyz = (*start, 1.15)
+    other.last_xyz, other.sent_xy = (*other_xy, 1.15), tuple(other_goal)
+    other.in_flight, other.speed = True, speed
+    other.last_t = 10.0 if fresh else 5.0
+    return runner, me, other
+
+
+def test_a_teammate_crossing_well_ahead_in_time_does_not_hold_the_drone():
+    runner, me, other = crossing((2.0, 1.0), (2.0, -5.0), 1.0)       # crosses x = 2 within ~1 s; drone1 needs 4.8 s+
+    assert runner._teammate_in_the_way(me, (-4.0, 0.0), (4.0, 0.0), now=10.0) is None
+    assert runner._teammate_in_the_way(me, (-4.0, 0.0), (4.0, 0.0)) is other, 'by place alone it would wait'
+
+
+def test_hovering_stale_or_stopping_on_the_route_still_holds_the_drone():
+    cases = {'hovering': crossing((2.0, 0.5), (2.0, 0.5), 0.0),
+             'stale position': crossing((2.0, 1.0), (2.0, -5.0), 1.0, fresh=False),
+             'its goal is on the route': crossing((2.0, 3.0), (2.0, 0.0), 1.0),
+             'arrives when drone1 does': crossing((2.0, 6.0), (2.0, -5.0), 1.0)}
+    for why, (runner, me, other) in cases.items():
+        assert runner._teammate_in_the_way(me, (-4.0, 0.0), (4.0, 0.0), now=10.0) is other, why

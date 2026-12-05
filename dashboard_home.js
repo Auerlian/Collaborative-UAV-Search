@@ -928,7 +928,7 @@
               choices.map(([value, label]) => new Option(label, value, false, c.search === value)));
             return select;
           })()),
-          this.field('combined', 'drones', 'Drones', {options: [1, 3], number: true})),
+          this.field('combined', 'drones', 'Drones', {options: [1, 2, 3, 4, 5], number: true})),
         h('div', {class: 'chips', role: 'radiogroup', 'aria-label': 'World seed'},
           seedRadio('random', 'Fresh random world'), seedRadio('explicit', 'Fixed seed'),
           c.seed_mode === 'explicit' ? this.field('combined', 'seed', 'Seed', {type: 'number', min: '0'}) : null),

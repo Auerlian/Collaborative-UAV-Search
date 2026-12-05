@@ -4,6 +4,8 @@ Nothing here reads the generated world. The map is built only from the drones' o
     occupied   OctoMap cells (the multi-drone SLAM map) in the flight band: walls, furniture tops, lamps
     seen       2D cells the lidar has seen to be empty: rays of each /map_scan scan traced at flight height
     searched   floor the cameras have looked at, from the drones' own poses, with line of sight on the map
+    top        furniture tops (m above the floor) and under: the underside of raised furniture (tables), whose
+               floor is a separate layer: searched_top and searched_under, seen from the camera's height
 Frontiers are seen-empty cells next to unknown space; flying to them grows the map. Search viewpoints are
 places from which a camera sees the most floor not yet searched. Routes are planned only through seen-empty
 cells, kept away from mapped obstacles and centred in narrow gaps (doorways), which are flown slowly and by one
@@ -67,7 +69,17 @@ CRASH_M = 1.5                  # around a crashed drone (and whatever it hit)
 CRASH_ROUTE_WEIGHT = 6.0       # a metre flown inside that costs this many extra: routes go round a crash site when
                                # there is a way round, and through it only when there is not (it used to set speed
                                # and height only, so routes went straight over a downed drone)
+WALL_NEAR_M = 0.3              # an obstacle this close to a tall column is part of the wall (a door's jamb)
 FURNITURE_TOP_M = 1.4          # an obstacle column whose top is below this is furniture (walls reach the ceiling)
+FLY_UNDER_M = 1.6              # a cell this far above the local floor (its centre; its bottom 0.1 m lower) is above the
+                               # drones: their top is at most 1.45 m above the floor 99% of the time at 1.15 m (base
+                               # 1.29 m + 0.16 m, saved runs 3 Dec). Lamps (bottom 1.6 m) map at a median +0.05 m from
+                               # the local floor; judged on the map's own height, which drifts 0.2-0.5 m from place to
+                               # place, lamps whose cells dipped under OVERHEAD_M became walls. Hanging objects from
+                               # this height are risk zones ('hanging object'), not obstacles; lower ones still block.
+STACK_GAP_M = 0.45             # cells in a column this close (one missing 0.2 m cell) are one object
+HANG_TOP_M = 2.0               # cells only above this (from the local floor) are the ceiling, not something hanging
+FLOOR_BELOW_M = 0.35           # OctoMap cells below this are the floor: the local floor height comes from them
 OVERHEAD_M = 1.45              # cells only above this in a column hang from above (lamps, door tops)
 LINTEL_SPAN_M = 0.5            # a hanging strip whose ends touch full-height wall this far apart is a door's lintel: the
                                # drones fly under it. The SLAM map's heights drift by up to ~0.4 m from place to place, so
@@ -76,6 +88,28 @@ LINTEL_SPAN_M = 0.5            # a hanging strip whose ends touch full-height wa
 NEAR_FURNITURE_M = 0.6         # fly higher (RAISED_ALTITUDE_M) this close to furniture: vertical margin over its top
 NEAR_HANGING_M = 0.8           # ... unless something hangs this close (the rotors would reach it)
 RAISED_ALTITUDE_M = 1.3
+# Flying over low furniture (beds, sofas, low tables) instead of treating it as a wall to squeeze round. Measured
+# (saved Gazebo runs, 3 Dec; simulator truth used only to measure): commanded 1.15 m, the drones' base flew at
+# 0.88 m or more 99% of the time (median 1.06 m), so at RAISED_ALTITUDE_M (1.3 m) at 1.03 m or more. The OctoMap
+# often misses a furniture top (mapped up to 1 m low) when the lidar never saw it, so a top below OVERFLY_TOP_M is
+# not enough: a cell is flown over only if a lidar ray crossed it empty at OVERFLY_SEEN_M, low enough that a top
+# above it would have stopped the ray. It was (0.9, 1.2), where the drone's base would be: in Gazebo (seed 111,
+# 4 Dec 18:17) 110 cells were then marked to fly over furniture whose true top was 0.94 m (up to 1.02 m), mapped low.
+OVERFLY_TOP_M = 0.6            # a standing column whose top (in the band) is at most this is low enough to fly over
+OVERFLY_SEEN_M = (0.7, 0.85)   # ... if rays crossed the cell empty at these heights (so its top is below them)
+OVERFLY_HANG_M = 1.4           # no lamp (anything hanging) this close: at 1.3 m the drones' top reaches ~1.6 m, and a
+                               # raised leg reaches NEAR_FURNITURE_M past the furniture (legs are split there)
+PASS_BAND_M = (1.0, 1.4)       # a lidar ray crossing a cell at these heights (the drones' own) is evidence against a wall
+WALL_EVIDENCE_MAX = 30         # per cell: +2 for each scan with a ray ending there, -1 for each with a ray through
+GHOST_EVIDENCE = -6            # a wall cell at or below this is a ghost: rays at the drones' height go straight through
+                               # (a wall recorded while SLAM's pose was off, seed 111, 5 Dec). Not drawn; still blocks
+FEATURE_MIN_M2 = 0.1           # furniture pieces smaller than this (specks of 1-10 cells) are not drawn: they still block
+WALL_SPECK_CELLS = 6           # wall fragments smaller than this are not drawn either (saved runs, 5 Dec: 23 of 45
+                               # obstacle pieces were under 10 cells)
+RAISED_UNDER_M = 0.5           # furniture whose lowest mapped cell's underside is at least this high stands on legs
+                               # (tables: ~0.6 m in the OctoMap); its floor is the 'under' layer. Beds and sofas map
+                               # down to 0.2-0.4 m (their sides) and are solid.
+OVERFLY_ROUTE_WEIGHT = 1.0    # extra cost per metre flown over furniture: worth it only to save a detour or a squeeze
 FRONTIER_GOAL_M = 1.2          # a frontier's goal is the safe cell nearest its middle within this distance
 CLEAR_GOOD_M = 0.45            # below this clearance a route is narrow (a doorway): slow, one drone at a time
 PASS_CLEAR_M = 1.0             # below this two drones cannot pass each other (2.0 m corridors; X500 0.78 m across,
@@ -87,6 +121,10 @@ UNKNOWN_MIN_CELLS = 60         # unknown pockets smaller than this (0.6 m^2) are
 FRONTIER_VISITED_M = 1.5       # a frontier a drone has already stood at is not offered again
 CAM_NEAR_M, CAM_FAR_M = 1.3, 4.0   # floor the camera sees from 1.15 m (mount pitched 20 deg down), usable range
 CAM_HALF_FOV = 0.55            # rad (the camera's 1.2 rad, less a margin at the edges)
+SEARCH_HEIGHT_M = 1.15         # the camera height CAM_NEAR_M/CAM_FAR_M hold for (room_mission.SEARCH_ALTITUDE_M)
+CAM_DEPRESSION = (math.atan2(SEARCH_HEIGHT_M, CAM_FAR_M), math.atan2(SEARCH_HEIGHT_M, CAM_NEAR_M))  # rad below level
+SIGHT_TOL_M = 0.1              # a sight line must pass this far over a top (or under an underside): OctoMap cells
+SIGHT_SAMPLES = 24             # points tested along a sight line to a furniture top or under a table
 CAM_YAWS = 16                  # viewpoint headings tried
 VIEW_SPACING_M = 0.6           # viewpoint candidates on this lattice
 VIEW_CLEARANCE_M = 0.45
@@ -118,6 +156,55 @@ def _run_width(occ, axis) -> np.ndarray:
     width = (nxt - prv - 1).astype(np.int64)
     width[(nxt >= big) | (prv <= -big)] = big
     return np.moveaxis(width, -1, axis)
+
+
+def _stacks(inverse, rel, use, n) -> tuple:
+    """
+    Per OctoMap column (inverse: each cell's column; rel: its height above the local floor; use: the cells counted):
+    the lowest counted cell, and the top of the stack rising from it without a gap over STACK_GAP_M. -inf/inf where
+    none.
+    """
+    lo = np.full(n, np.inf)
+    hi = np.full(n, -np.inf)
+    idx = np.flatnonzero(use)
+    if not len(idx):
+        return lo, hi
+    order = idx[np.lexsort((rel[idx], inverse[idx]))]
+    col, z = inverse[order], rel[order]
+    start = np.ones(len(order), bool)
+    start[1:] = (col[1:] != col[:-1]) | (z[1:] - z[:-1] > STACK_GAP_M)
+    seg = np.cumsum(start)
+    first = np.ones(len(order), bool)
+    first[1:] = col[1:] != col[:-1]
+    first_seg = np.zeros(n, np.int64)
+    first_seg[col[first]] = seg[first]
+    lo[col[first]] = z[first]
+    in_first = seg == first_seg[col]
+    np.maximum.at(hi, col[in_first], z[in_first])
+    return lo, hi
+
+
+def _local_floor(columns, z, inverse, cell_size, radius_m: float = 1.0) -> np.ndarray:
+    """
+    The floor's height under each OctoMap column: the lowest cell below FLOOR_BELOW_M of the columns within radius_m
+    (their 20th percentile, so the floor beside a bed wins over the bed's own bottom cells), from the nearest columns
+    where none was seen; 0 where the floor was never seen.
+    """
+    floor_z = np.full(len(columns), np.inf)
+    np.minimum.at(floor_z, inverse, np.where(z < FLOOR_BELOW_M, z, np.inf))
+    if not np.isfinite(floor_z).any():
+        return np.zeros(len(columns))
+    lo = columns.min(0)
+    shape = tuple(columns.max(0) - lo + 1)
+    grid = np.full(shape, np.nan)
+    ci, cj = (columns - lo).T
+    grid[ci, cj] = np.where(np.isfinite(floor_z), floor_z, np.nan)
+    have = ~np.isnan(grid)
+    near = ndimage.distance_transform_edt(~have, return_distances=False, return_indices=True)
+    grid = grid[tuple(near)]
+    size = 2 * int(round(radius_m / cell_size)) + 1
+    grid = ndimage.percentile_filter(grid, 20, size=size, mode='nearest')
+    return np.clip(grid[ci, cj], -0.6, 0.4)
 
 
 def keys_of(xy) -> np.ndarray:
@@ -170,6 +257,15 @@ class ExploreMap:
         self.hit_n = np.zeros((1, 1), np.int32)
         self.furniture = np.zeros((1, 1), bool)   # OctoMap columns that end below FURNITURE_TOP_M
         self.hanging = np.zeros((1, 1), bool)     # OctoMap columns with cells only above OVERHEAD_M
+        self.tall = np.zeros((1, 1), bool)        # standing columns reaching FURNITURE_TOP_M: walls, wardrobes
+        self.low = np.zeros((1, 1), bool)         # standing columns no higher than OVERFLY_TOP_M: beds, sofas
+        self.overhead = np.zeros((1, 1), bool)    # hanging from FLY_UNDER_M up (lamps): see derived
+        self.seen_high = np.zeros((1, 1), bool)   # cells a lidar ray crossed empty at OVERFLY_SEEN_M
+        self.top = np.zeros((1, 1), np.float32)   # furniture: its top, m above the local floor (0: none)
+        self.under = np.zeros((1, 1), np.float32) # raised furniture (tables): its underside, m above the floor (0: none)
+        self.searched_top = np.zeros((1, 1), bool)    # furniture tops the cameras have seen from above
+        self.searched_under = np.zeros((1, 1), bool)  # floor under raised furniture the cameras have seen
+        self.wall_evidence = np.zeros((1, 1), np.int16)  # lidar for (+) and against (-) a wall here (PASS_BAND_M)
         self.incidents: list = []                 # crash sites (x, y)
         self._risk = None
         self.version = 0
@@ -192,7 +288,8 @@ class ExploreMap:
             lo, hi = np.minimum(lo, a_lo), np.maximum(hi, a_hi)
         lo, hi = lo - self.margin, hi + self.margin
         shape = tuple((hi - lo + 1).tolist())
-        names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging')
+        names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging', 'tall', 'low',
+                 'seen_high', 'overhead', 'top', 'under', 'searched_top', 'searched_under', 'wall_evidence')
         grown = [np.zeros(shape, getattr(self, n).dtype) for n in names]
         if self.seen.size > 1:
             o = self.k0 - lo
@@ -227,7 +324,6 @@ class ExploreMap:
         frontier beyond them unreachable, and the mission ended with 1 of 7 targets found.
         """
         every = np.asarray(cells_xyz, float).reshape(-1, 3)
-        pts = every[(every[:, 2] >= BAND[0] - cell_size / 2) & (every[:, 2] <= BAND[1] + cell_size / 2)]
         half = cell_size / 2 - 1e-6
 
         def footprint(xy):
@@ -240,31 +336,56 @@ class ExploreMap:
             columns, first, inverse = np.unique(np.floor(every[:, :2] / cell_size + 1e-6).astype(np.int64), axis=0,
                                                 return_index=True, return_inverse=True)
             inverse = inverse.ravel()
-            lo = np.full(len(columns), np.inf)
-            hi = np.full(len(columns), -np.inf)
+            # Heights from the local floor, not the map's own height (it drifts with SLAM from place to place).
+            rel = every[:, 2] - _local_floor(columns, every[:, 2], inverse, cell_size)[inverse]
+            # In the band: from BAND's bottom (furniture) up to FLY_UNDER_M above the local floor (what the drones
+            # would hit). Above that: lamps, door tops, the ceiling.
+            in_band = (every[:, 2] >= BAND[0] - cell_size / 2) & (rel < FLY_UNDER_M)
             # lo: the column's lowest cell from the band's bottom up (the floor under a lamp or a lintel is no part
-            # of it: with the floor counted no column was ever hanging, and door tops closed doorways)
-            np.minimum.at(lo, inverse, np.where(every[:, 2] >= BAND[0] - cell_size / 2, every[:, 2], np.inf))
-            np.maximum.at(hi, inverse, every[:, 2])
+            # of it: with the floor counted no column was ever hanging, and door tops closed doorways). hi: the top
+            # of the stack standing on it (cells no more than STACK_GAP_M apart), below the ceiling. With the
+            # ceiling counted no column was ever furniture (24% of true furniture columns were, 69% are, saved runs
+            # 3 Dec); cut at FLY_UNDER_M a wall reaching it by one cell was furniture and its doorway refused
+            # (seed 111, 4 Dec 19:14); with a lamp counted the table under it was a wall.
+            lo, hi = _stacks(inverse, rel, (every[:, 2] >= BAND[0] - cell_size / 2) & (rel < HANG_TOP_M),
+                             len(columns))
             centres = every[first, :2]              # each column's own cell centre
-            furn_xy = centres[(hi >= BAND[0] - cell_size / 2) & (hi < FURNITURE_TOP_M)].astype(float)
-            hang_xy = centres[(lo >= OVERHEAD_M) & (lo <= BAND[1] + cell_size / 2)].astype(float)   # down into the band
-            in_band = (every[:, 2] >= BAND[0] - cell_size / 2) & (every[:, 2] <= BAND[1] + cell_size / 2)
+            standing = np.isfinite(hi) & (lo < OVERHEAD_M)
+            furn_xy = centres[standing & (hi < FURNITURE_TOP_M)].astype(float)
+            tall_xy = centres[standing & (hi >= FURNITURE_TOP_M)].astype(float)          # walls, wardrobes
+            low_xy = centres[standing & (hi <= OVERFLY_TOP_M)].astype(float)             # beds, sofas
+            hang_xy = centres[(lo >= OVERHEAD_M) & (lo < HANG_TOP_M)].astype(float)    # lamps, door tops, shelves
             hanging_pt = lo[inverse] >= OVERHEAD_M
             keys = footprint(every[in_band & ~hanging_pt, :2])       # standing: walls, furniture, people
             hang_keys = footprint(every[in_band & hanging_pt, :2])   # hanging into the band: lamps, door tops
+            # Furniture surfaces: the top (rel is a cell's top face above the floor) and the underside of its lowest
+            # cell above the floor, from all its cells (the band cuts off a bed's sides, not a table's empty legroom).
+            lowest = np.full(len(columns), np.inf)
+            up = rel > cell_size / 2
+            np.minimum.at(lowest, inverse[up], rel[up])
+            furn = standing & (hi < FURNITURE_TOP_M)
+            surf_xy, surf_top, surf_under = centres[furn].astype(float), hi[furn], lowest[furn] - cell_size
         else:
-            furn_xy = hang_xy = np.empty((0, 2))
+            furn_xy = hang_xy = tall_xy = low_xy = surf_xy = np.empty((0, 2))
+            surf_top = surf_under = np.empty(0)
             keys = hang_keys = np.empty((0, 2), np.int64)
-        fkeys, hkeys = footprint(furn_xy), footprint(hang_xy)
+        fkeys, hkeys, tkeys = footprint(furn_xy), footprint(hang_xy), footprint(tall_xy)
+        lkeys = footprint(low_xy)
         with self.lock:
-            self._ensure(np.concatenate([keys, hang_keys, fkeys, hkeys]))
+            self._ensure(np.concatenate([keys, hang_keys, fkeys, hkeys, tkeys, lkeys]))
+            self.low[:] = False
+            if len(lkeys):
+                self.low[self._idx(lkeys)] = True
             self.furniture[:] = False
             self.hanging[:] = False
+            self.tall[:] = False
             if len(fkeys):
                 self.furniture[self._idx(fkeys)] = True
+            if len(tkeys):
+                self.tall[self._idx(tkeys)] = True
             if len(hkeys):
                 self.hanging[self._idx(hkeys)] = True
+            self._set_surfaces(surf_xy, surf_top, surf_under, half)
             before = self.occ.copy()
             self.occ[:] = False
             if len(keys):
@@ -273,6 +394,14 @@ class ExploreMap:
                 hang = np.zeros_like(self.occ)
                 hang[self._idx(hang_keys)] = True
                 self.occ |= hang & ~self._lintels(hang & ~self.occ, self.occ)
+            # Above the drones (from FLY_UNDER_M): lamps, door tops, walls seen only high up. Not walls, but only
+            # where the lidar has seen the space under them empty low down (derived); door tops never block.
+            self.overhead[:] = False
+            if len(hkeys):
+                high = np.zeros_like(self.occ)
+                high[self._idx(hkeys)] = True
+                high &= ~self.occ
+                self.overhead[:] = high & ~self._lintels(high, self.occ)
             new = self.occ & ~before
             if len(drones) and new.any():
                 cells = np.argwhere(new)
@@ -310,11 +439,26 @@ class ExploreMap:
                 out[win] |= part
         return out
 
+    def overflown(self) -> np.ndarray:
+        """
+        Cells of low furniture the drones may fly over at RAISED_ALTITUDE_M: no higher than OVERFLY_TOP_M, crossed
+        empty by lidar rays where the drone's base would be (OVERFLY_SEEN_M), not part of a tall column and not near
+        anything hanging. Not obstacles for routes; a leg across them is flown raised (risk_along).
+        """
+        if not (self.low.any() and self.seen_high.any()):
+            return np.zeros_like(self.occ)
+        over = self.low & self.seen_high & ~self.tall & ~self.hanging
+        if self.hanging.any():
+            over &= ndimage.distance_transform_edt(~self.hanging) * RES > OVERFLY_HANG_M
+        return over
+
     def add_scan(self, origin_xy, points_xyz) -> None:
         """Mark the cells crossed by a scan's rays at flight height (map frame) as seen to be empty."""
         pts = np.asarray(points_xyz, float).reshape(-1, 3)
         pts = pts[(pts[:, 2] >= BAND[0]) & (pts[:, 2] <= BAND[1])]
-        origin = np.asarray(origin_xy, float)[:2]
+        origin3 = np.asarray(origin_xy, float).ravel()
+        origin = origin3[:2]
+        oz = float(origin3[2]) if len(origin3) >= 3 else None     # the lidar's height: rays' heights along the way
         if not len(pts):
             return
         ends = pts[:, :2]
@@ -331,15 +475,34 @@ class ExploreMap:
         t = np.linspace(0.0, 1.0, steps)[None, :, None]
         samples = origin + (vec / length[:, None] * reach[:, None])[:, None, :] * t
         keys = np.unique(keys_of(samples.reshape(-1, 2)), axis=0)
+        high_keys = np.empty((0, 2), np.int64)
+        pass_keys = np.empty((0, 2), np.int64)
+        if oz is not None:
+            z = oz + (pts[keep][ok, 2] - oz)[:, None] * (reach / length)[:, None] * t[..., 0]
+            at = (z >= OVERFLY_SEEN_M[0]) & (z <= OVERFLY_SEEN_M[1])
+            if at.any():
+                high_keys = np.unique(keys_of(samples[at]), axis=0)
+            through = (z >= PASS_BAND_M[0]) & (z <= PASS_BAND_M[1])
+            if through.any():
+                pass_keys = np.unique(keys_of(samples[through]), axis=0)
         hits = ends[ok]                # wall points (not the drone's own body, under RAY_STOP_SHORT_M)
         hit_keys = keys_of(hits)
         with self.lock:
             self._ensure(np.concatenate([keys, hit_keys]))
             self.seen[self._idx(keys)] = True
+            if len(high_keys):
+                self.seen_high[self._idx(high_keys)] = True
             hi, hj = self._idx(hit_keys)
             np.add.at(self.hit_x, (hi, hj), hits[:, 0].astype(np.float32))
             np.add.at(self.hit_y, (hi, hj), hits[:, 1].astype(np.float32))
             np.add.at(self.hit_n, (hi, hj), 1)
+            ev = self.wall_evidence
+            if len(pass_keys):
+                pi, pj = self._idx(pass_keys)
+                ev[pi, pj] = np.maximum(ev[pi, pj] - 1, -WALL_EVIDENCE_MAX)
+            uh = np.unique(hit_keys, axis=0)
+            ui, uj = self._idx(uh)
+            ev[ui, uj] = np.minimum(ev[ui, uj] + 2, WALL_EVIDENCE_MAX)
             self.version += 1
             self._derived = None
 
@@ -373,14 +536,80 @@ class ExploreMap:
             self.version += 1
             self._derived = None
 
-    def add_view(self, xy, yaw, *, record_heading=False, mark_searched=True) -> int:
-        """Update estimated visible floor and, optionally, detector-frame heading evidence."""
+    def _set_surfaces(self, xy, top, under, half) -> None:
+        """Per 2D cell: the highest furniture top over it, and the lowest underside if all of it is raised."""
+        self.top[:] = 0.0
+        self.under[:] = 0.0
+        if not len(xy):
+            return
+        offs = np.array([(dx, dy) for dx in (-half, 0.0, half) for dy in (-half, 0.0, half)])
+        i, j = self._idx(keys_of((xy[:, None, :] + offs[None]).reshape(-1, 2)))
+        np.maximum.at(self.top, (i, j), np.repeat(top, len(offs)).astype(np.float32))
+        low = np.full(self.top.shape, np.inf)
+        np.minimum.at(low, (i, j), np.repeat(under, len(offs)))
+        raised = np.isfinite(low) & (low >= RAISED_UNDER_M)
+        self.under[raised] = low[raised]
+
+    def _surface_view(self, c, cam_z, yaw=None) -> tuple:
+        """
+        Furniture tops and floor under raised furniture that a camera at cell c, cam_z m above the floor, sees: facing
+        yaw (within CAM_HALF_FOV), or all round when yaw is None. Returns (i, j, bearing, is_top) of the cells seen.
+        A surface is in view when the camera looks down at it at an angle in CAM_DEPRESSION (the floor's 1.3-4.0 m
+        at 1.15 m) and its sight line clears every column on the way: walls and obstacles of unknown height block it,
+        furniture where the line passes between its underside (the floor, unless raised) and its top.
+        """
+        none = (np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0), np.empty(0, bool))
+        if not self.inside(c):
+            return none
+        r = int(math.ceil(CAM_FAR_M / RES))
+        i0, j0 = max(0, c[0] - r), max(0, c[1] - r)
+        i1, j1 = min(self.top.shape[0], c[0] + r + 1), min(self.top.shape[1], c[1] + r + 1)
+        top, under = self.top[i0:i1, j0:j1], self.under[i0:i1, j0:j1]
+        ti, tj = np.nonzero(top > 0)
+        ui, uj = np.nonzero(under > 0)
+        if not len(ti) and not len(ui):
+            return none
+        gi = np.concatenate([ti, ui]) + i0
+        gj = np.concatenate([tj, uj]) + j0
+        h = np.concatenate([top[ti, tj], np.zeros(len(ui), np.float32)]).astype(float)
+        is_top = np.concatenate([np.ones(len(ti), bool), np.zeros(len(ui), bool)])
+        dist = np.hypot(gi - c[0], gj - c[1]) * RES
+        bearing = np.arctan2(gj - c[1], gi - c[0])
+        drop = cam_z - h
+        near, far = drop / math.tan(CAM_DEPRESSION[1]), np.minimum(drop / math.tan(CAM_DEPRESSION[0]), CAM_FAR_M)
+        ok = (drop > SIGHT_TOL_M) & (dist >= near) & (dist <= far)
+        if yaw is not None:
+            ok &= np.abs((bearing - yaw + math.pi) % (2 * math.pi) - math.pi) <= CAM_HALF_FOV
+        gi, gj, h, is_top, bearing, drop = gi[ok], gj[ok], h[ok], is_top[ok], bearing[ok], drop[ok]
+        if not len(gi):
+            return none
+        t = np.linspace(0.1, 0.97, SIGHT_SAMPLES)[None, :]
+        si = np.rint(c[0] + (gi[:, None] - c[0]) * t).astype(np.int64)
+        sj = np.rint(c[1] + (gj[:, None] - c[1]) * t).astype(np.int64)
+        ray = cam_z - drop[:, None] * t                          # the sight line's height at each point
+        s_top, s_under = self.top[si, sj], self.under[si, sj]
+        present = (self.occ[si, sj] & ~self.ghost[si, sj]) | (s_top > 0)
+        solid = self.tall[si, sj] | self.hanging[si, sj] | (s_top <= 0)
+        blocked = present & (solid | ((ray < s_top - SIGHT_TOL_M) & (ray > s_under - SIGHT_TOL_M)))
+        seen = ~blocked.any(1)
+        return gi[seen], gj[seen], bearing[seen], is_top[seen]
+
+    def _mark_surfaces(self, c, cam_z, yaw) -> None:
+        si, sj, _, is_top = self._surface_view(c, cam_z, yaw)
+        self.searched_top[si[is_top], sj[is_top]] = True
+        self.searched_under[si[~is_top], sj[~is_top]] = True
+
+    def add_view(self, xy, yaw, *, record_heading=False, mark_searched=True, cam_z=SEARCH_HEIGHT_M) -> int:
+        """Update estimated visible floor (and furniture tops and floor under tables, seen from cam_z m) and,
+        optionally, detector-frame heading evidence."""
         with self.lock:
             d = self.derived()
             c = self.cell(xy)
+            if mark_searched:
+                self._mark_surfaces(c, cam_z, yaw)
             k = int(round((yaw + math.pi) / (2 * math.pi) * 72)) % 72
             fi, fj, li, lj = self.footprints[k]
-            vis = self._visible(c, fi, fj, li, lj)
+            vis = self._visible(c, fi, fj, li, lj, cam_z)
             ci, cj = c[0] + fi[vis], c[1] + fj[vis]
             free = d['free'][ci, cj]
             before = int(self.searched[ci[free], cj[free]].sum())
@@ -401,6 +630,7 @@ class ExploreMap:
             if not self.inside(c):
                 return 0
             d = self.derived()
+            self._mark_surfaces(c, SEARCH_HEIGHT_M, yaw)
             before = int(self.searched.sum())
             for prints, n in ((self.view_prints, CAM_YAWS), (self.footprints, 72)):
                 k = int(round((yaw + math.pi) / (2 * math.pi) * n)) % n
@@ -411,15 +641,24 @@ class ExploreMap:
                 self.searched[ci[free], cj[free]] = True
             return int(self.searched.sum()) - before
 
-    def _visible(self, c, fi, fj, li, lj):
+    def _visible(self, c, fi, fj, li, lj, cam_z=SEARCH_HEIGHT_M):
+        """
+        Which floor cells of a footprint a camera at cell c, cam_z m up, has a line of sight to: the line falls from
+        cam_z to the floor, and an obstacle blocks it only where the line is within its span (derived span_lo to
+        span_hi, less SIGHT_TOL_M): over a bed and under a table's top it passes.
+        """
         shape = self.occ.shape
         ci, cj = c[0] + fi, c[1] + fj
         inside = (ci >= 0) & (ci < shape[0]) & (cj >= 0) & (cj < shape[1])
         si, sj = c[0] + li, c[1] + lj
         sin = (si >= 0) & (si < shape[0]) & (sj >= 0) & (sj < shape[1])
-        occ = self.derived()['occ']
+        d = self.derived()
+        t = np.linspace(0.15, 0.92, li.shape[1])                   # as _sector_offsets placed the samples
+        ray = np.broadcast_to(cam_z * (1.0 - t), li.shape)
         blocked = np.zeros(li.shape, bool)
-        blocked[sin] = occ[si[sin], sj[sin]]
+        lo, hi = d['span_lo'][si[sin], sj[sin]], d['span_hi'][si[sin], sj[sin]]
+        r = ray[sin]
+        blocked[sin] = (r < hi - SIGHT_TOL_M) & (r > lo - SIGHT_TOL_M)
         return inside & ~blocked.any(1)
 
     # ----- derived layers -----
@@ -427,7 +666,12 @@ class ExploreMap:
         """free, clearance (m), unknown and frontier layers for the current map (cached per map version)."""
         if self._derived is not None:
             return self._derived
-        occ = self.occ & ~self.ghost
+        over = self.overflown()
+        occ = self.occ & ~self.ghost & ~over
+        # Under a lamp the drones fly only where rays crossed empty low down (OVERFLY_SEEN_M): a third of the lamps
+        # in the generated worlds hang over a table or a bed, whose top the lidar often never maps; the lamp's own
+        # cells used to block such a table by chance (saved runs, 4 Dec).
+        occ |= self.overhead & ~self.seen_high
         # Lidar rays fan out: at a few metres there are unseen slivers (1-2 cells) between neighbouring rays. Seen space
         # with such gaps closed, so they are neither unmapped space (which keeps drones CLEAR_SAFE_M away) nor holes.
         seen = self.seen | ndimage.binary_closing(self.seen, structure=np.ones((3, 3), bool))
@@ -445,8 +689,14 @@ class ExploreMap:
         near_unknown = ndimage.binary_dilation(open_unknown, structure=np.ones((3, 3), bool))
         frontier = free & near_unknown & (clearance >= CLEAR_MIN_M)
         unknown_clear = ndimage.distance_transform_edt(~open_unknown) * RES if open_unknown.any() else np.full(occ.shape, 99.0)
+        # What each obstacle blocks of a sight line to the floor (_visible): the heights between span_lo and span_hi.
+        # Walls, lamps and obstacles of unknown height block it at every height; furniture from the floor (or, raised,
+        # from its underside) to its top, so the floor beyond a bed or past a table's legs can be seen.
+        solid = occ & ((self.top <= 0) | self.tall | self.hanging)
+        span_lo = np.where(occ & ~solid & (self.under > 0), self.under, -np.inf).astype(np.float32)
+        span_hi = np.where(solid, np.inf, np.where(occ, self.top, -np.inf)).astype(np.float32)
         self._derived = {'free': free, 'clearance': clearance, 'frontier': frontier, 'unknown': unknown, 'occ': occ,
-                         'unknown_clear': unknown_clear}
+                         'unknown_clear': unknown_clear, 'over': over, 'span_lo': span_lo, 'span_hi': span_hi}
         return self._derived
 
     def frontiers(self) -> list:
@@ -478,6 +728,22 @@ class ExploreMap:
                             'centroid': self.centre(tuple(np.round(centroid).astype(int)))})
             return out
 
+    def surface_heights(self, xy):
+        """For points (N x 2): the furniture top (m above the floor) and raised furniture's underside under each,
+        0 where there is none (target_map.TargetMap.surface_point)."""
+        pts = np.asarray(xy, float).reshape(-1, 2)
+        with self.lock:
+            k = keys_of(pts) - self.k0
+            ok = (k[:, 0] >= 0) & (k[:, 0] < self.top.shape[0]) & (k[:, 1] >= 0) & (k[:, 1] < self.top.shape[1])
+            top, under = np.zeros(len(pts)), np.zeros(len(pts))
+            top[ok] = self.top[k[ok, 0], k[ok, 1]]
+            under[ok] = self.under[k[ok, 0], k[ok, 1]]
+            return top, under
+
+    def on_furniture(self, xy) -> bool:
+        """True if xy is on a mapped furniture top (a target there stands on it, not on open floor)."""
+        return bool(self.surface_heights([xy])[0][0] > 0)
+
     def near_free(self, xy, radius: float = 0.3) -> bool:
         """True if xy is within radius of space the drones have seen to be empty (inside what they have mapped)."""
         with self.lock:
@@ -494,7 +760,12 @@ class ExploreMap:
             area = RES * RES
             return {'explored_m2': round(float(d['free'].sum()) * area, 1),
                     'searched_m2': round(float((self.searched & d['free']).sum()) * area, 1),
-                    'occupied_m2': round(float(d['occ'].sum()) * area, 1)}
+                    'occupied_m2': round(float(d['occ'].sum()) * area, 1),
+                    'tops_m2': round(float((self.top > 0).sum()) * area, 1),
+                    'tops_searched_m2': round(float(((self.top > 0) & self.searched_top).sum()) * area, 1),
+                    'under_m2': round(float((self.under > 0).sum()) * area, 1),
+                    'under_searched_m2': round(float(((self.under > 0) & self.searched_under).sum()) * area, 1),
+                    'ghost_wall_m2': round(float(self.ghost_walls().sum()) * area, 1)}
 
     # ----- planning -----
     def costs_from(self, xy, max_cells: int = 400000):
@@ -540,6 +811,8 @@ class ExploreMap:
         weight = 1.0 + CENTRE_WEIGHT * np.clip(CLEAR_GOOD_M - clearance, 0.0, None) / CLEAR_GOOD_M
         if self.incidents:
             weight = weight + CRASH_ROUTE_WEIGHT * self._near_incidents(shape)
+        if d['over'].any():
+            weight = weight + OVERFLY_ROUTE_WEIGHT * d['over']
         rows, cols, vals = [], [], []
         H, W = shape
         for di, dj in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]:
@@ -629,6 +902,9 @@ class ExploreMap:
                 if total * RES > GAP_MAX_M + RES:
                     continue
                 path = self._descend(ca, owner, dist, clearance)[::-1] + self._descend(cb, owner, dist, clearance)
+                across = np.subtract(self.centre(path[-1]), self.centre(path[0]))
+                if not self._in_wall(self.centre(max(path, key=lambda c: -clearance[c])), across, d['occ']):
+                    continue
                 mask = np.zeros_like(free)
                 for c in path:
                     mask[c] = True
@@ -673,6 +949,8 @@ class ExploreMap:
                 centre, normal, _ = door
                 if any(np.linalg.norm(centre - previous) < 0.35 for previous, _ in doors):
                     continue
+                if not self._in_wall(centre, normal, d['occ']):
+                    continue
                 doors.append((centre, normal))
                 side = np.array([-normal[1], normal[0]])
                 for sign in (1.0, -1.0):
@@ -693,6 +971,52 @@ class ExploreMap:
                         if dist > DOOR_LINE_M and safe[ci, cj].all():
                             break                       # joined safe space
         return lines, doors
+
+    def _in_wall(self, centre, along, occ, reach: float = 1.0) -> bool:
+        """
+        True if the opening at `centre` (crossed in direction `along`) is in a wall: the nearest obstacles on both
+        sides of it, across the crossing, are mostly tall (standing to FURNITURE_TOP_M). A doorway is an opening in a
+        wall; a gap between a bed and a wardrobe is not, and is flown only with the normal clearance. Saved runs, 3 Dec:
+        of 422 crossings 99 were real doors and 147 had furniture on a side (flown 0.3 m from it; the rotor tips reach
+        0.24 m). With no height classes (no OctoMap columns yet, tests) every opening counts.
+        """
+        if not self.tall.any():
+            return True
+        wall = self._wall_cells(occ)
+        n = np.asarray(along, float)
+        norm = float(np.hypot(*n))
+        if norm == 0:
+            return True
+        n = n / norm
+        side = np.array([-n[1], n[0]])
+        for sign in (1.0, -1.0):
+            tall = other = 0
+            for offset in (-0.2, -0.1, 0.0, 0.1, 0.2):          # a few lines across the opening, along the crossing
+                for k in range(1, int(reach / RES) + 1):
+                    c = self.cell(np.asarray(centre) + n * offset + side * sign * k * RES)
+                    if not self.inside(c):
+                        break
+                    if occ[c]:
+                        tall += bool(wall[c])
+                        other += not wall[c]
+                        break
+            if tall == 0 or tall < other:
+                return False
+        return True
+
+    def _wall_cells(self, occ) -> np.ndarray:
+        """
+        Obstacle cells that are part of a wall (cached per map version): tall columns; hanging ones (door tops are only
+        found in walls); and any obstacle within WALL_NEAR_M of a tall column. A door's jambs are often read as
+        hanging (the lintel's edge) or as furniture (a jamb whose top the lidar did not see): judged cell by cell, 28 of
+        100 real doors lost their crossing in the replay of the saved runs.
+        """
+        if getattr(self, '_wall_cache', (None,))[0] == self.version:
+            return self._wall_cache[1]
+        near = ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M
+        wall = occ & (self.tall | self.hanging | near)
+        self._wall_cache = (self.version, wall)
+        return wall
 
     @staticmethod
     def _descend(cell, owner, dist, clearance) -> list:
@@ -780,7 +1104,11 @@ class ExploreMap:
             np.savez_compressed(path, k0=self.k0, res=RES, seen=self.seen, occ=d['occ'], ghost=self.ghost,
                                 flown=self.flown, searched=self.searched, clearance=d['clearance'].astype(np.float32),
                                 flyable=self.flyable(d), frontier=d['frontier'], why=self.why,
-                                hit_x=self.hit_x, hit_y=self.hit_y, hit_n=self.hit_n,
+                                hit_x=self.hit_x, hit_y=self.hit_y, hit_n=self.hit_n, furniture=self.furniture,
+                                hanging=self.hanging, tall=self.tall, low=self.low, seen_high=self.seen_high,
+                                overhead=self.overhead, top=self.top, under=self.under,
+                                searched_top=self.searched_top, searched_under=self.searched_under,
+                                wall_evidence=self.wall_evidence,
                                 **{k: np.asarray(v) for k, v in extra.items()})
 
     def _same(self, field) -> bool:
@@ -840,6 +1168,10 @@ class ExploreMap:
         clearance = self.derived()['clearance']
         narrow = [clearance[c] < CLEAR_GOOD_M for c in path]
         single_cell = [clearance[c] < PASS_CLEAR_M for c in path]
+        # Legs do not run on past furniture flown over (raised): split where the route enters or leaves its zone
+        over = self.derived()['over']
+        near = (ndimage.distance_transform_edt(~over) * RES <= NEAR_FURNITURE_M) if over.any() else None
+        raised = [bool(near[c]) if near is not None else False for c in path]
         points, flags, single = [], [], []
 
         def legs(lo, hi):
@@ -848,7 +1180,7 @@ class ExploreMap:
             while i <= hi:
                 # Extend the straight leg from anchor while the line stays as clear as the path and short enough.
                 j = i
-                while (j + 1 <= hi and narrow[j + 1] == narrow[anchor + 1]
+                while (j + 1 <= hi and narrow[j + 1] == narrow[anchor + 1] and raised[j + 1] == raised[anchor + 1]
                        and math.dist(path[anchor], path[j + 1]) * RES <= (
                            OPEN_LEG_M if min(clearance[c] for c in path[anchor:j + 2]) >= OPEN_CLEAR_M else MAX_LEG_M)
                        and self._line_ok(clearance, path[anchor], path[j + 1], min(clearance[c] for c in path[anchor:j + 2]))):
@@ -908,7 +1240,8 @@ class ExploreMap:
             doorway = free & (width <= DOORWAY_WIDTH_M)
             doorway |= free & ndimage.binary_dilation(doorway, iterations=4)      # and the space either side
             tight = free & (width <= TIGHT_WIDTH_M)
-            furniture = self.furniture & occ
+            over = d['over']
+            furniture = self.furniture & (occ | over)
             clutter = free & (ndimage.uniform_filter(furniture.astype(float), size=21) > CLUTTER_SHARE)
             edge = free & (d['unknown_clear'] < EDGE_M)
             near_furn = free & ((ndimage.distance_transform_edt(~furniture) * RES <= NEAR_FURNITURE_M) if furniture.any()
@@ -930,7 +1263,7 @@ class ExploreMap:
             for k, lvl in RISK_LEVEL.items():
                 level[kind == k] = lvl
             # A low reason under a higher one still counts for height: furniture below and hanging objects.
-            out = {'level': level, 'kind': kind, 'raise': near_furn & ~near_hang, 'hold': near_hang}
+            out = {'level': level, 'kind': kind, 'raise': near_furn & ~near_hang, 'hold': near_hang, 'over': over}
             self._risk = (self.version, out)
             return out
 
@@ -973,7 +1306,9 @@ class ExploreMap:
             level = int(r['level'][ci, cj].max())
             kinds = sorted({RISK_KINDS[int(k)] for k in r['kind'][ci, cj] if k},
                            key=lambda name: -RISK_LEVEL[next(k for k, v in RISK_KINDS.items() if v == name)])
-            altitude = RAISED_ALTITUDE_M if r['raise'][ci, cj].any() and not r['hold'][ci, cj].any() else None
+            # Raised only where a leg crosses furniture it flies over (the 'raise' zone near furniture is shown in Mission
+            # Control; flying every leg near furniture higher would change the search views as well)
+            altitude = RAISED_ALTITUDE_M if r['over'][ci, cj].any() else None
             return {'level': level, 'kinds': kinds, 'speed': RISK_SPEED_MPS.get(level), 'altitude': altitude}
 
     def waiting_spot(self, here, clear_of, *, radius=1.5, gap=1.2):
@@ -1223,11 +1558,13 @@ class ExploreMap:
         return [self.centre(c) for c in path[::every]]
 
     def best_view(self, field, claimed=(), exclude=None, speed: float = 0.5, dwell: float = 4.0,
-                  min_gain: float = MIN_GAIN_M2, only=None):
+                  min_gain: float = MIN_GAIN_M2, only=None, surfaces=None):
         """
         The viewpoint (xy, yaw, gain m2, cost m) that shows the most unsearched floor per second of flying and
         looking, among reachable cells on a VIEW_SPACING_M lattice. claimed: [(xy, yaw)] teammates' viewpoints,
-        whose floor is not counted again; exclude(xy) -> True for places this drone may not go.
+        whose floor is not counted again; exclude(xy) -> True for places this drone may not go. Without `only` the
+        gain also counts unsearched furniture tops and floor under tables (_surface_view, from SEARCH_HEIGHT_M):
+        patches are floor only, so these are searched by this general choice and by drones passing.
         """
         cost = field[0]
         with self.lock:
@@ -1235,8 +1572,16 @@ class ExploreMap:
                 return None
             d = self.derived()
             target = d['free'] & ~self.searched
+            surf_top = (self.top > 0) & ~self.searched_top
+            surf_under = (self.under > 0) & ~self.searched_under
             if only is not None:                     # one search patch (search_patches)
                 target &= only
+                surf_top[:] = False
+                surf_under[:] = False
+            if surfaces is not None:                 # one piece of furniture (feature_mask): its top and legroom only
+                target[:] = False
+                surf_top &= surfaces
+                surf_under &= surfaces
             for xy, yaw in claimed:
                 c = self.cell(xy)
                 k = int(round((yaw + math.pi) / (2 * math.pi) * CAM_YAWS)) % CAM_YAWS
@@ -1244,26 +1589,40 @@ class ExploreMap:
                 vis = self._visible(c, fi, fj, li, lj)
                 ci, cj = c[0] + fi[vis], c[1] + fj[vis]
                 target[ci, cj] = False
-            if not target.any():
+                si, sj, _, is_top = self._surface_view(c, SEARCH_HEIGHT_M, yaw)
+                surf_top[si[is_top], sj[is_top]] = False
+                surf_under[si[~is_top], sj[~is_top]] = False
+            surf = surf_top | surf_under
+            if not target.any() and not surf.any():
                 return None
             step = int(round(VIEW_SPACING_M / RES))
             cand = np.zeros_like(target)
             cand[::step, ::step] = True
             cand &= np.isfinite(cost) & (d['clearance'] >= VIEW_CLEARANCE_M)
-            # Only where there is unsearched floor in range.
-            near = ndimage.binary_dilation(target, iterations=int(CAM_FAR_M / RES / 2)) if target.any() else target
+            # Only where there is unsearched floor (or a surface) in range.
+            want = target | surf
+            near = ndimage.binary_dilation(want, iterations=int(CAM_FAR_M / RES / 2)) if want.any() else want
             cand &= near
             best = None
             cells = np.argwhere(cand)
             cells = cells[np.argsort(cost[cand])][:VIEW_CANDIDATES]       # the nearest ones
+            r = int(math.ceil(CAM_FAR_M / RES))
+            yaws = -math.pi + 2 * math.pi * np.arange(CAM_YAWS) / CAM_YAWS
             for c in map(tuple, cells):
                 xy = self.centre(c)
                 if exclude is not None and exclude(xy):
                     continue
+                surf_gain = np.zeros(CAM_YAWS)
+                if surf[max(0, c[0] - r):c[0] + r + 1, max(0, c[1] - r):c[1] + r + 1].any():
+                    si, sj, bearing, is_top = self._surface_view(c, SEARCH_HEIGHT_M)
+                    want_s = np.where(is_top, surf_top[si, sj], surf_under[si, sj])
+                    if want_s.any():
+                        off = np.abs((bearing[want_s][None, :] - yaws[:, None] + math.pi) % (2 * math.pi) - math.pi)
+                        surf_gain = (off <= CAM_HALF_FOV).sum(1) * RES * RES
                 for k, (fi, fj, li, lj) in enumerate(self.view_prints):
                     vis = self._visible(c, fi, fj, li, lj)
                     ci, cj = c[0] + fi[vis], c[1] + fj[vis]
-                    gain = float(target[ci, cj].sum()) * (2 * RES) ** 2
+                    gain = float(target[ci, cj].sum()) * (2 * RES) ** 2 + float(surf_gain[k])
                     if gain < min_gain:
                         continue
                     score = gain / (cost[c] / max(speed, 0.1) + dwell + 5.0)
@@ -1321,6 +1680,101 @@ class ExploreMap:
                         best = (score, xy, -math.pi + 2 * math.pi * k / CAM_YAWS, gain, k)
             return None if best is None else best[1:]
 
+    # ----- furniture as objects -----
+    def _feature_labels(self):
+        """(labels, kinds): the furniture and lamp pieces (cached per map version), see features()."""
+        if getattr(self, '_feature_cache', (None,))[0] == self.version:
+            return self._feature_cache[1]
+        near_wall = ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M if self.tall.any() else \
+            np.zeros_like(self.tall)
+        furn = (self.furniture | self.low) & ~self.tall & ~near_wall
+        lamps = (self.overhead | self.hanging) & ~furn & ~self.tall & ~near_wall & ~self._lintels(self.hanging, self.occ)
+        labels = np.zeros(self.occ.shape, np.int32)
+        kinds = {}
+        for mask, kind in ((furn, 'furniture'), (lamps, 'lamp')):
+            if not mask.any():
+                continue
+            joined, n = ndimage.label(ndimage.binary_dilation(mask), structure=np.ones((3, 3), bool))
+            parts = np.where(mask, joined, 0)
+            for k in range(1, n + 1):
+                cells = parts == k
+                if cells.sum() * RES * RES < FEATURE_MIN_M2:
+                    continue
+                fid = len(kinds) + 1
+                labels[cells] = fid
+                kinds[fid] = kind
+        self._feature_cache = (self.version, (labels, kinds))
+        return labels, kinds
+
+    def features(self) -> list:
+        """
+        The furniture as objects for Mission Control and the search: connected furniture cells that are not part of
+        a wall (within WALL_NEAR_M of a tall column), joined across one-cell gaps, and the lamps (hanging, not a door
+        top), each at least FEATURE_MIN_M2. Each: {'id', 'kind' (table: mostly raised; low: flown over height;
+        furniture; lamp), 'label', 'centre', 'box' [x0, y0, x1, y1], 'area_m2', 'top_m', 'under_m',
+        'top_unseen_m2', 'under_unseen_m2'}. Drawing only: every obstacle cell still blocks routes.
+        """
+        with self.lock:
+            labels, kinds = self._feature_labels()
+            out = []
+            for fid, kind in kinds.items():
+                cells = labels == fid
+                idx = np.argwhere(cells)
+                (i0, j0), (i1, j1) = idx.min(0), idx.max(0)
+                x0, y0 = self.centre((i0, j0))
+                x1, y1 = self.centre((i1, j1))
+                tops = self.top[cells]
+                tops = tops[tops > 0]
+                unders = self.under[cells]
+                raised = unders > 0
+                top = float(np.percentile(tops, 90)) if len(tops) else None
+                under = float(np.median(unders[raised])) if raised.any() else None
+                if kind == 'furniture':
+                    if raised.mean() >= 0.5:
+                        kind = 'table'
+                    elif self.low[cells].mean() >= 0.5:
+                        kind = 'low'
+                name = {'table': 'Table', 'low': 'Low furniture', 'furniture': 'Furniture', 'lamp': 'Lamp'}[kind]
+                area = RES * RES
+                out.append({'id': f'feature-{fid}', 'kind': kind,
+                            'label': name + (f' {top:.1f} m' if top is not None and kind != 'lamp' else ''),
+                            'centre': [round(float((x0 + x1) / 2), 2), round(float((y0 + y1) / 2), 2)],
+                            'box': [round(float(x0 - RES / 2), 2), round(float(y0 - RES / 2), 2),
+                                    round(float(x1 + RES / 2), 2), round(float(y1 + RES / 2), 2)],
+                            'area_m2': round(float(cells.sum()) * area, 2),
+                            'top_m': None if top is None else round(top, 2),
+                            'under_m': None if under is None else round(under, 2),
+                            'top_unseen_m2': round(float((cells & (self.top > 0) & ~self.searched_top).sum()) * area, 2),
+                            'under_unseen_m2': round(float((cells & (self.under > 0) & ~self.searched_under).sum())
+                                                     * area, 2)})
+            return out
+
+    def ghost_walls(self) -> np.ndarray:
+        """Obstacle cells, not furniture or hanging, that lidar rays at the drones' height keep passing through
+        (wall_evidence at or below GHOST_EVIDENCE): walls recorded where SLAM's pose was off. Drawing only."""
+        return (self.occ & ~self.furniture & ~self.low & ~self.hanging & ~self.overhead
+                & (self.wall_evidence <= GHOST_EVIDENCE))
+
+    def feature_mask(self, feature_id: str):
+        """The cells of one of features()' pieces ('feature-N'), or None if the map has changed it away."""
+        with self.lock:
+            labels, kinds = self._feature_labels()
+            fid = int(feature_id.rsplit('-', 1)[1])
+            return (labels == fid) if fid in kinds else None
+
+    def wall_map(self) -> np.ndarray:
+        """Obstacle cells drawn as walls: tall columns, and anything within WALL_NEAR_M of one (doors' jambs, a wall's
+        unseen top), without fragments under WALL_SPECK_CELLS. Drawing only, like features()."""
+        occ = self.occ & ~self.ghost & ~self.ghost_walls()
+        near = (ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M) if self.tall.any() else \
+            np.zeros_like(occ)
+        wall = occ & (self.tall | near)
+        labels, n = ndimage.label(wall, structure=np.ones((3, 3), bool))
+        if n:
+            sizes = ndimage.sum(wall, labels, index=np.arange(1, n + 1))
+            wall &= np.isin(labels, 1 + np.flatnonzero(sizes >= WALL_SPECK_CELLS))
+        return wall
+
     # ----- for Mission Control -----
     def snapshot(self, step: int = 2) -> dict:
         """The map at step*RES resolution: codes 0 unknown, 1 seen empty, 2 searched, 3 frontier, 4 occupied
@@ -1342,7 +1796,16 @@ class ExploreMap:
                 rank[r['kind'] == k] = lvl * 10 + (10 - k)
             top = rank[:h, :w].reshape(h // step, step, w // step, step).max(axis=(1, 3))
             kind = np.where(top > 0, 10 - top % 10, 0)
+            # Furniture surfaces (tops, floor under tables): 1 searched, 2 not yet (a coarse cell shows the worse).
+            surf = np.zeros(self.occ.shape, np.uint8)
+            surf[((self.top > 0) & self.searched_top) | ((self.under > 0) & self.searched_under)] = 1
+            surf[((self.top > 0) & ~self.searched_top) | ((self.under > 0) & ~self.searched_under)] = 2
+            surf = surf[:h, :w].reshape(h // step, step, w // step, step).max(axis=(1, 3))
+            walls = self.wall_map()[:h, :w].reshape(h // step, step, w // step, step).any(axis=(1, 3))
             return {'origin': [float(self.k0[0] * RES), float(self.k0[1] * RES)], 'res': RES * step,
+                    'surfaces': ''.join(map(str, surf.ravel().tolist())),
+                    'walls': ''.join(map(str, walls.astype(np.uint8).ravel().tolist())),
+                    'features': self.features(),
                     'shape': list(coarse.shape), 'codes': ''.join(map(str, coarse.ravel().tolist())),
                     'risk': ''.join(map(str, level.ravel().tolist())), 'kind': ''.join(map(str, kind.ravel().tolist())),
                     'kinds': {str(k): v for k, v in RISK_KINDS.items()},

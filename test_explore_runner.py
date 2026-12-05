@@ -186,7 +186,7 @@ class ExploreRunnerTest(unittest.TestCase):
         runner.set_camera(CAMERA)
         return runner, sim
 
-    def test_the_fleet_finds_every_target_then_flies_home_and_lands(self):
+    def test_the_fleet_finds_every_target_then_all_land_where_they_are(self):
         runner, sim = self.make([(4.5, 0.8), (10.0, 3.2)])
 
         def only_seen(u, xy):     # every goal is in space the drones have seen empty
@@ -198,8 +198,9 @@ class ExploreRunnerTest(unittest.TestCase):
         self.assertEqual(summary['targets']['found_count'], 2)
         self.assertEqual(summary['phase'], 'done')
         for u, p in sim.pos.items():
-            self.assertLess(math.dist(p[:2], runner.drones[u].home), 0.5, f'{u} landed away from home')
-            self.assertEqual(p[2], 0.0)
+            self.assertEqual(p[2], 0.0, f'{u} landed')              # where it was: no flight home (human-run tests)
+        self.assertEqual(summary['t'], summary['time_all_found_s'], 'the timer stopped at the last confirmation')
+        self.assertFalse(any('returning to base' in n['note'] for n in runner.notes))
         found = sorted(tuple(t['xy']) for t in summary['targets']['found'])
         for (fx, fy), (tx, ty) in zip(found, sorted([(4.5, 0.8), (10.0, 3.2)])):
             self.assertLess(math.hypot(fx - tx, fy - ty), 0.6)
@@ -407,10 +408,104 @@ class KidnapTest(unittest.TestCase):
         self.assertFalse(runner.drones['drone1'].done, 'the other drone carries on')
         sim.pos['drone2'][0] += 8.0                        # SLAM catches up: it relocalises
         sim.px4_offset['drone2'][0] -= 8.0
-        for _ in range(4):
+        fly_more(runner, sim, 0.5)
+        self.assertFalse(d2.loc_lost['relocalised'], 'one agreeing sample is not enough')
+        for _ in range(8):
             fly_more(runner, sim, 0.5)
-        self.assertTrue(any('relocalised' in n['note'] for n in runner.notes), runner.notes[-3:])
+        self.assertTrue(any('relocalised' in n['note'] and 'checked by position' in n['note'] for n in runner.notes),
+                        runner.notes[-3:])
         self.assertTrue(runner.command('drone2', 'launch')[0])
+
+    def kidnapped(self):
+        starts = {'drone1': (1.0, 1.5), 'drone2': (1.0, 2.5)}
+        sim = KidnapSim([(10.0, 3.2), (4.5, 0.8)], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='kidnap', targets_total=3)
+        runner.set_camera(CAMERA)
+        fly(runner, sim, 30)
+        return sim, runner, runner.drones['drone2']
+
+    def test_slam_that_runs_away_while_px4_stays_lands_the_drone_but_a_loop_closure_does_not(self):
+        sim, runner, d2 = self.kidnapped()
+        sim.pos['drone2'][0] += 1.0                         # a loop closure moves SLAM's pose 1 m at once
+        sim.px4_offset['drone2'][0] -= 1.0
+        for _ in range(10):
+            fly_more(runner, sim, 0.5)
+        self.assertIsNone(d2.loc_lost, runner.notes[-3:])
+        for _ in range(8):                                  # SLAM runs off at 2 m/s on its own (seed 111, 5 Dec)
+            sim.pos['drone2'][1] += 1.0
+            sim.px4_offset['drone2'][1] -= 1.0
+            fly_more(runner, sim, 0.5)
+        self.assertTrue(d2.loc_lost and d2.loc_lost['cause'] == 'slam' and d2.landed, runner.notes[-3:])
+        self.assertTrue(any('SLAM has diverged' in n['note'] for n in runner.notes))
+
+    def test_slam_jumping_the_wrong_way_is_not_relocalised_and_gives_up_after_a_time(self):
+        sim, runner, d2 = self.kidnapped()
+        sim.kidnap('drone2', 8.0, 0.0)
+        for _ in range(8):
+            fly_more(runner, sim, 0.5)
+        self.assertIsNotNone(d2.loc_lost['rotation'], 'the frames\' rotation was fitted in flight')
+        sim.pos['drone2'][0] -= 8.0                        # SLAM jumps 8 m, but the wrong way
+        sim.px4_offset['drone2'][0] += 8.0
+        for _ in range(10):
+            fly_more(runner, sim, 0.5)
+        self.assertFalse(d2.loc_lost['relocalised'], 'as far as PX4 moved, but not where it moved')
+        self.assertFalse(runner.command('drone2', 'launch')[0])
+        t = runner.clock() + 200.0
+        runner.clock = lambda: t
+        runner.tick()
+        self.assertEqual(d2.loc_lost['state'], 'unresolved')
+        self.assertTrue(any('unresolved' in n['note'] for n in runner.notes))
+        self.assertEqual(runner.summary()['drones']['drone2']['loc_state']['state'], 'unresolved')
+
+    def test_a_lost_drone_s_sightings_are_kept_out(self):
+        sim, runner, d2 = self.kidnapped()
+        sim.kidnap('drone2', 8.0, 0.0)
+        for _ in range(8):
+            fly_more(runner, sim, 0.5)
+        runner.on_detections('drone2', runner.now(), (1.0, 2.5, 1.15, 0.0), [{'x1': 300, 'x2': 340, 'y1': 300,
+                                                                                'y2': 400, 'confidence': 0.9}], 640, 480)
+        self.assertEqual(runner.targets.counts.get('drone localisation lost'), 1)
+
+class FurnitureTaskTest(unittest.TestCase):
+    def test_with_the_floor_searched_each_piece_of_furniture_is_a_task(self):
+        from test_task_allocation import surfaces_world
+        runner = ExploreRunner(['drone1'], Sim([], {'drone1': (3.4, 2.6)}), run_id='furniture', targets_total=1)
+        m = surfaces_world()
+        for x in np.arange(1.4, 4.0, 0.6):
+            for y in np.arange(1.8, 3.0, 0.6):
+                m.add_body((x, y), radius=0.6)
+        m.searched[:] = True                                 # every floor cell searched
+        runner.map = m
+        drone = runner.drones['drone1']
+        fields = {'drone1': m.costs_from((3.4, 2.6))}
+        tasks = runner._candidates([drone], fields, None, 10.0)
+        titles = sorted(t['title'] for t in tasks if t.get('feature'))
+        self.assertEqual(titles, ['Look under table 0.8 m', 'Search top of low furniture 0.6 m'], titles)
+        self.assertTrue(all(t['kind'] == 'search' and t['value'] >= 0.3 for t in tasks if t.get('feature')))
+
+
+class AllFoundTest(unittest.TestCase):
+    def test_when_every_target_is_found_the_timer_stops_and_all_land_where_they_are(self):
+        starts = {'drone1': (1.0, 1.5), 'drone2': (1.0, 2.5)}
+        sim = KidnapSim([(10.0, 3.2), (4.5, 0.8)], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='all-found', targets_total=3)
+        runner.set_camera(CAMERA)
+        fly(runner, sim, 30)
+        where = {u: tuple(sim.pos[u][:2]) for u in starts}
+        t_found = runner.now()
+        runner._all_found_at(t_found)                     # the third confirmation (on_detections)
+        for _ in range(6):
+            fly_more(runner, sim, 0.5)
+        for d in runner.drones.values():
+            self.assertTrue(d.landed and d.done and d.goal is None, d.id)
+            self.assertLess(math.dist(where[d.id], sim.pos[d.id][:2]), 0.5, 'landed where it was, not at base')
+        self.assertTrue(runner.finished)
+        summary = runner.summary()
+        self.assertEqual(summary['t'], t_found, 'the timer stopped at the last confirmation')
+        self.assertEqual(summary['time_all_found_s'], t_found)
+        self.assertGreater(runner.now(), t_found + 2.0)
+        self.assertFalse(any('returning to base' in n['note'] for n in runner.notes))
+
 
 def fly_more(runner, sim, dt):
     """One more step of fly() on the clock the runner already has."""
@@ -561,3 +656,23 @@ def test_role_mix_follows_work_and_rebalances_after_loss():
     runner.incident_xy['drone3'] = (4.0, 0.0)
     runner._set_roles(drones[:2], {u: fields[u] for u in ('drone1', 'drone2')}, [])
     assert [d.role for d in drones[:2]] == ['standard'] * 2
+
+
+def test_a_leg_over_low_furniture_climbs_in_place_first():
+    runner, sim = ready_fleet({'drone1': (0.0, 0.0)})
+    drone = runner.drones['drone1']
+    from explore_runner import Goal, ALTITUDE_M
+    import exploration as ex
+    runner.map.risk_along = lambda a, b: {'level': 1, 'kinds': ['furniture below'], 'speed': None,
+                                         'altitude': ex.RAISED_ALTITUDE_M}
+    drone.goal = Goal('search-1', 'search', (3.0, 0.0), None, title='Search')
+    drone.points, drone.narrow, drone.single, drone.leg = [(3.0, 0.0)], [False], [False], 0
+    runner._fly_leg(drone, 0.0, sim.pose('drone1'), (3.0, 0.0), None, 0.5)
+    xyz = sim.goal['drone1'][0]
+    assert drone.climbing and tuple(xyz[:2]) == (0.0, 0.0) and xyz[2] == ex.RAISED_ALTITUDE_M
+    runner._leg_done(drone, 'SUCCEEDED', 1.0)
+    assert drone.leg == 0 and not drone.climbing, 'the climb is not the leg'
+    sim.pos['drone1'][2] = ex.RAISED_ALTITUDE_M
+    runner._fly_leg(drone, 2.0, sim.pose('drone1'), (3.0, 0.0), None, 0.5)
+    assert tuple(sim.goal['drone1'][0]) == (3.0, 0.0, ex.RAISED_ALTITUDE_M) and not drone.climbing
+    assert ALTITUDE_M < ex.RAISED_ALTITUDE_M

@@ -20,6 +20,7 @@ from mission_flight import CrashWatch, leg_time_limit, POSE_MAX_AGE_S, REJECT_RE
 from target_map import TargetMap
 
 ALTITUDE_M = rm.SEARCH_ALTITUDE_M
+CLIMB_TOL_M = 0.1              # below a raised leg's altitude by more than this: climb in place before flying it
 TAKEOFF_BELOW_M = 0.9
 SEARCH_SPEED_MPS = 0.5         # cap while exploring and searching: the camera must see what it flies past ...
 COVER_MAX_SPEED_MPS = 1.0      # ... and floor counts as searched only below this speed (was 0.6, but drone_flight
@@ -42,7 +43,15 @@ RESTART_MAX = 3                # ... is skipped by that drone
 LOC_WINDOW_S = 4.0             # kidnap watch: over this long (sim) ... (PX4 takes a GPS jump in gradually: 1.7 m of a
                                # 3.4 m kidnap within 2.4 s, Gazebo 2 Dec 09:36; 1 s windows never crossed the line)
 LOC_JUMP_M = 1.5               # ... PX4 says it moved this much further than SLAM does: it was moved, SLAM did not see it
-RELOC_TOL_M = 1.0              # SLAM has relocalised when it has moved as far as PX4 did, within this
+RELOC_TOL_M = 1.0              # SLAM has relocalised when it is where PX4's movement puts it, within this ...
+RELOC_HOLD_S = 3.0             # ... for this long (sim): one agreeing sample could be SLAM passing through
+RELOC_TIMEOUT_S = 180.0        # not relocalised after this long (sim): unresolved, and it stays on the ground
+SLAM_RUNAWAY_M = 3.0           # SLAM says it moved this much further than PX4 does within LOC_WINDOW_S: SLAM has
+                               # diverged (seed 111, 5 Dec: FAST-LIO ran to 99 m off within 13 s). Larger than a loop
+                               # closure's correction, so those do not land a drone
+ALIGN_HISTORY_S = 60.0         # healthy SLAM/PX4 samples kept to fit the rotation between their frames ...
+ALIGN_MIN_PATH_M = 2.0         # ... from at least this much travel; else only distances can be compared
+ALIGN_MAX_RESIDUAL_M = 0.5     # ... and only if SLAM and PX4 agree this well once rotated
 POSE_LOST_S = 20.0            # wall seconds without a SLAM pose while flying: counted as down (backup to CrashWatch)
 PROGRESS_CHECK_S = 1.0
 PROGRESS_MIN_M = 0.12          # cumulative progress towards the active waypoint
@@ -79,6 +88,8 @@ UNREACHED_SHARE = 0.5          # a frontier with no route yet still counts this 
 EXPLORE_VALUE = 0.6            # an explore task is worth this share of the unseen floor behind it (m^2): what the drone
                                # sees well on the way; the rest becomes search work
 MAX_PATCHES = 12               # search patches scored per decision (the largest)
+MAX_FURNITURE_TASKS = 4        # pieces of furniture (map features) with the most unseen top or legroom scored per decision
+FURNITURE_MIN_M2 = 0.3         # ... at least this much of it unseen
 PATCH_MIN_GAIN_M2 = 0.3        # a patch's viewpoint must show at least this much of it
 KEEP_UNKNOWN_M2 = 1000.0       # the value given to a drone's own task that came with none
 FRAGMENT_MERGE_M = 2.5         # frontier fragments this close (goal to goal, chained) are one explore task
@@ -107,6 +118,10 @@ MAKE_WAY_M = 2.5               # a drone with no task moves this far at most to 
 YIELD_RECHECK_S = 1.0
 PASS_WAIT_MOVING_S = 30.0      # ... or this long if the teammate in the way is moving (it clears the way soon)
 MOVING_MPS = 0.08              # a teammate flying at least this fast counts as moving
+TIMING_FRESH_S = 1.0           # a teammate's position this recent (sim s) lets its timing decide a crossing
+ARRIVE_MPS = (0.3, 1.0)        # this drone reaches a point along its leg at these speeds (slowest, fastest)
+SPEED_SPREAD = 0.4             # a teammate keeps within this share of its measured speed
+TIMING_MARGIN_S = 1.0          # ... and the two must be this far apart in time at every close place
 PASS_WAIT_S = 8.0              # waited this long (sim) for a teammate to clear the way: switch to the next best task
                                # and leave this one to the others (was 60 s; Gazebo run 1 Dec 16:19: drone3 waited
                                # behind drone2 for most of a minute while drone2 hovered over a search view)
@@ -164,8 +179,10 @@ class XDrone:
     altitude: float = ALTITUDE_M                      # ... and the height it flies it at
     leg_kinds: list = field(default_factory=list)
     yield_to: tuple | None = None
+    yielded: bool = False           # pulled aside once already while waiting for this passage
     sent_xy: tuple | None = None
     leg_start_xy: tuple | None = None
+    climbing: bool = False          # the leg sent is a climb in place before a leg over low furniture
     decided_at: float = -1e9
     skipped: list = field(default_factory=list)       # [xy] of tasks it could not finish (until it finishes one)
     call_back: bool = False                           # just finished or gave up a task: ask for the next one
@@ -189,7 +206,8 @@ class XDrone:
     recalled: bool = False                            # sent home from Mission Control: no tasks until launched again
     power_cut_at: float | None = None                 # Mission Control cut its power (crash test): when
     loc_samples: list = field(default_factory=list)   # [(t, SLAM xy, PX4 (east, north, resets m))]: kidnap watch
-    loc_lost: dict | None = None                      # its localisation was lost (moved, SLAM did not follow): what/when
+    loc_lost: dict | None = None                      # its localisation was lost: cause, state, evidence (_lose_localisation)
+    loc_history: list = field(default_factory=list)   # healthy [(t, SLAM xy, PX4 xy)]: the frames' rotation (_fit_rotation)
 
 
 class ExploreRunner:
@@ -211,8 +229,10 @@ class ExploreRunner:
         self.blocked: dict[str, str] = {}
         self.incident_xy: dict[str, tuple] = {}
         self.notes, self.history = [], []             # history: finished goals, for Mission Control
-        self.phase = 'search'                         # search -> home (all found, or nothing left) -> done
+        self.phase = 'search'                         # search -> home (nothing left) or landing (all found) -> done
         self.finished = False
+        self.stopped_t = None                         # all targets found: the mission time it stopped at
+        self.land_all = False                         # ... and every drone is to land where it is (next tick)
         self.nothing_since = None
         self.recheck_started = None
         self.recheck_finished = False
@@ -246,13 +266,25 @@ class ExploreRunner:
             self.targets.set_occupancy([(round(x / step), round(y / step), round(z / step)) for x, y, z in cells_xyz])
 
     def on_scan(self, origin_xy, points_xyz) -> None:
+        """origin_xy: the lidar's (x, y), or (x, y, z) so the map knows the rays' heights (low furniture flown over)."""
         self.map.add_scan(origin_xy, points_xyz)
 
     def on_detections(self, uav: str, stamp: float, pose, boxes, width: int, height: int) -> None:
         drone = self.drones.get(uav)
-        if drone is None or drone.crashed or pose is None or not self.targets.fx:
+        if drone is None or drone.crashed or not self.targets.fx:
             return
         if self.phase != 'search':          # all found (or nothing left): a sighting on the way home is not a 4th of 3
+            return
+        context = {'job': drone.goal.kind if drone.goal else None, 'speed': round(drone.speed, 2)}
+        if drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
+            for box in boxes:                   # its pose is wrong: kept out of the shared targets
+                self.targets.decide(uav, stamp, 'drone localisation lost', context,
+                                    conf=float(box.get('confidence', 0.0)))
+            return
+        if pose is None:                    # no navigation pose within target_map.POSE_MATCH_S of the image
+            for box in boxes:
+                self.targets.decide(uav, stamp, 'no pose at the image time', context,
+                                    conf=float(box.get('confidence', 0.0)))
             return
         # The detector publishes even empty frames, stamped at acquisition; pose is matched to that stamp.
         # Calibration freshness is not image evidence. A repeated or older frame adds no new heading.
@@ -264,13 +296,40 @@ class ExploreRunner:
         for box in boxes:
             # Only on floor the drones have seen to be empty: a box through an unmapped outer wall was placed
             # 2 m outside the building (Gazebo run 023706).
-            self.targets.add(uav, stamp, pose, box, width, height, accept=self.map.near_free)
+            # On floor the drones have seen to be empty, or on a furniture top they have mapped (a target on a bed).
+            self.targets.add(uav, stamp, pose, box, width, height, context=context, heights=self.map.surface_heights,
+                             accept=lambda xy: self.map.near_free(xy) or self.map.on_furniture(xy))
         after = self.targets.summary()['found_count']
         if after > before:
             # The list is in sighting order, not confirmation order: name the one confirmed just now.
             found = max(self.targets.summary()['found'], key=lambda t: t.get('confirmed_t') or 0.0)
             self.note(f'{uav} confirmed target {after} of {self.targets_total} at '
                       f'({found["xy"][0]:.1f}, {found["xy"][1]:.1f})')
+            if not self.full_search and after >= self.targets_total and self.stopped_t is None:
+                self._all_found_at(self.now())
+
+    def _all_found_at(self, t):
+        """
+        Every target is found (a find-targets mission): the mission's time stops here, as in the human-run tests,
+        and every flying drone lands where it is; none flies home. The landing is done by the next tick (this is
+        called from the detector's callback).
+        """
+        self.stopped_t = t
+        self.land_all = True
+        self.note(f'all {self.targets_total} targets found at {t:.1f} s: the timer stops and every drone lands '
+                  'where it is')
+
+    def _land_all_where_they_are(self):
+        self.land_all = False
+        self.phase = 'landing'
+        for drone in self.drones.values():
+            if drone.crashed or drone.done:
+                continue
+            self._drop(drone, 'all targets found')
+            drone.switch_to, drone.passage = None, None
+            if drone.airborne and not drone.landed:
+                self._land(drone)                      # PX4 lands it straight down where it is
+            drone.done = True
 
     # ----- time and notes -----
     def now(self) -> float:
@@ -285,6 +344,8 @@ class ExploreRunner:
             self.write_record()
             return
         now = self.clock() - self.t0
+        if self.land_all:
+            self._land_all_where_they_are()
         poses = {u: self.transport.pose(u) for u in self.drones}
         self._check_crashes(now, poses)
         self._sense(now, poses)
@@ -329,22 +390,21 @@ class ExploreRunner:
 
     def _watch_localisation(self, drone, now, pose):
         """
-        The kidnapped-drone check: PX4's own estimate (simulated GPS + IMU) against SLAM. If PX4 says the drone moved
-        LOC_JUMP_M further than SLAM does within LOC_WINDOW_S, or PX4 reset its position by that much, the drone was
-        moved and SLAM did not follow. drone_flight steers on SLAM (its velocities are turned by SLAM's heading, its
-        goals are in SLAM's frame), so it cannot fly safely: PX4 lands it on its own estimate. Gazebo kidnap test,
-        2 Dec: moved 12 m, the drone flew on for 3 s on the wrong position and crashed.
+        The lost-localisation check: PX4's own estimate (simulated GPS + IMU) against SLAM, both ways. drone_flight
+        steers on SLAM (its velocities are turned by SLAM's heading, its goals are in SLAM's frame), so a drone whose
+        SLAM is wrong cannot fly safely: PX4 lands it on its own estimate.
+          moved  PX4 says it moved LOC_JUMP_M further than SLAM does within LOC_WINDOW_S, or PX4 reset its position by
+                 that much: it was moved and SLAM did not follow (Gazebo kidnap test, 2 Dec: moved 12 m, the drone flew
+                 on for 3 s on the wrong position and crashed).
+          slam   SLAM says it moved SLAM_RUNAWAY_M further than PX4 does: SLAM has diverged.
+        Landed, it waits for SLAM to relocalise (_watch_recovery).
         """
         px4 = self.transport.px4_xy(drone.id) if hasattr(self.transport, 'px4_xy') else None
         if px4 is None or pose is None or pose[3] > POSE_MAX_AGE_S:
             return
         slam = (float(pose[0][0]), float(pose[0][1]))
-        if drone.loc_lost is not None:          # landed after a kidnap: has SLAM caught up?
-            lost = drone.loc_lost
-            if not lost.get('relocalised') and abs(math.dist(slam, lost['slam']) - lost['moved']) < RELOC_TOL_M:
-                lost['relocalised'] = True
-                self.note(f'{drone.id}: SLAM has relocalised ({math.dist(slam, lost["slam"]):.1f} m from where it was '
-                          'lost); it can be launched again')
+        if drone.loc_lost is not None:
+            self._watch_recovery(drone, now, slam, px4)
             return
         if not drone.airborne or drone.landed or drone.crashed or drone.done:
             drone.loc_samples.clear()
@@ -359,13 +419,76 @@ class ExploreRunner:
         dp = math.dist(px4[:2], p0[:2])
         reset = px4[2] - p0[2]
         if dp - ds > LOC_JUMP_M or reset > LOC_JUMP_M:
-            self._lose_localisation(drone, now, s0, ds, max(dp, reset), now - t0)
+            self._lose_localisation(drone, now, 'moved', s0, p0, ds, max(dp, reset), now - t0)
+        elif ds - dp > SLAM_RUNAWAY_M:
+            self._lose_localisation(drone, now, 'slam', s0, p0, ds, dp, now - t0)
+        else:
+            # Healthy: kept for the rotation between the frames (only samples older than the window, so a loss that
+            # is building up is not in it).
+            drone.loc_history.append((t0, s0, (float(p0[0]), float(p0[1]))))
+            while drone.loc_history and now - drone.loc_history[0][0] > ALIGN_HISTORY_S:
+                drone.loc_history.pop(0)
 
-    def _lose_localisation(self, drone, now, slam_before, ds, dp, dt):
-        drone.loc_lost = {'t': now, 'slam': slam_before, 'moved': dp, 'relocalised': False}
+    @staticmethod
+    def _fit_rotation(history):
+        """
+        The rotation (rad) taking PX4's displacements onto SLAM's, fitted over healthy flight, or None when the drone
+        has not travelled ALIGN_MIN_PATH_M or the fit is poor (then only distances can be compared).
+        """
+        if len(history) < 3:
+            return None
+        _, s0, p0 = history[0]
+        a = [(p[0] - p0[0], p[1] - p0[1]) for _, _, p in history]
+        b = [(s[0] - s0[0], s[1] - s0[1]) for _, s, _ in history]
+        path = sum(math.dist(history[k][2], history[k + 1][2]) for k in range(len(history) - 1))
+        if path < ALIGN_MIN_PATH_M:
+            return None
+        theta = math.atan2(sum(ax * by - ay * bx for (ax, ay), (bx, by) in zip(a, b)),
+                           sum(ax * bx + ay * by for (ax, ay), (bx, by) in zip(a, b)))
+        c, s = math.cos(theta), math.sin(theta)
+        residual = sum(math.dist((c * ax - s * ay, s * ax + c * ay), bb) for (ax, ay), bb in zip(a, b)) / len(a)
+        return theta if residual <= ALIGN_MAX_RESIDUAL_M else None
+
+    def _watch_recovery(self, drone, now, slam, px4):
+        """
+        Landed after losing its localisation: relocalised once SLAM is where PX4's movement since then puts it (by
+        direction too, when the frames' rotation is known), within RELOC_TOL_M for RELOC_HOLD_S. Unresolved after
+        RELOC_TIMEOUT_S: it stays on the ground. Its scans and sightings are kept out of the shared map meanwhile.
+        """
+        lost = drone.loc_lost
+        if lost.get('relocalised'):
+            return
+        dp = (px4[0] - lost['px4'][0], px4[1] - lost['px4'][1])
+        if lost['rotation'] is not None:
+            c, s = math.cos(lost['rotation']), math.sin(lost['rotation'])
+            expect = (lost['slam'][0] + c * dp[0] - s * dp[1], lost['slam'][1] + s * dp[0] + c * dp[1])
+            err = math.dist(slam, expect)
+        else:
+            err = abs(math.dist(slam, lost['slam']) - math.hypot(*dp))
+        lost['error_m'] = round(err, 2)
+        if err < RELOC_TOL_M:
+            if lost.get('agree_since') is None:
+                lost['agree_since'] = now
+            if now - lost['agree_since'] >= RELOC_HOLD_S:
+                lost['relocalised'], lost['state'] = True, 'relocalised'
+                how = 'position' if lost['rotation'] is not None else 'distance only: the frames\' rotation unknown'
+                self.note(f'{drone.id}: SLAM has relocalised ({err:.1f} m from where PX4 puts it for '
+                          f'{RELOC_HOLD_S:.0f} s; checked by {how}); it can be launched again')
+            return
+        lost['agree_since'] = None
+        if lost['state'] != 'unresolved' and now - lost['t'] > RELOC_TIMEOUT_S:
+            lost['state'] = 'unresolved'
+            self.note(f'{drone.id}: SLAM has not relocalised in {RELOC_TIMEOUT_S:.0f} s ({err:.1f} m from where PX4 '
+                      'puts it): unresolved, it stays on the ground')
+
+    def _lose_localisation(self, drone, now, cause, slam_before, px4_before, ds, dp, dt):
+        drone.loc_lost = {'t': now, 'cause': cause, 'state': 'holding', 'slam': slam_before,
+                          'px4': (float(px4_before[0]), float(px4_before[1])), 'moved': dp, 'relocalised': False,
+                          'rotation': self._fit_rotation(drone.loc_history), 'agree_since': None, 'error_m': None}
         drone.loc_samples.clear()
+        why = ('(kidnapped?)' if cause == 'moved' else '(SLAM has diverged)')
         self.note(f'{drone.id}: PX4 says it moved {dp:.1f} m in {dt:.1f} s, SLAM {ds:.1f} m: localisation lost '
-                  '(kidnapped?); PX4 lands it where it is')
+                  f'{why}; PX4 lands it where it is')
         self._drop(drone, 'localisation lost')
         drone.passage = None
         self._land(drone)
@@ -447,6 +570,7 @@ class ExploreRunner:
             if drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
                 return False, f'{uav} lost its localisation and SLAM has not relocalised: it would fly on a wrong position'
             drone.loc_lost = None
+            drone.loc_history.clear()               # SLAM may have restarted in a new frame: fit the rotation afresh
             drone.done = drone.landed = drone.airborne = drone.recalled = False
             drone.goal, drone.switch_to, drone.home_since, drone.decided_at = None, None, None, -1e9
             drone.call_back, drone.idle_since, drone.idle_noted, drone.home_blocked = False, None, False, 0
@@ -509,7 +633,7 @@ class ExploreRunner:
             fresh = (self.transport.camera_age(drone.id) <= CAMERA_FRESH_S
                      if hasattr(self.transport, 'camera_age') else True)
             if fresh and drone.speed <= COVER_MAX_SPEED_MPS and 0.8 <= float(xyz[2]) <= 1.6:
-                self.map.add_view(xyz[:2], yaw_of(quat))
+                self.map.add_view(xyz[:2], yaw_of(quat), cam_z=float(xyz[2]))
 
     def _speed(self, kind):
         return HOME_SPEED_MPS if kind == 'home' else SEARCH_SPEED_MPS
@@ -894,6 +1018,30 @@ class ExploreRunner:
             space = layout.space_at(xy) if layout is not None else 0
             tasks.append({'id': tid, 'kind': 'search', 'goals': [xy], 'yaw': yaw, 'value': gain,
                           'room_searched': rooms.get(space, 0.0), 'title': f'Search {self._compass(xy)} floor'})
+        # Furniture (the map's features): its top and the floor under it are searched from views of their own, so
+        # what is on a bed or under a table is looked for as a task like any floor, not only from views chosen for
+        # floor (Search at more than one height, documentation/MAP_HEIGHTS_AND_PASSAGES.md).
+        pieces = [f for f in self.map.features() if f['kind'] != 'lamp'
+                  and f['top_unseen_m2'] + f['under_unseen_m2'] >= FURNITURE_MIN_M2]
+        for piece in sorted(pieces, key=lambda f: -(f['top_unseen_m2'] + f['under_unseen_m2']))[:MAX_FURNITURE_TASKS]:
+            mask = self.map.feature_mask(piece['id'])
+            field = next((fields[d.id] for d in drones if fields.get(d.id) is not None), None)
+            if mask is None or field is None:
+                continue
+            view = self.map.best_view(field, claimed=claimed, speed=ta.TRAVEL_MPS, dwell=DWELL_S,
+                                      min_gain=PATCH_MIN_GAIN_M2, surfaces=mask)
+            if view is None:
+                continue
+            xy, yaw, gain, _ = view
+            x, y = self.map.cell(xy) + self.map.k0
+            tid = f'search-{x}-{y}-{round(yaw, 2)}'
+            if tid in self.done_views or tid in held or any(t['id'] == tid for t in tasks):
+                continue
+            under = piece['under_unseen_m2'] > 0 and piece['under_unseen_m2'] >= piece['top_unseen_m2']
+            what = (f'Look under {piece["label"].lower()}' if under else f'Search top of {piece["label"].lower()}')
+            space = layout.space_at(xy) if layout is not None else 0
+            tasks.append({'id': tid, 'kind': 'search', 'goals': [xy], 'yaw': yaw, 'value': gain,
+                          'room_searched': rooms.get(space, 0.0), 'title': what, 'feature': piece['id']})
         ids = {t['id'] for t in tasks}
         for g in list(self.waiting_tasks.values()):     # tasks a drone gave up stay open to the fleet
             if g.id in ids or g.id in self.done_views or self._claimed(g.id):
@@ -1482,14 +1630,6 @@ class ExploreRunner:
             drone.pass_wait = now
             self.note(f'{drone.id}: waiting for {blocker} to clear the route')
         drone.waiting_for = blocker
-        if drone.passage is None and (other.waiting_for != drone.id or not self._goes_first(drone, other)):
-            spot = self.map.waiting_spot(tuple(pose[0][:2]), keep_clear,
-                                         radius=YIELD_RADIUS_M, gap=PASS_APART_M)
-            if spot is not None:
-                drone.yield_to = spot
-                self.note(f'{drone.id}: yielding to {blocker} at a low-risk spot')
-                self._fly_leg(drone, now, pose, spot, None, DOOR_SPEED_MPS)
-                return
         # A teammate that is moving clears the way soon: wait longer for it (PASS_WAIT_MOVING_S). Run 2 Dec 03:24: two
         # drones took turns in a corridor, each dropping its task after 8 s while the other was still flying through
         # (11 of 12 drops). The 8 s switch stays for a teammate that is not moving.
@@ -1497,10 +1637,22 @@ class ExploreRunner:
         limit = PASS_WAIT_MOVING_S if moving else PASS_WAIT_S
         # A teammate is temporary traffic, not evidence that the route home is impassable.
         # Keep waiting and checking the route instead of spending a home failure and landing early.
+        # Checked before pulling aside: it used to come after, so a drone that found a spot every recheck pulled aside
+        # again and again and never gave up the task (seed 111, 4 Dec: 12 times in 45 s on one verify task).
         if now - drone.pass_wait > limit and drone.passage is None and drone.goal.kind != 'home':
-            drone.pass_wait, drone.waiting_for = None, None
+            drone.pass_wait, drone.waiting_for, drone.yielded = None, None, False
             self._fail_goal(drone, now, f'{blocker} is in the way')
             return
+        # Pull aside once per wait, then hold there.
+        if (drone.passage is None and not drone.yielded
+                and (other.waiting_for != drone.id or not self._goes_first(drone, other))):
+            spot = self.map.waiting_spot(tuple(pose[0][:2]), keep_clear,
+                                         radius=YIELD_RADIUS_M, gap=PASS_APART_M)
+            if spot is not None:
+                drone.yield_to, drone.yielded = spot, True
+                self.note(f'{drone.id}: yielding to {blocker} at a low-risk spot')
+                self._fly_leg(drone, now, pose, spot, None, DOOR_SPEED_MPS)
+                return
         drone.wait_until = now + YIELD_RECHECK_S
 
     def _make_way(self, idle, waiting, now, waiting_pose):
@@ -1537,17 +1689,46 @@ class ExploreRunner:
             return _samples((drone.last_xyz[:2], drone.sent_xy))
         return [drone.last_xyz[:2]] if drone.last_xyz is not None else []
 
-    def _teammate_in_the_way(self, drone, here, point):
+    def _teammate_in_the_way(self, drone, here, point, now=None):
         """Check the whole next leg, including a teammate holding position."""
         leg = _samples((here, point))[1:]
         for other in self._flying_mates(drone):
             line = self._active_line(other)
             if not line:
                 continue
-            if all(math.dist(q, p) + 1e-6 >= min(PASS_APART_M, math.dist(here, p)) for q in leg for p in line):
+            close = [(i, j) for i, q in enumerate(leg) for j, p in enumerate(line)
+                     if math.dist(q, p) + 1e-6 < min(PASS_APART_M, math.dist(here, p))]
+            if not close:
                 continue             # already close is OK only when the new leg moves us apart
+            if now is not None and self._clear_in_time(other, here, leg, line, close, now):
+                continue
             return other
         return None
+
+    def _clear_in_time(self, other, here, leg, line, close, now) -> bool:
+        """
+        True if a moving teammate will have passed every place where the two routes come close before this drone
+        gets there (or this drone passes it before the teammate arrives). Seed 111 runs, 4-5 Dec: of 357 drone-seconds
+        spent waiting, 65% were for a teammate that was flying, 70% in open rooms; checked by place alone, a drone
+        waited for a teammate's whole route even where the teammate would be metres further on by then.
+        Only with fresh information about a teammate that is flying its own leg (not a passage, not hovering);
+        otherwise the place alone decides, as before. A teammate stays at its goal once there.
+        """
+        if (other.passage is not None or not other.in_flight or other.sent_xy is None or other.last_t is None
+                or now - other.last_t > TIMING_FRESH_S or other.speed < MOVING_MPS):
+            return False
+        along_me = [math.dist(here, q) for q in leg]
+        along_it = [0.0]
+        for a, b in zip(line, line[1:]):
+            along_it.append(along_it[-1] + math.dist(a, b))
+        end = len(line) - 1
+        for i, j in close:
+            me = (along_me[i] / ARRIVE_MPS[1] - TIMING_MARGIN_S, along_me[i] / ARRIVE_MPS[0] + TIMING_MARGIN_S)
+            it_lo = along_it[j] / (other.speed * (1 + SPEED_SPREAD))
+            it_hi = float('inf') if j == end else along_it[j] / (other.speed * (1 - SPEED_SPREAD))
+            if me[0] <= it_hi and it_lo <= me[1]:
+                return False
+        return True
 
     @staticmethod
     def _goes_first(drone, other) -> bool:
@@ -1580,14 +1761,14 @@ class ExploreRunner:
                 self._wait_for(drone, blocker, now, pose, keep_clear, reason='passage', checked_path=stretch[1])
                 return
         if not takeoff:
-            other = self._teammate_in_the_way(drone, here, point)
+            other = self._teammate_in_the_way(drone, here, point, now)
             if other is not None:
                 self._wait_for(drone, other.id, now, pose, self._active_line(other),
                                checked_path=[here, point])
                 return
         if stretch is not None and drone.passage is None:
             drone.passage = stretch
-        drone.pass_wait, drone.waiting_for = None, None
+        drone.pass_wait, drone.waiting_for, drone.yielded = None, None, False
         yaw = drone.goal.yaw if drone.leg == len(drone.points) - 1 else None
         speed = DOOR_SPEED_MPS if drone.narrow[drone.leg] else self._speed(drone.goal.kind)
         self._fly_leg(drone, now, pose, point, yaw, speed)
@@ -1604,7 +1785,11 @@ class ExploreRunner:
         zone = self.map.risk_along(pose[0][:2], point)
         if zone['speed'] is not None:
             speed = min(speed, zone['speed'])
-        altitude = ALTITUDE_M
+        altitude = zone.get('altitude') or ALTITUDE_M
+        drone.climbing = False
+        if altitude > ALTITUDE_M + 0.05 and float(pose[0][2]) < altitude - CLIMB_TOL_M:
+            # Over low furniture: climb where it is first, so it crosses at the raised height, not climbing on the way
+            point, yaw, drone.climbing = tuple(pose[0][:2]), None, True
         drone.leg_speed, drone.altitude, drone.leg_kinds = round(speed, 2), altitude, zone['kinds']
         drone.sent_xy = tuple(point)
         drone.leg_start_xy = tuple(pose[0][:2])
@@ -1676,6 +1861,9 @@ class ExploreRunner:
         if outcome == 'SUCCEEDED':
             self._clear_passage(drone, self.transport.pose(drone.id))
             drone.rejects = drone.aborts = 0
+            if drone.climbing:                 # climbed in place for a leg over furniture: now fly that leg
+                drone.climbing = False
+                return
             # A near-zero doorway approach is already reached when sent. Replanning it immediately can recreate
             # the same approach forever; continue the already-planned crossing and retain its passage checks.
             was_short_passage = (drone.leg < len(drone.single) and drone.single[drone.leg]
@@ -1789,7 +1977,7 @@ class ExploreRunner:
     def _release(self, drone):
         drone.yield_to, drone.sent_xy = None, None
         drone.goal, drone.points, drone.narrow, drone.leg = None, [], [], 0
-        drone.single, drone.pass_wait, drone.waiting_for = [], None, None
+        drone.single, drone.pass_wait, drone.waiting_for, drone.yielded = [], None, None, False
         self._clear_passage(drone, self.transport.pose(drone.id))
         drone.in_flight, drone.hover_until = False, 0.0
         drone.cancel_requested, drone.cancelling_blocked = False, False
@@ -1837,13 +2025,16 @@ class ExploreRunner:
                                 'yielding': drone.yield_to is not None,
                                 'landed': drone.landed, 'airborne': drone.airborne, 'recalled': drone.recalled,
                                 'loc_lost': bool(drone.loc_lost and not drone.loc_lost.get('relocalised')),
+                                'loc_state': ({k: drone.loc_lost[k] for k in ('cause', 'state', 'error_m')}
+                                              if drone.loc_lost else None),
                                 'zone': drone.zone[1], 'zone_level': drone.zone[0],
                                 'leg_speed': drone.leg_speed if drone.goal else None,
                                 'altitude': drone.altitude if drone.goal else None, 'leg_zones': drone.leg_kinds}
         targets = self.targets.summary()
         targets['total'] = self.targets_total
         return {'run_id': self.run_id, 'mode': 'explore', 'full_search': self.full_search, 'phase': self.phase,
-                't': self.now(), 'finished': self.finished, 'tasks': tasks, 'drones': drones,
+                't': self.now() if self.stopped_t is None else self.stopped_t, 'time_all_found_s': self.stopped_t,
+                'sim_start_t': self.t0, 'finished': self.finished, 'tasks': tasks, 'drones': drones,
                 'explore_share': round(self.explore_share, 2), 'work_m2': self.work_m2, 'allocation': self.allocation, 'incident_checks': dict(self.checked),
                 'notes': self.notes[-40:], 'targets': targets, 'explore': self.map.stats(),
                 'frontiers': len(self.map.frontiers()), 'risk': self.map.risk_stats()}
@@ -1854,6 +2045,7 @@ class ExploreRunner:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         record = self.summary()
         record['notes'] = self.notes                  # all of them (the live summary keeps the last 40)
+        record['sighting_trace'] = list(self.targets.trace)   # the latest sighting decisions and their reasons
         tmp = self.out_dir / 'mission.json.tmp'
         tmp.write_text(json.dumps(record, indent=1, default=str))
         tmp.replace(self.out_dir / 'mission.json')

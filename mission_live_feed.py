@@ -32,7 +32,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from target_map import camera_from_sdf, OCTOMAP_STEP_M, TARGET_MATCH_M, TargetMap  # noqa: F401  (TargetMap is also imported from here by tests)
+from target_map import attitude, camera_from_sdf, OCTOMAP_STEP_M, pose_between, TARGET_MATCH_M, TargetMap  # noqa: F401,E501  (TargetMap is also imported from here by tests)
 
 STATE_PERIOD_S = 0.25          # wall seconds between state.json writes
 RECORD_PERIOD_S = 0.5          # simulation seconds between recorded state lines
@@ -181,7 +181,7 @@ def main(argv=None) -> int:
         pose = (p.x, p.y, p.z, yaw_of((q.x, q.y, q.z, q.w)))
         with lock:
             nav[name] = pose
-            nav_history[name].append((stamp_s(msg.header) or sim_now(), pose))
+            nav_history[name].append((stamp_s(msg.header) or sim_now(), pose + attitude((q.x, q.y, q.z, q.w))[1:]))
 
     def on_image(msg, name):
         if msg.encoding not in ('rgb8', 'bgr8') or not msg.width:
@@ -219,12 +219,8 @@ def main(argv=None) -> int:
             targets.set_occupancy(cells)
 
     def pose_at(name, t):
-        """The navigation pose closest in time to t (the drone's own estimate, not Gazebo truth)."""
-        h = nav_history[name]
-        if not h:
-            return None
-        best = min(h, key=lambda item: abs(item[0] - t))
-        return best[1] if abs(best[0] - t) < 1.0 else None
+        """The navigation pose (x, y, z, yaw, roll, pitch) at t (the drone's own estimate, not Gazebo truth)."""
+        return pose_between([(s, *p) for s, p in nav_history[name]], t)
 
     def on_detections(msg):
         try:
@@ -262,7 +258,7 @@ def main(argv=None) -> int:
             t_s = (stamp_ns * 1e-9) if stamp_ns > 0 else sim_now()
             with lock:
                 nav[name] = pose
-                nav_history[name].append((t_s, pose))
+                nav_history[name].append((t_s, pose + attitude((q.x, q.y, q.z, q.w))[1:]))
 
     node.create_timer(0.05, poll_slam_tf)
     for n, name in enumerate(names, start=1):

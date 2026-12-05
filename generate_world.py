@@ -1181,7 +1181,7 @@ def open_spots(room, items, zones):
     return spots
 
 
-def choose_spawns(rooms, types, walls, doors, furniture, rng):
+def choose_spawns(rooms, types, walls, doors, furniture, rng, count=SPAWN_COUNT):
     """Pick a start pose for every drone, all in one open room so they begin the search together.
 
     Rooms with more open floor are more likely, and corridors are used only if no open room has
@@ -1199,7 +1199,7 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
     headings = [k * math.pi / 4 for k in range(8)]
     for allowed_types in (SPAWN_ROOM_TYPES, (CORRIDOR,)):
         spots = {i: open_spots(rooms[i], low[i], zones) for i, kind in enumerate(types) if kind in allowed_types}
-        remaining = [i for i in spots if len(spots[i]) >= SPAWN_COUNT]
+        remaining = [i for i in spots if len(spots[i]) >= count]
         while remaining:
             i = rng.choices(remaining, [len(spots[r]) for r in remaining])[0]
             for _ in range(PLACEMENT_ATTEMPTS):
@@ -1207,9 +1207,9 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
                 for x, y in rng.sample(spots[i], len(spots[i])):
                     if all(math.hypot(x - a, y - b) >= SPAWN_SPACING for a, b in chosen):
                         chosen.append((x, y))
-                        if len(chosen) == SPAWN_COUNT:
+                        if len(chosen) == count:
                             break
-                if len(chosen) < SPAWN_COUNT:
+                if len(chosen) < count:
                     continue
                 spawns = []
                 for x, y in chosen:
@@ -1218,10 +1218,10 @@ def choose_spawns(rooms, types, walls, doors, furniture, rng):
                     yaw = max(headings, key=lambda h: free_run(x, y, h, obstacles + others))
                     if free_run(x, y, yaw, obstacles + others) >= SPAWN_MIN_RUN:
                         spawns.append(Spawn(x, y, yaw, i))
-                if len(spawns) == SPAWN_COUNT:
+                if len(spawns) == count:
                     return spawns
             remaining.remove(i)
-    raise ValueError(f'no room has space to start {SPAWN_COUNT} drones')
+    raise ValueError(f'no room has space to start {count} drones')
 
 
 def placed_model(world, name, p):
@@ -1321,7 +1321,7 @@ def build_sdf(rooms, types, walls, doors, furniture, targets, spawns, decor, s, 
     return ET.ElementTree(sdf)
 
 
-def generate(seed, s, colour_rooms=False):
+def generate(seed, s, colour_rooms=False, spawn_count=SPAWN_COUNT):
     """Return (rooms, types, walls, doors, furniture, targets, spawns, decor, notes) for the seed.
 
     targets is a list of (room index, Placed).
@@ -1336,7 +1336,7 @@ def generate(seed, s, colour_rooms=False):
         raise ValueError(f'detail must be one of {", ".join(DETAIL_LEVELS)}')
     furniture, notes = furnish_rooms(rooms, types, doors, random.Random(f'{seed}:furniture'), s.detail == 'full')
     # Drones first, so the targets can be kept out of their start room.
-    spawns = choose_spawns(rooms, types, walls, doors, furniture, random.Random(f'{seed}:spawns'))
+    spawns = choose_spawns(rooms, types, walls, doors, furniture, random.Random(f'{seed}:spawns'), spawn_count)
     targets = place_targets(rooms, furniture, doors, spawns[0].room, random.Random(f'{seed}:targets'), s)
     decor = []
     if s.detail != 'basic':
@@ -1351,6 +1351,7 @@ def main():
     defaults = Settings()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--spawn-count', type=int, choices=range(1, 6), default=SPAWN_COUNT)
     parser.add_argument('--width', type=float, default=defaults.width, help='building size along x (m)')
     parser.add_argument('--depth', type=float, default=defaults.depth, help='building size along y (m)')
     parser.add_argument('--min-room', type=float, default=defaults.min_room, help='smallest room side (m)')
@@ -1382,7 +1383,7 @@ def main():
     args = parser.parse_args()
     s = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
 
-    rooms, types, walls, doors, furniture, targets, spawns, decor, notes = generate(args.seed, s, args.colour_rooms)
+    rooms, types, walls, doors, furniture, targets, spawns, decor, notes = generate(args.seed, s, args.colour_rooms, args.spawn_count)
     door_count = validate(rooms, types, doors)
     if args.no_furniture:
         furniture = [[] for _ in rooms]

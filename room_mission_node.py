@@ -35,6 +35,7 @@ from sensor_msgs.msg import CameraInfo, PointCloud2  # noqa: E402
 from sensor_msgs_py import point_cloud2  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
+from target_map import attitude, pose_between, POSE_MATCH_S  # noqa: E402
 GOAL_STATUS = {4: 'SUCCEEDED', 5: 'CANCELED', 6: 'ABORTED'}  # action_msgs GoalStatus
 
 
@@ -48,7 +49,7 @@ class RosTransport:
         self.handles, self.param_clients, self.tilts = {}, {}, {}
         self.px4_positions = {}       # PX4's own estimate (simulated GPS + IMU): the check on SLAM
         self.px4_status = {}          # last PX4 status and wall-clock receipt time
-        self.history = {uav: deque(maxlen=300) for uav in fleet}   # (stamp s, x, y, z, yaw): detections' poses
+        self.history = {uav: deque(maxlen=300) for uav in fleet}   # (stamp s, x, y, z, yaw, roll, pitch)
         self.land_pubs, self.system_ids = {}, {}
         self.fleet = list(fleet)
         self._last_tf_stamp = {}
@@ -96,27 +97,24 @@ class RosTransport:
                 continue
             self._last_tf_stamp[uav] = stamp
             t, q = tf.transform.translation, tf.transform.rotation
-            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            yaw, roll, pitch = attitude((q.x, q.y, q.z, q.w))
             with self.lock:
                 self.poses[uav] = ((t.x, t.y, t.z), (q.x, q.y, q.z, q.w), stamp, time.monotonic())
-                self.history[uav].append((stamp * 1e-9, t.x, t.y, t.z, yaw))
+                self.history[uav].append((stamp * 1e-9, t.x, t.y, t.z, yaw, roll, pitch))
 
     def _pose(self, uav, msg):
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
         stamp = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
-        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        yaw, roll, pitch = attitude((q.x, q.y, q.z, q.w))
         with self.lock:
             self.poses[uav] = ((p.x, p.y, p.z), (q.x, q.y, q.z, q.w), stamp, time.monotonic())
-            self.history[uav].append((stamp * 1e-9, p.x, p.y, p.z, yaw))
+            self.history[uav].append((stamp * 1e-9, p.x, p.y, p.z, yaw, roll, pitch))
 
-    def pose_at(self, uav, stamp_s):
-        """The drone's own pose (x, y, z, yaw) closest to stamp_s, within 1 s, else None."""
+    def pose_at(self, uav, stamp_s, max_gap=POSE_MATCH_S):
+        """The drone's own pose (x, y, z, yaw, roll, pitch) at stamp_s (target_map.pose_between), else None."""
         with self.lock:
             hist = list(self.history.get(uav, ()))
-        if not hist:
-            return None
-        best = min(hist, key=lambda h: abs(h[0] - stamp_s))
-        return best[1:] if abs(best[0] - stamp_s) <= 1.0 else None
+        return pose_between(hist, stamp_s, max_gap)
 
     def _status(self, uav, number, msg):
         with self.lock:
@@ -256,6 +254,16 @@ class RosTransport:
         handle.cancel_goal_async()
         return True
 
+    def set_face_travel(self, uav, on: bool) -> bool:
+        """Ask drone_flight to face the way it travels (its face_travel parameter); False if not up yet."""
+        client = self.param_clients.get(uav)
+        if client is None or not client.service_is_ready():
+            return False
+        request = SetParameters.Request()
+        request.parameters = [Parameter('face_travel', Parameter.Type.BOOL, bool(on)).to_parameter_msg()]
+        client.call_async(request)
+        return True
+
     def set_max_speed(self, uav, mps):
         # Intentionally ignored: drone_flight uses its Bayesian-optimized adaptive speed equation.
         return
@@ -280,10 +288,20 @@ class MissionNode(Node):
         self.started = False
         self.status_pub = self.create_publisher(String, '/room_mission/status', 10)
         self.create_timer(0.5, self.tick)
+        # drone_flight's optional face_travel (heading.py): asked for once each drone_flight is up.
+        self.face_pending = set(self.fleet) if args.face_travel else set()
+        if self.face_pending:
+            self.create_timer(1.0, self._push_face_travel)
         self.last_notes = 0
         self.commands = Path(args.out) / 'commands'        # Mission Control's drone buttons (mission_server.py)
         self.get_logger().info(f'mission {args.run_id}: exploration, {self.runner.targets_total} hidden targets, '
                                f'fleet {", ".join(self.fleet)}, record {args.out}')
+
+    def _push_face_travel(self):
+        for uav in sorted(self.face_pending):
+            if self.transport.set_face_travel(uav, True):
+                self.face_pending.discard(uav)
+                self.runner.note(f'{uav}: drone_flight faces the way it travels (face_travel)')
 
     def explore_runner(self, args):
         """The exploration mission and its inputs: the SLAM map, the lidar scans and the detector's boxes."""
@@ -313,15 +331,15 @@ class MissionNode(Node):
         if drone is not None and drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
             return       # moved without SLAM following: its scans would be placed in the wrong room (kidnap test)
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        pose = self.transport.pose_at(msg.robot_id, stamp)     # scans arrive late: not the current pose
+        pose = self.transport.pose_at(msg.robot_id, stamp, 1.0)   # scans arrive late: not the current pose
         if pose is None:
             return
-        px, py, pz, yaw = pose
+        px, py, pz, yaw = pose[:4]
         c, s = math.cos(yaw), math.sin(yaw)
         rotation = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])    # level: PX4 holds tilt under ~5 deg
         points = np.asarray(point_cloud2.read_points_numpy(msg.downsampled_cloud, field_names=('x', 'y', 'z')),
                             float).reshape(-1, 3)
-        self.runner.on_scan((px, py), points @ rotation.T + np.array([px, py, pz]))
+        self.runner.on_scan((px, py, pz), points @ rotation.T + np.array([px, py, pz]))
 
     def on_detections(self, msg):
         try:
@@ -374,7 +392,9 @@ class MissionNode(Node):
             self.announced = True
             t = summary['targets']
             self.get_logger().info(f'MISSION FINISHED: {t["found_count"]} of {t["total"]} targets found, '
-                                   f'{summary["explore"]["searched_m2"]} m^2 searched. '
+                                   f'{summary["explore"]["searched_m2"]} m^2 searched, '
+                                   f'{summary["explore"].get("tops_searched_m2", 0)} m^2 of furniture tops and '
+                                   f'{summary["explore"].get("under_searched_m2", 0)} m^2 under tables. '
                                    'Stop the launch to end the simulation.')
 
 
@@ -394,6 +414,8 @@ def main(argv=None):
     parser.add_argument('--full-search', action='store_true',
                         help='explore: search every reachable space instead of stopping when all targets are found')
     parser.add_argument('--targets', type=int, default=None, help='explore: hidden targets (default: count in --world)')
+    parser.add_argument('--face-travel', action='store_true', default=os.environ.get('MISSION_FACE_TRAVEL') == '1',
+                        help='drone_flight faces the way it travels while moving (also MISSION_FACE_TRAVEL=1)')
     args = parser.parse_args(argv)
     args.out = args.out or str(ROOT / 'mission_runs' / 'missions' / args.run_id)
     # Explicit domain: never inherit a value changed by an imported module (see room_mission.py).
