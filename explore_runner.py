@@ -1111,7 +1111,7 @@ class ExploreRunner:
                           'room_searched': rooms.get(space, 0.0), 'title': f'Search {self._compass(xy)} floor'})
         # Furniture (the map's features): its top and the floor under it are searched from views of their own, so
         # what is on a bed or under a table is looked for as a task like any floor, not only from views chosen for
-        # floor (Search at more than one height, documentation/MAP_HEIGHTS_AND_PASSAGES.md).
+        # floor (search at more than one height).
         pieces = [f for f in self.map.features() if f['kind'] != 'lamp'
                   and f['top_unseen_m2'] + f['under_unseen_m2'] >= FURNITURE_MIN_M2]
         for piece in sorted(pieces, key=lambda f: -(f['top_unseen_m2'] + f['under_unseen_m2']))[:MAX_FURNITURE_TASKS]:
