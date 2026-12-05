@@ -219,6 +219,47 @@ class OverflyTest(unittest.TestCase):
             self.assertTrue(m.derived()['occ'][m.cell((3.0, 1.5))], why)
 
 
+def surfaces_world(lamp=False):
+    """A floor with a bed (sides mapped from 0.3 m, top 0.6 m), a table (only its top at 0.7 m: legroom under it), a
+    wall and, optionally, a lamp over the table."""
+    cells = floor(-1.1, 4.2, -1.1, 3.2)
+    for x in np.arange(0.1, 1.2, 0.2):
+        for y in np.arange(0.1, 2.0, 0.2):
+            cells += column(x, y, (0.3, 0.5))           # the bed
+    for x in np.arange(2.1, 3.0, 0.2):
+        for y in np.arange(0.5, 1.4, 0.2):
+            cells += column(x, y, (0.7,))               # the table top
+            if lamp:
+                cells += column(x, y, (1.9,))
+    for y in np.arange(-0.9, 3.0, 0.2):
+        cells += column(-0.9, y, FULL)                  # a wall
+    m = ex.ExploreMap()
+    m.set_occupied(cells)
+    return m
+
+
+class SurfaceLayerTest(unittest.TestCase):
+    def test_furniture_tops_and_the_floor_under_tables_are_layers(self):
+        m = surfaces_world()
+        bed, table, wall, open_floor = m.cell((0.6, 1.0)), m.cell((2.5, 0.9)), m.cell((-0.9, 1.0)), m.cell((3.6, 2.6))
+        self.assertAlmostEqual(float(m.top[bed]), 0.6, places=5)
+        self.assertEqual(float(m.under[bed]), 0.0, 'a bed is solid to the floor')
+        self.assertAlmostEqual(float(m.top[table]), 0.8, places=5)
+        self.assertAlmostEqual(float(m.under[table]), 0.6, places=5, msg='legroom under the table')
+        self.assertEqual(float(m.top[wall]), 0.0, 'a wall has no top to search')
+        self.assertEqual(float(m.top[open_floor]), 0.0)
+        stats = m.stats()
+        self.assertGreater(stats['tops_m2'], 3.0)
+        self.assertAlmostEqual(stats['under_m2'], 1.2 * 1.2, delta=0.5)
+        self.assertEqual(stats['tops_searched_m2'], 0.0)
+
+    def test_a_lamp_over_a_table_leaves_its_layers(self):
+        m = surfaces_world(lamp=True)
+        table = m.cell((2.5, 0.9))
+        self.assertAlmostEqual(float(m.under[table]), 0.6, places=5)
+        self.assertAlmostEqual(float(m.top[table]), 0.8, places=5)
+
+
 class GeneratorTest(unittest.TestCase):
     def test_scraps_and_strips_left_after_a_search_are_not_search_tasks(self):
         def nearly_all(m):

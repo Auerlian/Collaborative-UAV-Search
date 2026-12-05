@@ -4,6 +4,8 @@ Nothing here reads the generated world. The map is built only from the drones' o
     occupied   OctoMap cells (the multi-drone SLAM map) in the flight band: walls, furniture tops, lamps
     seen       2D cells the lidar has seen to be empty: rays of each /map_scan scan traced at flight height
     searched   floor the cameras have looked at, from the drones' own poses, with line of sight on the map
+    top        furniture tops (m above the floor) and under: the underside of raised furniture (tables), whose
+               floor is a separate layer: searched_top and searched_under, seen from the camera's height
 Frontiers are seen-empty cells next to unknown space; flying to them grows the map. Search viewpoints are
 places from which a camera sees the most floor not yet searched. Routes are planned only through seen-empty
 cells, kept away from mapped obstacles and centred in narrow gaps (doorways), which are flown slowly and by one
@@ -97,7 +99,10 @@ OVERFLY_TOP_M = 0.6            # a standing column whose top (in the band) is at
 OVERFLY_SEEN_M = (0.7, 0.85)   # ... if rays crossed the cell empty at these heights (so its top is below them)
 OVERFLY_HANG_M = 1.4           # no lamp (anything hanging) this close: at 1.3 m the drones' top reaches ~1.6 m, and a
                                # raised leg reaches NEAR_FURNITURE_M past the furniture (legs are split there)
-OVERFLY_ROUTE_WEIGHT = 1.0     # extra cost per metre flown over furniture: worth it only to save a detour or a squeeze
+RAISED_UNDER_M = 0.5           # furniture whose lowest mapped cell's underside is at least this high stands on legs
+                               # (tables: ~0.6 m in the OctoMap); its floor is the 'under' layer. Beds and sofas map
+                               # down to 0.2-0.4 m (their sides) and are solid.
+OVERFLY_ROUTE_WEIGHT = 1.0    # extra cost per metre flown over furniture: worth it only to save a detour or a squeeze
 FRONTIER_GOAL_M = 1.2          # a frontier's goal is the safe cell nearest its middle within this distance
 CLEAR_GOOD_M = 0.45            # below this clearance a route is narrow (a doorway): slow, one drone at a time
 PASS_CLEAR_M = 1.0             # below this two drones cannot pass each other (2.0 m corridors; X500 0.78 m across,
@@ -245,6 +250,10 @@ class ExploreMap:
         self.low = np.zeros((1, 1), bool)         # standing columns no higher than OVERFLY_TOP_M: beds, sofas
         self.overhead = np.zeros((1, 1), bool)    # hanging from FLY_UNDER_M up (lamps): see derived
         self.seen_high = np.zeros((1, 1), bool)   # cells a lidar ray crossed empty at OVERFLY_SEEN_M
+        self.top = np.zeros((1, 1), np.float32)   # furniture: its top, m above the local floor (0: none)
+        self.under = np.zeros((1, 1), np.float32) # raised furniture (tables): its underside, m above the floor (0: none)
+        self.searched_top = np.zeros((1, 1), bool)    # furniture tops the cameras have seen from above
+        self.searched_under = np.zeros((1, 1), bool)  # floor under raised furniture the cameras have seen
         self.incidents: list = []                 # crash sites (x, y)
         self._risk = None
         self.version = 0
@@ -268,7 +277,7 @@ class ExploreMap:
         lo, hi = lo - self.margin, hi + self.margin
         shape = tuple((hi - lo + 1).tolist())
         names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging', 'tall', 'low',
-                 'seen_high', 'overhead')
+                 'seen_high', 'overhead', 'top', 'under', 'searched_top', 'searched_under')
         grown = [np.zeros(shape, getattr(self, n).dtype) for n in names]
         if self.seen.size > 1:
             o = self.k0 - lo
@@ -337,8 +346,16 @@ class ExploreMap:
             hanging_pt = lo[inverse] >= OVERHEAD_M
             keys = footprint(every[in_band & ~hanging_pt, :2])       # standing: walls, furniture, people
             hang_keys = footprint(every[in_band & hanging_pt, :2])   # hanging into the band: lamps, door tops
+            # Furniture surfaces: the top (rel is a cell's top face above the floor) and the underside of its lowest
+            # cell above the floor, from all its cells (the band cuts off a bed's sides, not a table's empty legroom).
+            lowest = np.full(len(columns), np.inf)
+            up = rel > cell_size / 2
+            np.minimum.at(lowest, inverse[up], rel[up])
+            furn = standing & (hi < FURNITURE_TOP_M)
+            surf_xy, surf_top, surf_under = centres[furn].astype(float), hi[furn], lowest[furn] - cell_size
         else:
-            furn_xy = hang_xy = tall_xy = low_xy = np.empty((0, 2))
+            furn_xy = hang_xy = tall_xy = low_xy = surf_xy = np.empty((0, 2))
+            surf_top = surf_under = np.empty(0)
             keys = hang_keys = np.empty((0, 2), np.int64)
         fkeys, hkeys, tkeys = footprint(furn_xy), footprint(hang_xy), footprint(tall_xy)
         lkeys = footprint(low_xy)
@@ -356,6 +373,7 @@ class ExploreMap:
                 self.tall[self._idx(tkeys)] = True
             if len(hkeys):
                 self.hanging[self._idx(hkeys)] = True
+            self._set_surfaces(surf_xy, surf_top, surf_under, half)
             before = self.occ.copy()
             self.occ[:] = False
             if len(keys):
@@ -495,6 +513,20 @@ class ExploreMap:
             self.version += 1
             self._derived = None
 
+    def _set_surfaces(self, xy, top, under, half) -> None:
+        """Per 2D cell: the highest furniture top over it, and the lowest underside if all of it is raised."""
+        self.top[:] = 0.0
+        self.under[:] = 0.0
+        if not len(xy):
+            return
+        offs = np.array([(dx, dy) for dx in (-half, 0.0, half) for dy in (-half, 0.0, half)])
+        i, j = self._idx(keys_of((xy[:, None, :] + offs[None]).reshape(-1, 2)))
+        np.maximum.at(self.top, (i, j), np.repeat(top, len(offs)).astype(np.float32))
+        low = np.full(self.top.shape, np.inf)
+        np.minimum.at(low, (i, j), np.repeat(under, len(offs)))
+        raised = np.isfinite(low) & (low >= RAISED_UNDER_M)
+        self.under[raised] = low[raised]
+
     def add_view(self, xy, yaw, *, record_heading=False, mark_searched=True) -> int:
         """Update estimated visible floor and, optionally, detector-frame heading evidence."""
         with self.lock:
@@ -621,7 +653,11 @@ class ExploreMap:
             area = RES * RES
             return {'explored_m2': round(float(d['free'].sum()) * area, 1),
                     'searched_m2': round(float((self.searched & d['free']).sum()) * area, 1),
-                    'occupied_m2': round(float(d['occ'].sum()) * area, 1)}
+                    'occupied_m2': round(float(d['occ'].sum()) * area, 1),
+                    'tops_m2': round(float((self.top > 0).sum()) * area, 1),
+                    'tops_searched_m2': round(float(((self.top > 0) & self.searched_top).sum()) * area, 1),
+                    'under_m2': round(float((self.under > 0).sum()) * area, 1),
+                    'under_searched_m2': round(float(((self.under > 0) & self.searched_under).sum()) * area, 1)}
 
     # ----- planning -----
     def costs_from(self, xy, max_cells: int = 400000):
@@ -962,7 +998,9 @@ class ExploreMap:
                                 flyable=self.flyable(d), frontier=d['frontier'], why=self.why,
                                 hit_x=self.hit_x, hit_y=self.hit_y, hit_n=self.hit_n, furniture=self.furniture,
                                 hanging=self.hanging, tall=self.tall, low=self.low, seen_high=self.seen_high,
-                                overhead=self.overhead, **{k: np.asarray(v) for k, v in extra.items()})
+                                overhead=self.overhead, top=self.top, under=self.under,
+                                searched_top=self.searched_top, searched_under=self.searched_under,
+                                **{k: np.asarray(v) for k, v in extra.items()})
 
     def _same(self, field) -> bool:
         return field[0].shape == self.occ.shape and bool((field[3] == self.k0).all())
