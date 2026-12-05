@@ -252,6 +252,16 @@ class RosTransport:
         handle.cancel_goal_async()
         return True
 
+    def set_face_travel(self, uav, on: bool) -> bool:
+        """Ask drone_flight to face the way it travels (its face_travel parameter); False if not up yet."""
+        client = self.param_clients.get(uav)
+        if client is None or not client.service_is_ready():
+            return False
+        request = SetParameters.Request()
+        request.parameters = [Parameter('face_travel', Parameter.Type.BOOL, bool(on)).to_parameter_msg()]
+        client.call_async(request)
+        return True
+
     def set_max_speed(self, uav, mps):
         # Intentionally ignored: drone_flight uses its Bayesian-optimized adaptive speed equation.
         return
@@ -276,10 +286,20 @@ class MissionNode(Node):
         self.started = False
         self.status_pub = self.create_publisher(String, '/room_mission/status', 10)
         self.create_timer(0.5, self.tick)
+        # drone_flight's optional face_travel (heading.py): asked for once each drone_flight is up.
+        self.face_pending = set(self.fleet) if args.face_travel else set()
+        if self.face_pending:
+            self.create_timer(1.0, self._push_face_travel)
         self.last_notes = 0
         self.commands = Path(args.out) / 'commands'        # Mission Control's drone buttons (mission_server.py)
         self.get_logger().info(f'mission {args.run_id}: exploration, {self.runner.targets_total} hidden targets, '
                                f'fleet {", ".join(self.fleet)}, record {args.out}')
+
+    def _push_face_travel(self):
+        for uav in sorted(self.face_pending):
+            if self.transport.set_face_travel(uav, True):
+                self.face_pending.discard(uav)
+                self.runner.note(f'{uav}: drone_flight faces the way it travels (face_travel)')
 
     def explore_runner(self, args):
         """The exploration mission and its inputs: the SLAM map, the lidar scans and the detector's boxes."""
@@ -392,6 +412,8 @@ def main(argv=None):
     parser.add_argument('--full-search', action='store_true',
                         help='explore: search every reachable space instead of stopping when all targets are found')
     parser.add_argument('--targets', type=int, default=None, help='explore: hidden targets (default: count in --world)')
+    parser.add_argument('--face-travel', action='store_true', default=os.environ.get('MISSION_FACE_TRAVEL') == '1',
+                        help='drone_flight faces the way it travels while moving (also MISSION_FACE_TRAVEL=1)')
     args = parser.parse_args(argv)
     args.out = args.out or str(ROOT / 'mission_runs' / 'missions' / args.run_id)
     # Explicit domain: never inherit a value changed by an imported module (see room_mission.py).
