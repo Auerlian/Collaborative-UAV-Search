@@ -20,11 +20,19 @@ ways, which caused false confirmations.
 ## What changed
 
 - **Tilt.** Boxes are placed using the drone's roll and pitch as well as its yaw (the navigation pose, not truth).
-- **Timing.** An image gets the pose interpolated at its own time from poses at most 0.2 s either side, else none.
+- **Timing.** An image gets the pose interpolated at its own time from poses at most 0.2 s either side, else the
+  nearest pose within 1 s (with 0.2 s alone, 14 of 30 boxes in one live run had no pose).
 - **One verify look confirms.** As a person checks: a target seen from anywhere (in transit, searching, from afar)
-  is only a candidate; a drone then flies to a point 1.8-3.2 m from it, faces it, and looks once. Two detector
-  frames there, within 4 m and with a mean confidence of 0.6, confirm it; if the look does not see it, it is not
-  counted. Before, it took 3 sightings within 4 m from 2 viewpoints and up to two verify visits, so a verify that
+  is only a candidate; a drone then flies to where the target was seen most clearly from within 3.5 m (else a
+  point 1.2-3.2 m from it), faces it, and looks once. From a ring point 1.8 m out a figure in a bath was all behind
+  the rim. The look lasts until 3 detector frames from that point are back (at most 20 s: the detector manages
+  about 3 frames/s for the whole fleet), counted by each image's own time; a frame taken up to 2.5 s after the look
+  while the drone is still within 0.8 m of the point counts too. Only sightings of the candidate looked at count.
+  Two frames within 4 m with a mean confidence of 0.75, or one at 0.85, confirm it; the verdict is given 5 s after
+  the look, for frames still in the detector. If the look does not see it, it is not counted; seen again later, it
+  gets one more look. On 5 Dec real targets scored 0.87-0.95 at verify points and lookalikes 0.35-0.71; at a 0.6
+  mean, and with a look's frames credited to every target in view, a lookalike was confirmed (seed 131 hard, run
+  e224b7). Before, it took 3 sightings within 4 m from 2 viewpoints and up to two verify visits, so a verify that
   was interrupted held a target up for minutes. A sighting's error grows with the square of its range (1 degree:
   +-0.5 m at 4 m, +-1.6 m at 7 m), so a target's position is weighted by 1/range^4: the close look decides it.
 - **Verify has right of way** (`documentation/MAP_HEIGHTS_AND_PASSAGES.md`, passage waits): it is never dropped for
@@ -48,14 +56,18 @@ judged the wrong size or too far, and had it got through, rejected as not near o
 - On furniture a figure may show as little as 12% of its height (6-14 cm poking out of a mattress); on the floor
   still half or more.
 - Line of sight is tested by height against the OctoMap's columns: it passes over a bed, not through a wall.
+- A ray that meets a solid obstacle's face low down (at most 1.0 m: a bookshelf's boards are at 0.06-0.81 m) is a
+  target in it, placed at the face; higher up a wall (posters, mirrors) it is not a target. Before, a target in a
+  shelf was placed behind it and rejected as "view blocked".
 - Points on a mapped furniture top are accepted as well as points near open floor. A confirmed target's `base_m`
   says which (0 on the floor).
 
 ## Not done
 
-- Not yet flown live: no measured real/false target rates or time from sighting to verification yet. One look
-  confirming could let a lookalike through more easily than two views did; that is the thing to watch.
-- The camera still faces where `drone_flight` holds it in transit (item 6, in Ahmad's code).
+- Flown live on 5 Dec (seed 131 hard): real targets confirmed by one look, including one in a bath from its best
+  view; lookalikes and duplicates written off. The 0.75/0.85 bar rests on 16 real and 7 lookalike verify frames:
+  the fleet-size runs (`experiments/README.md`) will measure real and false confirmation rates properly.
+- The camera faces the way of travel only with `face_travel` (`HEADING_WHILE_MOVING.md`, on in the mission).
 - The mirror false confirmation is not explained; the size check passed it. Allowing small boxes on furniture
-  could let more lookalikes through there: confirmation still needs 3 close sightings from 2 viewpoints.
+  could let more lookalikes through there.
 - Mission Control's own live-feed target overlay still places boxes on the floor (it has no furniture map).

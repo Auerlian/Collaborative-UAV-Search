@@ -87,4 +87,7 @@ table were never looked for. The map now keeps two more layers, from the same Oc
   hovering in the way it moves aside. A verifier does not pull aside for lower-priority work and is never dropped
   for traffic; after 60 s still blocked it tries another view of the same target. A teammates' run (5 Dec) had a
   verify dropped three times in 30 s, each time "Drone 3 is in the way", and no target confirmed in 4 minutes.
+- **A passage is held only ahead.** A drone's reservation of a passage covers only the part of its route still
+  ahead of it; the part it has flown is free. Before, it held the whole passage until it left, and a drone well
+  past a doorway still stopped a teammate behind it.
 - Narrow passages are still flown one drone at a time, and `drone_flight` still keeps drones 1 m apart.
