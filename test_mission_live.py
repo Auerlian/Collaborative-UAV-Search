@@ -107,6 +107,29 @@ class CloseConfirmationTest(unittest.TestCase):
         self.assertLess(math.dist(found[0]['xy'], (5.0, 2.2)), 0.1)
 
 
+class SightingTraceTest(unittest.TestCase):
+    def test_every_box_is_counted_as_accepted_or_with_the_reason_it_was_not(self):
+        targets = TargetMap(CAMERA, [])
+        pose = (2.4, 2.0, 1.15, 0.05, 0.0, 0.0)
+        sight(targets, 1.0, pose)                                               # fine
+        targets.add('drone1', 2.0, pose, {'x1': 300, 'x2': 340, 'y1': 0, 'y2': 10, 'confidence': 0.9}, 640, 480,
+                    context={'job': 'explore', 'speed': 1.2})                   # above the horizon
+        u, v = pixel_of_tilted((5.0, 2.2), pose)
+        targets.add('drone1', 3.0, pose, {'x1': u - 8, 'x2': u + 8, 'y1': v - 200, 'y2': v}, 640, 480)   # too tall
+        sight(targets, 4.0, (2.4, 2.0, 0.3, 0.05, 0.0, 0.0))                   # landed
+        top = pixel_of_tilted((5.0, 2.2), pose, height=0.43)[1]
+        targets.add('drone1', 5.0, pose, {'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v}, 640, 480,
+                    accept=lambda xy: False)                                    # off the mapped floor
+        counts = targets.summary()['sightings']
+        self.assertEqual(counts, {'accepted': 1, 'box bottom above the horizon': 1, 'wrong size for its range': 1,
+                                  'drone not flying': 1, 'off the mapped floor': 1})
+        trace = list(targets.trace)
+        self.assertEqual([e['decision'] for e in trace][1], 'box bottom above the horizon')
+        self.assertEqual((trace[1]['job'], trace[1]['speed']), ('explore', 1.2), 'what the drone was doing')
+        self.assertAlmostEqual(trace[0]['range_m'], 2.4, delta=0.05, msg='from the camera, 0.2 m ahead')
+        self.assertTrue(trace[0]['close'])
+
+
 class TargetPlacementTest(unittest.TestCase):
     def test_a_box_is_placed_where_the_target_stands(self):
         targets = TargetMap(CAMERA, [{'name': 'target_0', 'xy': [3.2, 1.1]}])

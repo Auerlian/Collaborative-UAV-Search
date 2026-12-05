@@ -258,9 +258,15 @@ class ExploreRunner:
 
     def on_detections(self, uav: str, stamp: float, pose, boxes, width: int, height: int) -> None:
         drone = self.drones.get(uav)
-        if drone is None or drone.crashed or pose is None or not self.targets.fx:
+        if drone is None or drone.crashed or not self.targets.fx:
             return
         if self.phase != 'search':          # all found (or nothing left): a sighting on the way home is not a 4th of 3
+            return
+        context = {'job': drone.goal.kind if drone.goal else None, 'speed': round(drone.speed, 2)}
+        if pose is None:                    # no navigation pose within target_map.POSE_MATCH_S of the image
+            for box in boxes:
+                self.targets.decide(uav, stamp, 'no pose at the image time', context,
+                                    conf=float(box.get('confidence', 0.0)))
             return
         # The detector publishes even empty frames, stamped at acquisition; pose is matched to that stamp.
         # Calibration freshness is not image evidence. A repeated or older frame adds no new heading.
@@ -272,7 +278,7 @@ class ExploreRunner:
         for box in boxes:
             # Only on floor the drones have seen to be empty: a box through an unmapped outer wall was placed
             # 2 m outside the building (Gazebo run 023706).
-            self.targets.add(uav, stamp, pose, box, width, height, accept=self.map.near_free)
+            self.targets.add(uav, stamp, pose, box, width, height, accept=self.map.near_free, context=context)
         after = self.targets.summary()['found_count']
         if after > before:
             # The list is in sighting order, not confirmation order: name the one confirmed just now.
@@ -1902,6 +1908,7 @@ class ExploreRunner:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         record = self.summary()
         record['notes'] = self.notes                  # all of them (the live summary keeps the last 40)
+        record['sighting_trace'] = list(self.targets.trace)   # the latest sighting decisions and their reasons
         tmp = self.out_dir / 'mission.json.tmp'
         tmp.write_text(json.dumps(record, indent=1, default=str))
         tmp.replace(self.out_dir / 'mission.json')

@@ -5,6 +5,7 @@ positions, when given, are only used to say whether a confirmed target matches o
 """
 from __future__ import annotations
 
+from collections import deque
 import math
 
 import numpy as np
@@ -25,6 +26,7 @@ TWIN_M = 2.0                   # sightings this close to a confirmed target are 
 TARGET_MATCH_M = 1.5           # a confirmed target this close to a true one matches it
 BASE_LINK_HEIGHT_M = 0.0       # SLAM TF map -> droneN/base_link already reports base_link height above z=0 floor
 OCTOMAP_STEP_M = 0.05          # OctoMap cells are given in steps of this
+TRACE_KEEP = 300               # sighting decisions (accepted and rejected) kept for the mission record
 POSE_MATCH_S = 0.2             # an image's pose is interpolated from navigation poses at most this far from its stamp.
                                # It was the nearest pose within 1 s: up to 1.5 m or 20 degrees off in transit.
 
@@ -87,6 +89,16 @@ class TargetMap:
         self.truth = truth or []
         self.targets: list[dict] = []
         self.blocked = set()      # (i, j) of OctoMap cells at wall height, in OCTOMAP_STEP_M steps
+        self.counts = {'accepted': 0}             # sightings by decision: accepted, or why not
+        self.trace = deque(maxlen=TRACE_KEEP)     # the latest decisions, with what they were based on
+
+    def decide(self, drone, t, decision, context=None, **info):
+        """Count and keep a sighting's decision: 'accepted' or the reason it was not used."""
+        self.counts[decision] = self.counts.get(decision, 0) + 1
+        entry = {'t': round(float(t), 2), 'drone': drone, 'decision': decision, **(context or {})}
+        entry.update({k: (round(v, 2) if isinstance(v, float) else v) for k, v in info.items()})
+        self.trace.append(entry)
+        return None
 
     def set_occupancy(self, cells) -> None:
         """The drones' own OctoMap (cells as integer steps), used for line of sight. Never the true map."""
@@ -143,21 +155,31 @@ class TargetMap:
         expected = self.fx * TARGET_HEIGHT_M / max(distance, 0.3)
         return expected / 2.0 <= pixels <= expected * 2.0
 
-    def add(self, drone: str, sim_t: float, pose, box: dict, width: int, height: int, accept=None):
-        """Add one box. accept(xy) -> False rejects a floor point (e.g. outside the space the drones have mapped)."""
-        if self.fx is None or pose[2] < SIGHTING_MIN_HEIGHT_M:
-            return None
+    def add(self, drone: str, sim_t: float, pose, box: dict, width: int, height: int, accept=None, context=None):
+        """
+        Add one box. accept(xy) -> False rejects a floor point (e.g. outside the space the drones have mapped).
+        context: what the drone was doing (task, speed), kept with the decision (decide).
+        """
+        tilt = math.degrees(math.hypot(pose[4], pose[5])) if len(pose) >= 6 else None
+        why = dict(context=context, conf=float(box.get('confidence', 0.0)), tilt_deg=tilt)
+        if self.fx is None:
+            return self.decide(drone, sim_t, 'no camera calibration', **why)
+        if pose[2] < SIGHTING_MIN_HEIGHT_M:
+            return self.decide(drone, sim_t, 'drone not flying', **why)
         point = self.floor_point(pose, (box['x1'] + box['x2']) / 2.0, box['y2'], width, height)
         if point is None:
-            return None
+            return self.decide(drone, sim_t, 'box bottom above the horizon', **why)
         origin = self.last_origin
         reach = math.dist(origin[:2], point)
+        why.update(range_m=reach, xy=[round(float(point[0]), 2), round(float(point[1]), 2)])
         if not self.plausible_size(box, origin, point, width):
-            return None
-        if reach > TARGET_MAX_RANGE_M or not self.line_of_sight(origin, point):
-            return None
+            return self.decide(drone, sim_t, 'wrong size for its range', **why)
+        if reach > TARGET_MAX_RANGE_M:
+            return self.decide(drone, sim_t, 'too far', **why)
+        if not self.line_of_sight(origin, point):
+            return self.decide(drone, sim_t, 'view blocked on the map', **why)
         if accept is not None and not accept(point):
-            return None
+            return self.decide(drone, sim_t, 'off the mapped floor', **why)
         best, best_d = None, max(TARGET_MERGE_M, 0.15 * reach)
         for target in self.targets:
             d = math.dist(point, target['xy'])
@@ -206,9 +228,13 @@ class TargetMap:
                 twin['close_sightings'] = twin.get('close_sightings', 0) + best['close_sightings']
                 twin['drones'] = sorted(set(twin['drones']) | set(best['drones']))
                 self.targets.remove(best)
+                self.decide(drone, sim_t, 'accepted', target=twin['id'], close=reach <= CONFIRM_RANGE_M,
+                            confirmed=True, **why)
                 return twin
             best['confirmed'], best['confirmed_t'] = True, sim_t
             best['found_by'] = drone
+        self.decide(drone, sim_t, 'accepted', target=best['id'], close=reach <= CONFIRM_RANGE_M,
+                    confirmed=best['confirmed'], **why)
         match = min(self.truth, key=lambda t: math.dist(t['xy'], best['xy']), default=None)
         best['matches'] = (match['name'] if match and math.dist(match['xy'], best['xy']) <= TARGET_MATCH_M else None)
         return best
@@ -226,4 +252,4 @@ class TargetMap:
                           for t in confirmed],
                 'found_count': len(confirmed),
                 'matched_count': len({t['matches'] for t in confirmed if t.get('matches')}),
-                'candidates': len(self.targets) - len(confirmed)}
+                'candidates': len(self.targets) - len(confirmed), 'sightings': dict(self.counts)}
