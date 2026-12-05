@@ -20,6 +20,9 @@ CONFIRM_RANGE_M = 4.0          # only sightings this close count towards confirm
                                # sighting's error grows with the square of its range (1 degree of tilt: +-0.5 m at 4 m,
                                # +-1.6 m at 7 m). Further ones make a candidate to verify from close by: pilot runs
                                # seed 127 (4 Dec, twice) confirmed a second target 3 m from a real one.
+VERIFY_CONFIRM_SIGHTINGS = 2   # with verify_confirms (the mission): a target is confirmed by this many detector frames
+                               # at one verify point, close by and facing it (as a person checks: seen from afar, then
+                               # walked up to and checked once). Sightings from anywhere else only make candidates.
 TARGET_HEIGHT_M = 0.43         # the chameleon figure (generate_world.TARGET): a box of the wrong size is not it
 ON_FURNITURE_MIN_SHARE = 0.12  # a target on furniture may show this little of itself (a figure poking 6-14 cm out of a
                                # mattress: generate_world's hard targets); on the floor it must show half or more
@@ -80,7 +83,8 @@ def camera_from_sdf(path) -> dict:
 class TargetMap:
     """Merge the detector's sightings into targets on the floor."""
 
-    def __init__(self, camera: dict | None, truth: list | None = None):
+    def __init__(self, camera: dict | None, truth: list | None = None, verify_confirms: bool = False):
+        self.verify_confirms = verify_confirms   # confirm by one verify visit (the mission); else by close views
         self.fx = None              # no camera yet: sightings are ignored
         if camera is not None:
             k = np.asarray(camera['K'], float).reshape(3, 3)
@@ -205,12 +209,13 @@ class TargetMap:
         return expected * least <= pixels <= expected * 2.0
 
     def add(self, drone: str, sim_t: float, pose, box: dict, width: int, height: int, accept=None, context=None,
-            heights=None):
+            heights=None, verifying=False):
         """
         Add one box. accept(xy) -> False rejects a point (e.g. outside the space the drones have mapped).
         context: what the drone was doing (task, speed), kept with the decision (decide). heights: the drones' map's
         furniture tops (surface_point): a box whose ray meets one is a target standing on it, not on the floor
-        beyond (generate_world's hard targets: on beds, in baths).
+        beyond (generate_world's hard targets: on beds, in baths). verifying: the drone is at a verify point,
+        looking at a candidate (only these sightings confirm when verify_confirms).
         """
         tilt = math.degrees(math.hypot(pose[4], pose[5])) if len(pose) >= 6 else None
         why = dict(context=context, conf=float(box.get('confidence', 0.0)), tilt_deg=tilt)
@@ -272,11 +277,19 @@ class TargetMap:
             close_views = best.setdefault('close_views', [])
             if all(math.dist(v, view) >= VIEW_APART_M for v in close_views):
                 close_views.append(view)
+            if verifying:
+                best['verify_sightings'] = best.get('verify_sightings', 0) + 1
+                best['verify_conf'] = best.get('verify_conf', 0.0) + conf
         if drone not in best['drones']:
             best['drones'].append(drone)
-        close_n = best.get('close_sightings', 0)
-        if (not best['confirmed'] and close_n >= TARGET_CONFIRM and len(best.get('close_views', ())) >= TARGET_VIEWS
-                and best['close_conf'] / close_n >= TARGET_MIN_CONF):
+        if self.verify_confirms:
+            vn = best.get('verify_sightings', 0)
+            ready = vn >= VERIFY_CONFIRM_SIGHTINGS and best['verify_conf'] / vn >= TARGET_MIN_CONF
+        else:
+            close_n = best.get('close_sightings', 0)
+            ready = (close_n >= TARGET_CONFIRM and len(best.get('close_views', ())) >= TARGET_VIEWS
+                     and best['close_conf'] / close_n >= TARGET_MIN_CONF)
+        if not best['confirmed'] and ready:
             twin = next((t for t in self.targets if t is not best and t['confirmed']
                          and math.dist(t['xy'], best['xy']) < TWIN_M), None)
             if twin is not None:              # the same target seen again from further off: fold it in
@@ -290,7 +303,7 @@ class TargetMap:
             best['confirmed'], best['confirmed_t'] = True, sim_t
             best['found_by'] = drone
         self.decide(drone, sim_t, 'accepted', target=best['id'], close=reach <= CONFIRM_RANGE_M,
-                    confirmed=best['confirmed'], **why)
+                    verifying=bool(verifying), confirmed=best['confirmed'], **why)
         match = min(self.truth, key=lambda t: math.dist(t['xy'], best['xy']), default=None)
         best['matches'] = (match['name'] if match and math.dist(match['xy'], best['xy']) <= TARGET_MATCH_M else None)
         return best
@@ -302,7 +315,7 @@ class TargetMap:
 
     def summary(self) -> dict:
         confirmed = [t for t in self.targets if t['confirmed']]
-        hidden = ('views', 'conf_sum', 'close_views', 'close_conf', 'weight')
+        hidden = ('views', 'conf_sum', 'close_views', 'close_conf', 'weight', 'verify_conf')
         return {'total': len(self.truth),
                 'found': [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in t.items() if k not in hidden}
                           for t in confirmed],

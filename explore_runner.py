@@ -72,8 +72,10 @@ NOTHING_LEFT_S = 20.0          # no goal for any drone this long (sim): everythi
 RECHECK_MAX_ATTEMPTS = 6       # bounded fleet-wide second look, including failed or blocked attempts
 RECHECK_LIMIT_S = 120.0        # simulation seconds; wait for a safe passage before changing a flight
 CHECK_STANDOFF_M = 1.5
-VERIFY_RANGE_M = (1.8, 3.2)    # a target sighted but not confirmed is looked at again from this far ...
-VERIFY_TRIES = 2               # ... from somewhere else, at most this many times
+VERIFY_RANGE_M = (1.8, 3.2)    # a target sighted but not confirmed is looked at once from this close, facing it ...
+VERIFY_TRIES = 1               # ... and that one look decides it (target_map.VERIFY_CONFIRM_SIGHTINGS), as a person checks
+VERIFY_WAIT_S = 60.0           # a verify (or crash check) is never dropped for traffic: after this long waiting it tries
+                               # another view of the same target (teammates' run, 5 Dec: dropped after 8-10 s, 3 times)
 TARGET_MIN_VIEW_M2 = 2.0       # hunting targets: smaller views wait (Gazebo run 032640 spent minutes on 1-3 m^2 ones)
 OBSERVE_S = 3.0
 FINISH_LOOKING_S = 2.0         # If they're already looking, give them their last second.
@@ -217,7 +219,7 @@ class ExploreRunner:
         self.t0 = clock()
         self.targets_total, self.full_search = int(targets_total), bool(full_search)
         self.map = ex.ExploreMap()
-        self.targets = TargetMap(None, [])            # camera set by set_camera (from the drone model)
+        self.targets = TargetMap(None, [], verify_confirms=True)   # camera set by set_camera (the drone model)
         roles = ('explorer', 'standard', 'searcher') if len(fleet) == 3 else ('standard',) * len(fleet)
         self.drones = {u: XDrone(u, role) for u, role in zip(fleet, roles)}
         self.explore_share = 0.5
@@ -252,7 +254,7 @@ class ExploreRunner:
 
     # ----- inputs from ROS (any thread) -----
     def set_camera(self, camera: dict) -> None:
-        self.targets = TargetMap(camera, [])
+        self.targets = TargetMap(camera, [], verify_confirms=True)
 
     def on_octomap(self, cells_xyz) -> None:
         drones = []
@@ -275,6 +277,8 @@ class ExploreRunner:
             return
         if self.phase != 'search':          # all found (or nothing left): a sighting on the way home is not a 4th of 3
             return
+        # At a verify point, hovering and facing the candidate: these sightings confirm (one look, close by).
+        verifying = bool(drone.goal is not None and drone.goal.kind == 'confirm' and drone.observing_since is not None)
         context = {'job': drone.goal.kind if drone.goal else None, 'speed': round(drone.speed, 2)}
         if drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
             for box in boxes:                   # its pose is wrong: kept out of the shared targets
@@ -298,6 +302,7 @@ class ExploreRunner:
             # 2 m outside the building (Gazebo run 023706).
             # On floor the drones have seen to be empty, or on a furniture top they have mapped (a target on a bed).
             self.targets.add(uav, stamp, pose, box, width, height, context=context, heights=self.map.surface_heights,
+                             verifying=verifying,
                              accept=lambda xy: self.map.near_free(xy) or self.map.on_furniture(xy))
         after = self.targets.summary()['found_count']
         if after > before:
@@ -1285,9 +1290,8 @@ class ExploreRunner:
                     'from closer (no route to it yet)', frontier=tuple(f['xy']))
 
     def _confirm_task(self, drone, field, exclude):
-        """Look again at a sighted target from a new place, VERIFY_RANGE_M away and at least
-        VIEW_APART_M from where it was seen, facing it with line of sight on the map."""
-        from target_map import VIEW_APART_M
+        """Go up to a sighted target and look at it once: a point VERIFY_RANGE_M away, facing it with line of sight on
+        the map (the nearest such point; it may be where it was first seen, if that was this close)."""
         best = None
         for t in self.targets.candidates():
             if self._claimed(f'confirm-{t["id"]}') or self.verify_tries.get(t['id'], 0) >= VERIFY_TRIES:
@@ -1299,7 +1303,6 @@ class ExploreRunner:
                     c = self.map.cell(p)
                     if (not self.map.inside(c) or not math.isfinite(field[0][c]) or exclude(p)
                             or not self.map.safe()[c] or self.map.derived()['clearance'][c] < ex.VIEW_CLEARANCE_M
-                            or any(math.dist(p, v) < VIEW_APART_M for v in t['views'])
                             or not self.targets.line_of_sight((p[0], p[1], ALTITUDE_M), t['xy'])
                             or not self._seen_clear(p, t['xy'])):
                         continue
