@@ -108,6 +108,10 @@ MAKE_WAY_M = 2.5               # a drone with no task moves this far at most to 
 YIELD_RECHECK_S = 1.0
 PASS_WAIT_MOVING_S = 30.0      # ... or this long if the teammate in the way is moving (it clears the way soon)
 MOVING_MPS = 0.08              # a teammate flying at least this fast counts as moving
+TIMING_FRESH_S = 1.0           # a teammate's position this recent (sim s) lets its timing decide a crossing
+ARRIVE_MPS = (0.3, 1.0)        # this drone reaches a point along its leg at these speeds (slowest, fastest)
+SPEED_SPREAD = 0.4             # a teammate keeps within this share of its measured speed
+TIMING_MARGIN_S = 1.0          # ... and the two must be this far apart in time at every close place
 PASS_WAIT_S = 8.0              # waited this long (sim) for a teammate to clear the way: switch to the next best task
                                # and leave this one to the others (was 60 s; Gazebo run 1 Dec 16:19: drone3 waited
                                # behind drone2 for most of a minute while drone2 hovered over a search view)
@@ -1545,17 +1549,46 @@ class ExploreRunner:
             return _samples((drone.last_xyz[:2], drone.sent_xy))
         return [drone.last_xyz[:2]] if drone.last_xyz is not None else []
 
-    def _teammate_in_the_way(self, drone, here, point):
+    def _teammate_in_the_way(self, drone, here, point, now=None):
         """Check the whole next leg, including a teammate holding position."""
         leg = _samples((here, point))[1:]
         for other in self._flying_mates(drone):
             line = self._active_line(other)
             if not line:
                 continue
-            if all(math.dist(q, p) + 1e-6 >= min(PASS_APART_M, math.dist(here, p)) for q in leg for p in line):
+            close = [(i, j) for i, q in enumerate(leg) for j, p in enumerate(line)
+                     if math.dist(q, p) + 1e-6 < min(PASS_APART_M, math.dist(here, p))]
+            if not close:
                 continue             # already close is OK only when the new leg moves us apart
+            if now is not None and self._clear_in_time(other, here, leg, line, close, now):
+                continue
             return other
         return None
+
+    def _clear_in_time(self, other, here, leg, line, close, now) -> bool:
+        """
+        True if a moving teammate will have passed every place where the two routes come close before this drone
+        gets there (or this drone passes it before the teammate arrives). Seed 111 runs, 4-5 Dec: of 357 drone-seconds
+        spent waiting, 65% were for a teammate that was flying, 70% in open rooms; checked by place alone, a drone
+        waited for a teammate's whole route even where the teammate would be metres further on by then.
+        Only with fresh information about a teammate that is flying its own leg (not a passage, not hovering);
+        otherwise the place alone decides, as before. A teammate stays at its goal once there.
+        """
+        if (other.passage is not None or not other.in_flight or other.sent_xy is None or other.last_t is None
+                or now - other.last_t > TIMING_FRESH_S or other.speed < MOVING_MPS):
+            return False
+        along_me = [math.dist(here, q) for q in leg]
+        along_it = [0.0]
+        for a, b in zip(line, line[1:]):
+            along_it.append(along_it[-1] + math.dist(a, b))
+        end = len(line) - 1
+        for i, j in close:
+            me = (along_me[i] / ARRIVE_MPS[1] - TIMING_MARGIN_S, along_me[i] / ARRIVE_MPS[0] + TIMING_MARGIN_S)
+            it_lo = along_it[j] / (other.speed * (1 + SPEED_SPREAD))
+            it_hi = float('inf') if j == end else along_it[j] / (other.speed * (1 - SPEED_SPREAD))
+            if me[0] <= it_hi and it_lo <= me[1]:
+                return False
+        return True
 
     @staticmethod
     def _goes_first(drone, other) -> bool:
@@ -1588,7 +1621,7 @@ class ExploreRunner:
                 self._wait_for(drone, blocker, now, pose, keep_clear, reason='passage', checked_path=stretch[1])
                 return
         if not takeoff:
-            other = self._teammate_in_the_way(drone, here, point)
+            other = self._teammate_in_the_way(drone, here, point, now)
             if other is not None:
                 self._wait_for(drone, other.id, now, pose, self._active_line(other),
                                checked_path=[here, point])
