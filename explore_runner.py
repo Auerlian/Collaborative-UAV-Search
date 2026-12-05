@@ -1638,16 +1638,19 @@ class ExploreRunner:
         # (11 of 12 drops). The 8 s switch stays for a teammate that is not moving.
         moving = other.in_flight and other.speed >= MOVING_MPS
         limit = PASS_WAIT_MOVING_S if moving else PASS_WAIT_S
+        if drone.goal.kind in ('confirm', 'check'):
+            limit = VERIFY_WAIT_S        # never dropped for traffic: after this, another view of the same target
         # A teammate is temporary traffic, not evidence that the route home is impassable.
         # Keep waiting and checking the route instead of spending a home failure and landing early.
         # Checked before pulling aside: it used to come after, so a drone that found a spot every recheck pulled aside
         # again and again and never gave up the task (seed 111, 4 Dec: 12 times in 45 s on one verify task).
         if now - drone.pass_wait > limit and drone.passage is None and drone.goal.kind != 'home':
             drone.pass_wait, drone.waiting_for, drone.yielded = None, None, False
-            self._fail_goal(drone, now, f'{blocker} is in the way')
+            self._fail_goal(drone, now, f'{blocker} is in the way' if drone.goal.kind not in ('confirm', 'check')
+                            else f'{blocker} still in the way after {limit:.0f} s; another view next')
             return
         # Pull aside once per wait, then hold there.
-        if (drone.passage is None and not drone.yielded
+        if (drone.passage is None and not drone.yielded and not self._right_of_way(drone, other)
                 and (other.waiting_for != drone.id or not self._goes_first(drone, other))):
             spot = self.map.waiting_spot(tuple(pose[0][:2]), keep_clear,
                                          radius=YIELD_RADIUS_M, gap=PASS_APART_M)
@@ -1669,7 +1672,9 @@ class ExploreRunner:
         # standoff the one that has waited longest stays (_goes_first) and the other yields as before.
         stuck = (idle.goal is not None and idle.waiting_for is not None and idle.passage is None
                  and not (idle.waiting_for == waiting.id and self._goes_first(idle, waiting)))
-        if ((idle.goal is not None and not stuck) or idle.in_flight or idle.yield_to is not None
+        # And a teammate on lower-priority work, hovering in the way of a drone with right of way (verify, check).
+        giving_way = idle.goal is not None and idle.passage is None and self._right_of_way(waiting, idle)
+        if ((idle.goal is not None and not stuck and not giving_way) or idle.in_flight or idle.yield_to is not None
                 or not idle.airborne or idle.crashed or idle.done or idle.last_xyz is None):
             return
         pose = self.transport.pose(idle.id)
@@ -1682,7 +1687,8 @@ class ExploreRunner:
             return
         idle.yield_to = spot
         self.note(f'{idle.id}: moving aside for {waiting.id} ('
-                  + ('waiting itself' if idle.goal is not None else 'no task of its own') + ')')
+                  + ('giving way to its ' + waiting.goal.title.lower() if giving_way
+                     else 'waiting itself' if idle.goal is not None else 'no task of its own') + ')')
         self._fly_leg(idle, now, pose, spot, None, DOOR_SPEED_MPS)
 
     def _active_line(self, drone):
@@ -1693,10 +1699,14 @@ class ExploreRunner:
         return [drone.last_xyz[:2]] if drone.last_xyz is not None else []
 
     def _teammate_in_the_way(self, drone, here, point, now=None):
-        """Check the whole next leg, including a teammate holding position."""
+        """Check the whole next leg, including a teammate holding position. A drone with right of way (_right_of_way:
+        verifying, checking a crash) is held back by a teammate on lower-priority work only where that teammate is,
+        not by its route; that teammate gives way (its own check finds this drone's route in its way)."""
         leg = _samples((here, point))[1:]
         for other in self._flying_mates(drone):
             line = self._active_line(other)
+            if self._right_of_way(drone, other) and other.passage is None and other.last_xyz is not None:
+                line = [other.last_xyz[:2]]
             if not line:
                 continue
             close = [(i, j) for i, q in enumerate(leg) for j, p in enumerate(line)
@@ -1732,6 +1742,15 @@ class ExploreRunner:
             if me[0] <= it_hi and it_lo <= me[1]:
                 return False
         return True
+
+    @staticmethod
+    def _right_of_way(drone, other) -> bool:
+        """drone's task outranks other's and is one that ends the mission or answers a crash (verify, check):
+        teammates searching or exploring give way to it (teammates' run, 5 Dec: a verify dropped three times, each
+        time 'Drone 3 is in the way', and no target was confirmed in 4 minutes)."""
+        mine = TASK_PRIORITY.get(drone.goal.kind, 0) if drone.goal is not None else 0
+        theirs = TASK_PRIORITY.get(other.goal.kind, 0) if other.goal is not None else 0
+        return mine >= TASK_PRIORITY['confirm'] and theirs < mine
 
     @staticmethod
     def _goes_first(drone, other) -> bool:

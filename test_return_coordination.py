@@ -1,7 +1,7 @@
 """Regression checks for doorway replanning and traffic during return home."""
 from unittest.mock import patch
 
-from explore_runner import ExploreRunner, Goal, PASS_WAIT_S
+from explore_runner import ExploreRunner, Goal, PASS_WAIT_S, VERIFY_WAIT_S
 from test_explore_runner import Sim
 
 
@@ -197,3 +197,57 @@ def test_hovering_stale_or_stopping_on_the_route_still_holds_the_drone():
              'arrives when drone1 does': crossing((2.0, 6.0), (2.0, -5.0), 1.0)}
     for why, (runner, me, other) in cases.items():
         assert runner._teammate_in_the_way(me, (-4.0, 0.0), (4.0, 0.0), now=10.0) is other, why
+
+
+def test_a_verify_has_right_of_way_over_a_teammates_route_but_not_through_the_teammate():
+    # Teammates' run, 5 Dec: a verify was dropped three times, each time "Drone 3 is in the way".
+    runner, me, other = crossing((2.0, 3.0), (2.0, -5.0), 0.05)       # slow: the timing check would not clear it
+    me.goal = Goal('confirm-1', 'confirm', (4.0, 0.0), title='Verify target')
+    other.goal = Goal('explore-1', 'explore', (2.0, -5.0), title='Explore')
+    assert runner._teammate_in_the_way(me, (-4.0, 0.0), (4.0, 0.0), now=10.0) is None, 'its route gives way'
+    other.goal = Goal('confirm-2', 'confirm', (2.0, -5.0), title='Verify target')
+    assert runner._teammate_in_the_way(me, (-4.0, 0.0), (4.0, 0.0), now=10.0) is other, 'equal priority: as before'
+    other.goal = Goal('explore-1', 'explore', (2.0, -5.0), title='Explore')
+    other.last_xyz = (2.0, 0.3, 1.15)                                  # but it is on the verifier's leg
+    assert runner._teammate_in_the_way(me, (-4.0, 0.0), (4.0, 0.0), now=10.0) is other, 'never through a drone'
+    me.goal = Goal('search-1', 'search', (4.0, 0.0), title='Search')
+    other.last_xyz = (2.0, 3.0, 1.15)
+    assert runner._teammate_in_the_way(me, (-4.0, 0.0), (4.0, 0.0), now=10.0) is other, 'search has no right of way'
+
+
+def test_a_verify_is_not_dropped_for_traffic_and_does_not_pull_aside_for_lower_work():
+    runner, sim = fleet()
+    drone, mate = runner.drones['drone1'], runner.drones['drone2']
+    drone.goal = Goal('confirm-1', 'confirm', (4.0, 0.0), title='Verify target')
+    drone.points, drone.narrow, drone.single = [(4.0, 0.0)], [False], [False]
+    mate.goal = Goal('search-2', 'search', (1.0, 3.0), title='Search')
+    spots = []
+    with patch.object(runner, '_make_way'), \
+            patch.object(runner.map, 'waiting_spot', side_effect=lambda *a, **k: spots.append(1) or (0.0, -1.0)):
+        for t in (1.0, PASS_WAIT_S + 2.0, 30.0, VERIFY_WAIT_S - 1.0):
+            runner._wait_for(drone, 'drone2', t, sim.pose(drone.id), [(1.0, 0.0)])
+            assert drone.goal is not None and drone.goal.kind == 'confirm', t
+        assert not spots, 'right of way: it holds its course, the teammate moves'
+        runner._wait_for(drone, 'drone2', VERIFY_WAIT_S + 2.0, sim.pose(drone.id), [(1.0, 0.0)])
+    assert drone.goal is None, 'after VERIFY_WAIT_S: another view next'
+    assert any('another view next' in n['note'] for n in runner.notes)
+
+
+def test_a_teammate_searching_in_the_way_moves_aside_for_a_verify():
+    runner, sim = fleet()
+    drone, mate = runner.drones['drone1'], runner.drones['drone2']
+    drone.goal = Goal('confirm-1', 'confirm', (4.0, 0.0), title='Verify target at (4.0, 0.0)')
+    drone.points, drone.leg = [(4.0, 0.0)], 0
+    mate.goal = Goal('search-2', 'search', (1.0, 0.0), title='Search')
+    mate.in_flight = False                                   # hovering at its search viewpoint, on the route
+    with patch.object(runner.map, 'waiting_spot', return_value=(1.0, 2.0)), \
+            patch.object(runner, '_fly_leg') as fly:
+        runner._make_way(mate, drone, 5.0, sim.pose(drone.id))
+    assert mate.yield_to == (1.0, 2.0) and fly.called
+    assert any('giving way to its verify target' in n['note'] for n in runner.notes)
+    mate.yield_to = None
+    mate.goal = Goal('confirm-2', 'confirm', (1.0, 0.0), title='Verify target')
+    with patch.object(runner.map, 'waiting_spot', return_value=(1.0, 2.0)), patch.object(runner, '_fly_leg'):
+        runner._make_way(mate, drone, 6.0, sim.pose(drone.id))
+    assert mate.yield_to is None, 'a teammate verifying too keeps its place'
+
