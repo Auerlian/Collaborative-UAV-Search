@@ -291,6 +291,29 @@ class SurfaceLayerTest(unittest.TestCase):
         self.assertTrue(high.searched_top[far])
 
 
+    def test_with_the_floor_searched_a_viewpoint_is_chosen_for_the_furniture_and_not_again(self):
+        m = surfaces_world()
+        for x in np.arange(1.4, 4.0, 0.6):
+            for y in np.arange(1.8, 3.0, 0.6):
+                m.add_body((x, y), radius=0.6)            # floor the drones have flown: room to plan in
+        m.searched[:] = True                              # all floor searched: only the furniture is left
+        field = m.costs_from((3.4, 2.6))
+        view = m.best_view(field, min_gain=0.3)
+        self.assertIsNotNone(view, 'unsearched bed top and floor under the table are worth a look')
+        xy, yaw, gain, _ = view
+        self.assertGreater(gain, 0.3)
+        self.assertIsNone(m.best_view(field, min_gain=0.3, only=np.zeros_like(m.searched)),
+                          'patches are floor only')
+        before = m.stats()
+        m.mark_view(xy, yaw)
+        after = m.stats()
+        seen = (after['tops_searched_m2'] + after['under_searched_m2']
+                - before['tops_searched_m2'] - before['under_searched_m2'])
+        self.assertAlmostEqual(seen, gain, delta=0.15, msg='flying it marks what it was chosen for')
+        again = m.best_view(field, min_gain=0.3)
+        self.assertTrue(again is None or math.dist(again[0], xy) > 0.1 or abs(again[1] - yaw) > 0.1)
+
+
 class GeneratorTest(unittest.TestCase):
     def test_scraps_and_strips_left_after_a_search_are_not_search_tasks(self):
         def nearly_all(m):

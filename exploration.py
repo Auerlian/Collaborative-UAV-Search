@@ -1510,7 +1510,9 @@ class ExploreMap:
         """
         The viewpoint (xy, yaw, gain m2, cost m) that shows the most unsearched floor per second of flying and
         looking, among reachable cells on a VIEW_SPACING_M lattice. claimed: [(xy, yaw)] teammates' viewpoints,
-        whose floor is not counted again; exclude(xy) -> True for places this drone may not go.
+        whose floor is not counted again; exclude(xy) -> True for places this drone may not go. Without `only` the
+        gain also counts unsearched furniture tops and floor under tables (_surface_view, from SEARCH_HEIGHT_M):
+        patches are floor only, so these are searched by this general choice and by drones passing.
         """
         cost = field[0]
         with self.lock:
@@ -1518,8 +1520,12 @@ class ExploreMap:
                 return None
             d = self.derived()
             target = d['free'] & ~self.searched
+            surf_top = (self.top > 0) & ~self.searched_top
+            surf_under = (self.under > 0) & ~self.searched_under
             if only is not None:                     # one search patch (search_patches)
                 target &= only
+                surf_top[:] = False
+                surf_under[:] = False
             for xy, yaw in claimed:
                 c = self.cell(xy)
                 k = int(round((yaw + math.pi) / (2 * math.pi) * CAM_YAWS)) % CAM_YAWS
@@ -1527,26 +1533,40 @@ class ExploreMap:
                 vis = self._visible(c, fi, fj, li, lj)
                 ci, cj = c[0] + fi[vis], c[1] + fj[vis]
                 target[ci, cj] = False
-            if not target.any():
+                si, sj, _, is_top = self._surface_view(c, SEARCH_HEIGHT_M, yaw)
+                surf_top[si[is_top], sj[is_top]] = False
+                surf_under[si[~is_top], sj[~is_top]] = False
+            surf = surf_top | surf_under
+            if not target.any() and not surf.any():
                 return None
             step = int(round(VIEW_SPACING_M / RES))
             cand = np.zeros_like(target)
             cand[::step, ::step] = True
             cand &= np.isfinite(cost) & (d['clearance'] >= VIEW_CLEARANCE_M)
-            # Only where there is unsearched floor in range.
-            near = ndimage.binary_dilation(target, iterations=int(CAM_FAR_M / RES / 2)) if target.any() else target
+            # Only where there is unsearched floor (or a surface) in range.
+            want = target | surf
+            near = ndimage.binary_dilation(want, iterations=int(CAM_FAR_M / RES / 2)) if want.any() else want
             cand &= near
             best = None
             cells = np.argwhere(cand)
             cells = cells[np.argsort(cost[cand])][:VIEW_CANDIDATES]       # the nearest ones
+            r = int(math.ceil(CAM_FAR_M / RES))
+            yaws = -math.pi + 2 * math.pi * np.arange(CAM_YAWS) / CAM_YAWS
             for c in map(tuple, cells):
                 xy = self.centre(c)
                 if exclude is not None and exclude(xy):
                     continue
+                surf_gain = np.zeros(CAM_YAWS)
+                if surf[max(0, c[0] - r):c[0] + r + 1, max(0, c[1] - r):c[1] + r + 1].any():
+                    si, sj, bearing, is_top = self._surface_view(c, SEARCH_HEIGHT_M)
+                    want_s = np.where(is_top, surf_top[si, sj], surf_under[si, sj])
+                    if want_s.any():
+                        off = np.abs((bearing[want_s][None, :] - yaws[:, None] + math.pi) % (2 * math.pi) - math.pi)
+                        surf_gain = (off <= CAM_HALF_FOV).sum(1) * RES * RES
                 for k, (fi, fj, li, lj) in enumerate(self.view_prints):
                     vis = self._visible(c, fi, fj, li, lj)
                     ci, cj = c[0] + fi[vis], c[1] + fj[vis]
-                    gain = float(target[ci, cj].sum()) * (2 * RES) ** 2
+                    gain = float(target[ci, cj].sum()) * (2 * RES) ** 2 + float(surf_gain[k])
                     if gain < min_gain:
                         continue
                     score = gain / (cost[c] / max(speed, 0.1) + dwell + 5.0)
