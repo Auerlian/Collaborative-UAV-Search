@@ -43,7 +43,15 @@ RESTART_MAX = 3                # ... is skipped by that drone
 LOC_WINDOW_S = 4.0             # kidnap watch: over this long (sim) ... (PX4 takes a GPS jump in gradually: 1.7 m of a
                                # 3.4 m kidnap within 2.4 s, Gazebo 2 Dec 09:36; 1 s windows never crossed the line)
 LOC_JUMP_M = 1.5               # ... PX4 says it moved this much further than SLAM does: it was moved, SLAM did not see it
-RELOC_TOL_M = 1.0              # SLAM has relocalised when it has moved as far as PX4 did, within this
+RELOC_TOL_M = 1.0              # SLAM has relocalised when it is where PX4's movement puts it, within this ...
+RELOC_HOLD_S = 3.0             # ... for this long (sim): one agreeing sample could be SLAM passing through
+RELOC_TIMEOUT_S = 180.0        # not relocalised after this long (sim): unresolved, and it stays on the ground
+SLAM_RUNAWAY_M = 3.0           # SLAM says it moved this much further than PX4 does within LOC_WINDOW_S: SLAM has
+                               # diverged (seed 111, 5 Dec: FAST-LIO ran to 99 m off within 13 s). Larger than a loop
+                               # closure's correction, so those do not land a drone
+ALIGN_HISTORY_S = 60.0         # healthy SLAM/PX4 samples kept to fit the rotation between their frames ...
+ALIGN_MIN_PATH_M = 2.0         # ... from at least this much travel; else only distances can be compared
+ALIGN_MAX_RESIDUAL_M = 0.5     # ... and only if SLAM and PX4 agree this well once rotated
 POSE_LOST_S = 20.0            # wall seconds without a SLAM pose while flying: counted as down (backup to CrashWatch)
 PROGRESS_CHECK_S = 1.0
 PROGRESS_MIN_M = 0.12          # cumulative progress towards the active waypoint
@@ -196,7 +204,8 @@ class XDrone:
     recalled: bool = False                            # sent home from Mission Control: no tasks until launched again
     power_cut_at: float | None = None                 # Mission Control cut its power (crash test): when
     loc_samples: list = field(default_factory=list)   # [(t, SLAM xy, PX4 (east, north, resets m))]: kidnap watch
-    loc_lost: dict | None = None                      # its localisation was lost (moved, SLAM did not follow): what/when
+    loc_lost: dict | None = None                      # its localisation was lost: cause, state, evidence (_lose_localisation)
+    loc_history: list = field(default_factory=list)   # healthy [(t, SLAM xy, PX4 xy)]: the frames' rotation (_fit_rotation)
 
 
 class ExploreRunner:
@@ -263,6 +272,11 @@ class ExploreRunner:
         if self.phase != 'search':          # all found (or nothing left): a sighting on the way home is not a 4th of 3
             return
         context = {'job': drone.goal.kind if drone.goal else None, 'speed': round(drone.speed, 2)}
+        if drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
+            for box in boxes:                   # its pose is wrong: kept out of the shared targets
+                self.targets.decide(uav, stamp, 'drone localisation lost', context,
+                                    conf=float(box.get('confidence', 0.0)))
+            return
         if pose is None:                    # no navigation pose within target_map.POSE_MATCH_S of the image
             for box in boxes:
                 self.targets.decide(uav, stamp, 'no pose at the image time', context,
@@ -343,22 +357,21 @@ class ExploreRunner:
 
     def _watch_localisation(self, drone, now, pose):
         """
-        The kidnapped-drone check: PX4's own estimate (simulated GPS + IMU) against SLAM. If PX4 says the drone moved
-        LOC_JUMP_M further than SLAM does within LOC_WINDOW_S, or PX4 reset its position by that much, the drone was
-        moved and SLAM did not follow. drone_flight steers on SLAM (its velocities are turned by SLAM's heading, its
-        goals are in SLAM's frame), so it cannot fly safely: PX4 lands it on its own estimate. Gazebo kidnap test,
-        2 Dec: moved 12 m, the drone flew on for 3 s on the wrong position and crashed.
+        The lost-localisation check: PX4's own estimate (simulated GPS + IMU) against SLAM, both ways. drone_flight
+        steers on SLAM (its velocities are turned by SLAM's heading, its goals are in SLAM's frame), so a drone whose
+        SLAM is wrong cannot fly safely: PX4 lands it on its own estimate.
+          moved  PX4 says it moved LOC_JUMP_M further than SLAM does within LOC_WINDOW_S, or PX4 reset its position by
+                 that much: it was moved and SLAM did not follow (Gazebo kidnap test, 2 Dec: moved 12 m, the drone flew
+                 on for 3 s on the wrong position and crashed).
+          slam   SLAM says it moved SLAM_RUNAWAY_M further than PX4 does: SLAM has diverged.
+        Landed, it waits for SLAM to relocalise (_watch_recovery).
         """
         px4 = self.transport.px4_xy(drone.id) if hasattr(self.transport, 'px4_xy') else None
         if px4 is None or pose is None or pose[3] > POSE_MAX_AGE_S:
             return
         slam = (float(pose[0][0]), float(pose[0][1]))
-        if drone.loc_lost is not None:          # landed after a kidnap: has SLAM caught up?
-            lost = drone.loc_lost
-            if not lost.get('relocalised') and abs(math.dist(slam, lost['slam']) - lost['moved']) < RELOC_TOL_M:
-                lost['relocalised'] = True
-                self.note(f'{drone.id}: SLAM has relocalised ({math.dist(slam, lost["slam"]):.1f} m from where it was '
-                          'lost); it can be launched again')
+        if drone.loc_lost is not None:
+            self._watch_recovery(drone, now, slam, px4)
             return
         if not drone.airborne or drone.landed or drone.crashed or drone.done:
             drone.loc_samples.clear()
@@ -373,13 +386,76 @@ class ExploreRunner:
         dp = math.dist(px4[:2], p0[:2])
         reset = px4[2] - p0[2]
         if dp - ds > LOC_JUMP_M or reset > LOC_JUMP_M:
-            self._lose_localisation(drone, now, s0, ds, max(dp, reset), now - t0)
+            self._lose_localisation(drone, now, 'moved', s0, p0, ds, max(dp, reset), now - t0)
+        elif ds - dp > SLAM_RUNAWAY_M:
+            self._lose_localisation(drone, now, 'slam', s0, p0, ds, dp, now - t0)
+        else:
+            # Healthy: kept for the rotation between the frames (only samples older than the window, so a loss that
+            # is building up is not in it).
+            drone.loc_history.append((t0, s0, (float(p0[0]), float(p0[1]))))
+            while drone.loc_history and now - drone.loc_history[0][0] > ALIGN_HISTORY_S:
+                drone.loc_history.pop(0)
 
-    def _lose_localisation(self, drone, now, slam_before, ds, dp, dt):
-        drone.loc_lost = {'t': now, 'slam': slam_before, 'moved': dp, 'relocalised': False}
+    @staticmethod
+    def _fit_rotation(history):
+        """
+        The rotation (rad) taking PX4's displacements onto SLAM's, fitted over healthy flight, or None when the drone
+        has not travelled ALIGN_MIN_PATH_M or the fit is poor (then only distances can be compared).
+        """
+        if len(history) < 3:
+            return None
+        _, s0, p0 = history[0]
+        a = [(p[0] - p0[0], p[1] - p0[1]) for _, _, p in history]
+        b = [(s[0] - s0[0], s[1] - s0[1]) for _, s, _ in history]
+        path = sum(math.dist(history[k][2], history[k + 1][2]) for k in range(len(history) - 1))
+        if path < ALIGN_MIN_PATH_M:
+            return None
+        theta = math.atan2(sum(ax * by - ay * bx for (ax, ay), (bx, by) in zip(a, b)),
+                           sum(ax * bx + ay * by for (ax, ay), (bx, by) in zip(a, b)))
+        c, s = math.cos(theta), math.sin(theta)
+        residual = sum(math.dist((c * ax - s * ay, s * ax + c * ay), bb) for (ax, ay), bb in zip(a, b)) / len(a)
+        return theta if residual <= ALIGN_MAX_RESIDUAL_M else None
+
+    def _watch_recovery(self, drone, now, slam, px4):
+        """
+        Landed after losing its localisation: relocalised once SLAM is where PX4's movement since then puts it (by
+        direction too, when the frames' rotation is known), within RELOC_TOL_M for RELOC_HOLD_S. Unresolved after
+        RELOC_TIMEOUT_S: it stays on the ground. Its scans and sightings are kept out of the shared map meanwhile.
+        """
+        lost = drone.loc_lost
+        if lost.get('relocalised'):
+            return
+        dp = (px4[0] - lost['px4'][0], px4[1] - lost['px4'][1])
+        if lost['rotation'] is not None:
+            c, s = math.cos(lost['rotation']), math.sin(lost['rotation'])
+            expect = (lost['slam'][0] + c * dp[0] - s * dp[1], lost['slam'][1] + s * dp[0] + c * dp[1])
+            err = math.dist(slam, expect)
+        else:
+            err = abs(math.dist(slam, lost['slam']) - math.hypot(*dp))
+        lost['error_m'] = round(err, 2)
+        if err < RELOC_TOL_M:
+            if lost.get('agree_since') is None:
+                lost['agree_since'] = now
+            if now - lost['agree_since'] >= RELOC_HOLD_S:
+                lost['relocalised'], lost['state'] = True, 'relocalised'
+                how = 'position' if lost['rotation'] is not None else 'distance only: the frames\' rotation unknown'
+                self.note(f'{drone.id}: SLAM has relocalised ({err:.1f} m from where PX4 puts it for '
+                          f'{RELOC_HOLD_S:.0f} s; checked by {how}); it can be launched again')
+            return
+        lost['agree_since'] = None
+        if lost['state'] != 'unresolved' and now - lost['t'] > RELOC_TIMEOUT_S:
+            lost['state'] = 'unresolved'
+            self.note(f'{drone.id}: SLAM has not relocalised in {RELOC_TIMEOUT_S:.0f} s ({err:.1f} m from where PX4 '
+                      'puts it): unresolved, it stays on the ground')
+
+    def _lose_localisation(self, drone, now, cause, slam_before, px4_before, ds, dp, dt):
+        drone.loc_lost = {'t': now, 'cause': cause, 'state': 'holding', 'slam': slam_before,
+                          'px4': (float(px4_before[0]), float(px4_before[1])), 'moved': dp, 'relocalised': False,
+                          'rotation': self._fit_rotation(drone.loc_history), 'agree_since': None, 'error_m': None}
         drone.loc_samples.clear()
+        why = ('(kidnapped?)' if cause == 'moved' else '(SLAM has diverged)')
         self.note(f'{drone.id}: PX4 says it moved {dp:.1f} m in {dt:.1f} s, SLAM {ds:.1f} m: localisation lost '
-                  '(kidnapped?); PX4 lands it where it is')
+                  f'{why}; PX4 lands it where it is')
         self._drop(drone, 'localisation lost')
         drone.passage = None
         self._land(drone)
@@ -461,6 +537,7 @@ class ExploreRunner:
             if drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
                 return False, f'{uav} lost its localisation and SLAM has not relocalised: it would fly on a wrong position'
             drone.loc_lost = None
+            drone.loc_history.clear()               # SLAM may have restarted in a new frame: fit the rotation afresh
             drone.done = drone.landed = drone.airborne = drone.recalled = False
             drone.goal, drone.switch_to, drone.home_since, drone.decided_at = None, None, None, -1e9
             drone.call_back, drone.idle_since, drone.idle_noted, drone.home_blocked = False, None, False, 0
@@ -1891,6 +1968,8 @@ class ExploreRunner:
                                 'yielding': drone.yield_to is not None,
                                 'landed': drone.landed, 'airborne': drone.airborne, 'recalled': drone.recalled,
                                 'loc_lost': bool(drone.loc_lost and not drone.loc_lost.get('relocalised')),
+                                'loc_state': ({k: drone.loc_lost[k] for k in ('cause', 'state', 'error_m')}
+                                              if drone.loc_lost else None),
                                 'zone': drone.zone[1], 'zone_level': drone.zone[0],
                                 'leg_speed': drone.leg_speed if drone.goal else None,
                                 'altitude': drone.altitude if drone.goal else None, 'leg_zones': drone.leg_kinds}

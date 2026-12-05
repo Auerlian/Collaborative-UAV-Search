@@ -407,10 +407,63 @@ class KidnapTest(unittest.TestCase):
         self.assertFalse(runner.drones['drone1'].done, 'the other drone carries on')
         sim.pos['drone2'][0] += 8.0                        # SLAM catches up: it relocalises
         sim.px4_offset['drone2'][0] -= 8.0
-        for _ in range(4):
+        fly_more(runner, sim, 0.5)
+        self.assertFalse(d2.loc_lost['relocalised'], 'one agreeing sample is not enough')
+        for _ in range(8):
             fly_more(runner, sim, 0.5)
-        self.assertTrue(any('relocalised' in n['note'] for n in runner.notes), runner.notes[-3:])
+        self.assertTrue(any('relocalised' in n['note'] and 'checked by position' in n['note'] for n in runner.notes),
+                        runner.notes[-3:])
         self.assertTrue(runner.command('drone2', 'launch')[0])
+
+    def kidnapped(self):
+        starts = {'drone1': (1.0, 1.5), 'drone2': (1.0, 2.5)}
+        sim = KidnapSim([(10.0, 3.2), (4.5, 0.8)], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='kidnap', targets_total=3)
+        runner.set_camera(CAMERA)
+        fly(runner, sim, 30)
+        return sim, runner, runner.drones['drone2']
+
+    def test_slam_that_runs_away_while_px4_stays_lands_the_drone_but_a_loop_closure_does_not(self):
+        sim, runner, d2 = self.kidnapped()
+        sim.pos['drone2'][0] += 1.0                         # a loop closure moves SLAM's pose 1 m at once
+        sim.px4_offset['drone2'][0] -= 1.0
+        for _ in range(10):
+            fly_more(runner, sim, 0.5)
+        self.assertIsNone(d2.loc_lost, runner.notes[-3:])
+        for _ in range(8):                                  # SLAM runs off at 2 m/s on its own (seed 111, 5 Dec)
+            sim.pos['drone2'][1] += 1.0
+            sim.px4_offset['drone2'][1] -= 1.0
+            fly_more(runner, sim, 0.5)
+        self.assertTrue(d2.loc_lost and d2.loc_lost['cause'] == 'slam' and d2.landed, runner.notes[-3:])
+        self.assertTrue(any('SLAM has diverged' in n['note'] for n in runner.notes))
+
+    def test_slam_jumping_the_wrong_way_is_not_relocalised_and_gives_up_after_a_time(self):
+        sim, runner, d2 = self.kidnapped()
+        sim.kidnap('drone2', 8.0, 0.0)
+        for _ in range(8):
+            fly_more(runner, sim, 0.5)
+        self.assertIsNotNone(d2.loc_lost['rotation'], 'the frames\' rotation was fitted in flight')
+        sim.pos['drone2'][0] -= 8.0                        # SLAM jumps 8 m, but the wrong way
+        sim.px4_offset['drone2'][0] += 8.0
+        for _ in range(10):
+            fly_more(runner, sim, 0.5)
+        self.assertFalse(d2.loc_lost['relocalised'], 'as far as PX4 moved, but not where it moved')
+        self.assertFalse(runner.command('drone2', 'launch')[0])
+        t = runner.clock() + 200.0
+        runner.clock = lambda: t
+        runner.tick()
+        self.assertEqual(d2.loc_lost['state'], 'unresolved')
+        self.assertTrue(any('unresolved' in n['note'] for n in runner.notes))
+        self.assertEqual(runner.summary()['drones']['drone2']['loc_state']['state'], 'unresolved')
+
+    def test_a_lost_drone_s_sightings_are_kept_out(self):
+        sim, runner, d2 = self.kidnapped()
+        sim.kidnap('drone2', 8.0, 0.0)
+        for _ in range(8):
+            fly_more(runner, sim, 0.5)
+        runner.on_detections('drone2', runner.now(), (1.0, 2.5, 1.15, 0.0), [{'x1': 300, 'x2': 340, 'y1': 300,
+                                                                                'y2': 400, 'confidence': 0.9}], 640, 480)
+        self.assertEqual(runner.targets.counts.get('drone localisation lost'), 1)
 
 def fly_more(runner, sim, dt):
     """One more step of fly() on the clock the runner already has."""
