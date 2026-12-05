@@ -32,8 +32,10 @@ TARGET_MATCH_M = 1.5           # a confirmed target this close to a true one mat
 BASE_LINK_HEIGHT_M = 0.0       # SLAM TF map -> droneN/base_link already reports base_link height above z=0 floor
 OCTOMAP_STEP_M = 0.05          # OctoMap cells are given in steps of this
 TRACE_KEEP = 300               # sighting decisions (accepted and rejected) kept for the mission record
-POSE_MATCH_S = 0.2             # an image's pose is interpolated from navigation poses at most this far from its stamp.
-                               # It was the nearest pose within 1 s: up to 1.5 m or 20 degrees off in transit.
+POSE_MATCH_S = 0.2             # an image's pose is interpolated from navigation poses at most this far either side ...
+POSE_FALLBACK_S = 1.0          # ... else the nearest within this (as before): SLAM's pose often lags the camera by more
+                               # than 0.2 s on a loaded machine (live seed 131 hard, 5 Dec: 14 of 30 boxes were dropped
+                               # for "no pose at the image time" with 0.2 s alone, two of them from a verify look)
 
 
 def attitude(q) -> tuple:
@@ -45,10 +47,10 @@ def attitude(q) -> tuple:
     return yaw, roll, pitch
 
 
-def pose_between(history, t, max_gap: float = POSE_MATCH_S):
+def pose_between(history, t, max_gap: float = POSE_MATCH_S, fallback_gap: float = POSE_FALLBACK_S):
     """
     The pose at time t from history [(t, x, y, z, yaw[, roll, pitch]), ...]: interpolated between the poses either
-    side (angles the short way) when each is within max_gap of t, else the nearest one within max_gap, else
+    side (angles the short way) when each is within max_gap of t, else the nearest one within fallback_gap, else
     None. Returns (x, y, z, yaw[, roll, pitch]).
     """
     hist = sorted(history, key=lambda h: h[0])
@@ -65,7 +67,7 @@ def pose_between(history, t, max_gap: float = POSE_MATCH_S):
             out.append(a[k] + d * f)
         return tuple(out)
     near = min((h for h in (a, b) if h is not None), key=lambda h: abs(h[0] - t))
-    return tuple(near[1:]) if abs(near[0] - t) <= max_gap else None
+    return tuple(near[1:]) if abs(near[0] - t) <= max(max_gap, fallback_gap) else None
 
 
 def camera_from_sdf(path) -> dict:

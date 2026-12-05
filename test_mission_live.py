@@ -68,10 +68,11 @@ class TiltAndTimingTest(unittest.TestCase):
         self.assertAlmostEqual(abs(pose[3]), math.pi, places=6, msg='yaw the short way round, not through 0')
         self.assertAlmostEqual(pose[5], 0.01)
         self.assertEqual(pose_between(hist, 10.25)[:3], (0.15, 0.0, 1.15), 'just after the last pose: that one')
-        self.assertIsNone(pose_between(hist, 10.5), '0.4 s after: in transit that is 0.6 m off')
+        self.assertEqual(pose_between(hist, 10.9)[:3], (0.15, 0.0, 1.15), 'SLAM lagging the camera: the nearest in 1 s')
+        self.assertIsNone(pose_between(hist, 11.2), 'over 1 s from any pose')
         self.assertIsNone(pose_between([], 10.0))
         gap = [(10.0, 0.0, 0.0, 1.15, 0.0), (11.0, 1.0, 0.0, 1.15, 0.0)]
-        self.assertIsNone(pose_between(gap, 10.5), 'no pose within 0.2 s on either side')
+        self.assertEqual(pose_between(gap, 10.3)[:3], (0.0, 0.0, 1.15), 'no pose 0.2 s either side: not interpolated')
 
 
 def sight(targets, t, pose, xy=(5.0, 2.2), seen_at=None, drone='drone1', conf=0.9):
