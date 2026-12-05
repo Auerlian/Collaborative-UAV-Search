@@ -20,6 +20,8 @@ CONFIRM_RANGE_M = 4.0          # only sightings this close count towards confirm
                                # sighting's error grows with the square of its range (1 degree of tilt: +-0.5 m at 4 m,
                                # +-1.6 m at 7 m). Further ones make a candidate to verify from close by: pilot runs
                                # seed 127 (4 Dec, twice) confirmed a second target 3 m from a real one.
+VERIFY_SURE_CONF = 0.8         # ... or one frame there this sure: a clear look close up (live seed 131 hard, 5 Dec: the
+                               # look got one frame, the target at 3.1 m at 0.88; lookalikes there scored 0.36-0.69)
 VERIFY_CONFIRM_SIGHTINGS = 2   # with verify_confirms (the mission): a target is confirmed by this many detector frames
                                # at one verify point, close by and facing it (as a person checks: seen from afar, then
                                # walked up to and checked once). Sightings from anywhere else only make candidates.
@@ -282,11 +284,13 @@ class TargetMap:
             if verifying:
                 best['verify_sightings'] = best.get('verify_sightings', 0) + 1
                 best['verify_conf'] = best.get('verify_conf', 0.0) + conf
+                best['verify_best'] = max(best.get('verify_best', 0.0), conf)
         if drone not in best['drones']:
             best['drones'].append(drone)
         if self.verify_confirms:
             vn = best.get('verify_sightings', 0)
-            ready = vn >= VERIFY_CONFIRM_SIGHTINGS and best['verify_conf'] / vn >= TARGET_MIN_CONF
+            ready = ((vn >= VERIFY_CONFIRM_SIGHTINGS and best['verify_conf'] / vn >= TARGET_MIN_CONF)
+                     or best.get('verify_best', 0.0) >= VERIFY_SURE_CONF)
         else:
             close_n = best.get('close_sightings', 0)
             ready = (close_n >= TARGET_CONFIRM and len(best.get('close_views', ())) >= TARGET_VIEWS

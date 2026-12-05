@@ -162,12 +162,19 @@ class OneVerifyTest(unittest.TestCase):
         self.assertEqual(targets.summary()['found_count'], 0, 'only a verify look confirms')
         self.assertEqual(len(targets.candidates()), 1)
         verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)                    # one place, 2.4 m from it, facing it
-        hit = targets.add('drone2', 10.0, verify, self.box(verify), 640, 480, verifying=True)
-        self.assertFalse(hit['confirmed'], 'one frame is not enough')
-        hit = targets.add('drone2', 10.4, verify, self.box(verify), 640, 480, verifying=True)
-        self.assertTrue(hit['confirmed'])
+        hit = targets.add('drone2', 10.0, verify, self.box(verify, conf=0.7), 640, 480, verifying=True)
+        self.assertFalse(hit['confirmed'], 'one frame at 0.7 is not enough')
+        hit = targets.add('drone2', 10.4, verify, self.box(verify, conf=0.7), 640, 480, verifying=True)
+        self.assertTrue(hit['confirmed'], 'two frames at 0.7 are')
         self.assertEqual(hit['found_by'], 'drone2')
         self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
+
+    def test_one_clear_frame_at_the_verify_point_confirms(self):
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        sight(targets, 0, (-0.6, 2.0, 1.15, 0.05, 0.0, 0.0))                 # a candidate from 5.6 m
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        hit = targets.add('drone3', 10.0, verify, self.box(verify, conf=0.88), 640, 480, verifying=True)
+        self.assertTrue(hit['confirmed'], 'one frame at 0.88, close and facing it (5 Dec: the look got one frame)')
 
     def test_a_verify_look_from_too_far_or_weak_does_not_confirm(self):
         targets = TargetMap(CAMERA, [], verify_confirms=True)
