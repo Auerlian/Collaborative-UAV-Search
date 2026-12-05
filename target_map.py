@@ -21,6 +21,8 @@ CONFIRM_RANGE_M = 4.0          # only sightings this close count towards confirm
                                # +-1.6 m at 7 m). Further ones make a candidate to verify from close by: pilot runs
                                # seed 127 (4 Dec, twice) confirmed a second target 3 m from a real one.
 TARGET_HEIGHT_M = 0.43         # the chameleon figure (generate_world.TARGET): a box of the wrong size is not it
+ON_FURNITURE_MIN_SHARE = 0.12  # a target on furniture may show this little of itself (a figure poking 6-14 cm out of a
+                               # mattress: generate_world's hard targets); on the floor it must show half or more
 SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
 TWIN_M = 2.0                   # sightings this close to a confirmed target are that target
 TARGET_MATCH_M = 1.5           # a confirmed target this close to a true one matches it
@@ -101,22 +103,67 @@ class TargetMap:
         return None
 
     def set_occupancy(self, cells) -> None:
-        """The drones' own OctoMap (cells as integer steps), used for line of sight. Never the true map."""
+        """The drones' own OctoMap (cells as integer steps), used for line of sight. Never the true map. Per column:
+        the lowest and highest occupied cell from 0.3 to 2.0 m, so a line can pass over a bed or under a table."""
         lo, hi = int(0.3 / OCTOMAP_STEP_M), int(2.0 / OCTOMAP_STEP_M)
-        self.blocked = {(int(i), int(j)) for i, j, k in cells if lo <= k <= hi}
+        spans = {}
+        for i, j, k in cells:
+            if lo <= k <= hi:
+                key = (int(i), int(j))
+                a, b = spans.get(key, (k, k))
+                spans[key] = (min(a, k), max(b, k))
+        self.spans = spans
+        self.blocked = set(spans)
 
-    def line_of_sight(self, origin, point) -> bool:
-        """False when the mapped cells block the view from the camera to (just short of) the floor point."""
+    def line_of_sight(self, origin, point, base: float = 0.0) -> bool:
+        """
+        False when the mapped cells block the view from the camera to (just short of) the target's foot at `point`,
+        `base` m up (on the floor, or on a furniture top). With the camera's height known (origin x, y, z) a column
+        blocks only where the line passes through its occupied span (cells are 0.2 m: +-0.1 m); without it, any
+        mapped column blocks.
+        """
         if not self.blocked:
             return True
         start, end = np.asarray(origin[:2], float), np.asarray(point, float)
+        oz = float(origin[2]) if len(origin) > 2 else None
+        spans = getattr(self, 'spans', {})
         length = float(np.linalg.norm(end - start))
         steps = int(max(0.0, length - 0.45) / OCTOMAP_STEP_M)      # the target itself is mapped: stop short of it
         for n in range(1, steps):
-            x, y = start + (end - start) * (n * OCTOMAP_STEP_M / length)
-            if (int(round(x / OCTOMAP_STEP_M)), int(round(y / OCTOMAP_STEP_M))) in self.blocked:
+            f = n * OCTOMAP_STEP_M / length
+            x, y = start + (end - start) * f
+            key = (int(round(x / OCTOMAP_STEP_M)), int(round(y / OCTOMAP_STEP_M)))
+            if key not in self.blocked:
+                continue
+            if oz is None or key not in spans:
+                return False
+            z = oz + (base - oz) * f
+            a, b = spans[key]
+            if a * OCTOMAP_STEP_M - 0.1 <= z <= b * OCTOMAP_STEP_M + 0.1:
                 return False
         return True
+
+    def surface_point(self, point, heights):
+        """
+        Where the last projected ray (floor_point) first meets a furniture top on its way down to `point` on the
+        floor: (xy, height). heights(xy array) -> (top, underside) arrays from the drones' map, 0 where there is
+        none: a ray entering a top from above, not passing under a raised one. (point, 0.0) when it meets none.
+        """
+        origin, ray = self.last_origin, self.last_ray
+        t_floor = -origin[2] / ray[2]
+        n = max(2, int(t_floor * float(np.linalg.norm(ray)) / 0.05))
+        ts = np.linspace(0.0, t_floor, n)
+        pts = origin[None, :] + ts[:, None] * ray[None, :]
+        top, under = (np.asarray(a, float) for a in heights(pts[:, :2]))
+        hit = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under)
+        if not hit.any():
+            return np.asarray(point, float), 0.0
+        k = int(np.argmax(hit))
+        # Where the ray crosses that top's height, between the last sample above it and this one (not the sample:
+        # 5 cm along a ray this shallow is ~10 cm across the bed).
+        t_cross = (top[k] - origin[2]) / ray[2]
+        t_cross = min(max(t_cross, ts[max(0, k - 1)]), ts[min(k + 1, len(ts) - 1)])
+        return origin[:2] + t_cross * ray[:2], float(top[k])
 
     def floor_point(self, pose, u: float, v: float, width: int, height: int):
         """
@@ -144,21 +191,26 @@ class TargetMap:
         t = -origin[2] / ray[2]
         if t > 12.0:
             return None
-        self.last_origin = origin
+        self.last_origin, self.last_ray = origin, ray
         return origin[:2] + t * ray[:2]
 
-    def plausible_size(self, box, origin, point, width) -> bool:
-        """The box's height fits a TARGET_HEIGHT_M figure standing at that floor point (within a factor of 2)."""
+    def plausible_size(self, box, origin, point, width, base: float = 0.0) -> bool:
+        """The box's height fits a TARGET_HEIGHT_M figure standing at that point, `base` m up (within a factor of 2;
+        on furniture it may be mostly hidden in or behind it: ON_FURNITURE_MIN_SHARE)."""
         scale = self.cx * 2.0 / width if width else 1.0
         pixels = (box['y2'] - box['y1']) * scale
-        distance = math.dist(origin, (point[0], point[1], TARGET_HEIGHT_M / 2))
+        distance = math.dist(origin, (point[0], point[1], base + TARGET_HEIGHT_M / 2))
         expected = self.fx * TARGET_HEIGHT_M / max(distance, 0.3)
-        return expected / 2.0 <= pixels <= expected * 2.0
+        least = ON_FURNITURE_MIN_SHARE if base > 0 else 0.5
+        return expected * least <= pixels <= expected * 2.0
 
-    def add(self, drone: str, sim_t: float, pose, box: dict, width: int, height: int, accept=None, context=None):
+    def add(self, drone: str, sim_t: float, pose, box: dict, width: int, height: int, accept=None, context=None,
+            heights=None):
         """
-        Add one box. accept(xy) -> False rejects a floor point (e.g. outside the space the drones have mapped).
-        context: what the drone was doing (task, speed), kept with the decision (decide).
+        Add one box. accept(xy) -> False rejects a point (e.g. outside the space the drones have mapped).
+        context: what the drone was doing (task, speed), kept with the decision (decide). heights: the drones' map's
+        furniture tops (surface_point): a box whose ray meets one is a target standing on it, not on the floor
+        beyond (generate_world's hard targets: on beds, in baths).
         """
         tilt = math.degrees(math.hypot(pose[4], pose[5])) if len(pose) >= 6 else None
         why = dict(context=context, conf=float(box.get('confidence', 0.0)), tilt_deg=tilt)
@@ -170,13 +222,16 @@ class TargetMap:
         if point is None:
             return self.decide(drone, sim_t, 'box bottom above the horizon', **why)
         origin = self.last_origin
+        base = 0.0
+        if heights is not None:
+            point, base = self.surface_point(point, heights)
         reach = math.dist(origin[:2], point)
-        why.update(range_m=reach, xy=[round(float(point[0]), 2), round(float(point[1]), 2)])
-        if not self.plausible_size(box, origin, point, width):
+        why.update(range_m=reach, xy=[round(float(point[0]), 2), round(float(point[1]), 2)], base_m=base)
+        if not self.plausible_size(box, origin, point, width, base):
             return self.decide(drone, sim_t, 'wrong size for its range', **why)
         if reach > TARGET_MAX_RANGE_M:
             return self.decide(drone, sim_t, 'too far', **why)
-        if not self.line_of_sight(origin, point):
+        if not self.line_of_sight(origin, point, base):
             return self.decide(drone, sim_t, 'view blocked on the map', **why)
         if accept is not None and not accept(point):
             return self.decide(drone, sim_t, 'off the mapped floor', **why)
@@ -204,6 +259,7 @@ class TargetMap:
         best['weight'] = total
         best['sightings'] += 1
         best['last_t'] = sim_t
+        best['base_m'] = round(base, 2)               # 0 on the floor; a furniture top's height when on one
         conf = float(box.get('confidence', 0.0))
         best['confidence'] = max(best['confidence'], conf)
         best['conf_sum'] += conf

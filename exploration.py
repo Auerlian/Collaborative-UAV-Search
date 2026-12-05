@@ -728,6 +728,22 @@ class ExploreMap:
                             'centroid': self.centre(tuple(np.round(centroid).astype(int)))})
             return out
 
+    def surface_heights(self, xy):
+        """For points (N x 2): the furniture top (m above the floor) and raised furniture's underside under each,
+        0 where there is none (target_map.TargetMap.surface_point)."""
+        pts = np.asarray(xy, float).reshape(-1, 2)
+        with self.lock:
+            k = keys_of(pts) - self.k0
+            ok = (k[:, 0] >= 0) & (k[:, 0] < self.top.shape[0]) & (k[:, 1] >= 0) & (k[:, 1] < self.top.shape[1])
+            top, under = np.zeros(len(pts)), np.zeros(len(pts))
+            top[ok] = self.top[k[ok, 0], k[ok, 1]]
+            under[ok] = self.under[k[ok, 0], k[ok, 1]]
+            return top, under
+
+    def on_furniture(self, xy) -> bool:
+        """True if xy is on a mapped furniture top (a target there stands on it, not on open floor)."""
+        return bool(self.surface_heights([xy])[0][0] > 0)
+
     def near_free(self, xy, radius: float = 0.3) -> bool:
         """True if xy is within radius of space the drones have seen to be empty (inside what they have mapped)."""
         with self.lock:

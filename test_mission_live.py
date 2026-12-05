@@ -107,6 +107,48 @@ class CloseConfirmationTest(unittest.TestCase):
         self.assertLess(math.dist(found[0]['xy'], (5.0, 2.2)), 0.1)
 
 
+def bed_heights(xy):
+    """A bed (top 0.6 m) from x 4.2 to 5.8 and y 1.4 to 3.0, in the drones' map: (top, underside) per point."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    on = (xy[:, 0] >= 4.2) & (xy[:, 0] <= 5.8) & (xy[:, 1] >= 1.4) & (xy[:, 1] <= 3.0)
+    return np.where(on, 0.6, 0.0), np.zeros(len(xy))
+
+
+class OnFurnitureTest(unittest.TestCase):
+    def poke(self, targets, t, heights):
+        """A figure on the bed at (5.0, 2.2) showing its top 0.1 m above the mattress."""
+        pose = (1.5, 2.2, 1.15, 0.0, 0.0, 0.0)
+        u, v = pixel_of_tilted((5.0, 2.2), pose, height=0.6)
+        _, top = pixel_of_tilted((5.0, 2.2), pose, height=0.7)
+        return targets.add('drone1', t, pose, {'x1': u - 6, 'x2': u + 6, 'y1': top, 'y2': v, 'confidence': 0.9},
+                           640, 480, heights=heights)
+
+    def test_a_target_poking_out_of_a_bed_is_placed_on_it(self):
+        targets = TargetMap(CAMERA, [])
+        hit = self.poke(targets, 1.0, bed_heights)
+        self.assertIsNotNone(hit, list(targets.trace))
+        self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
+        self.assertEqual(hit['base_m'], 0.6)
+
+    def test_without_the_map_s_heights_it_was_put_behind_the_bed_and_rejected(self):
+        targets = TargetMap(CAMERA, [])
+        self.assertIsNone(self.poke(targets, 1.0, None))
+        self.assertIn(targets.trace[-1]['decision'], ('wrong size for its range', 'too far'))
+        self.assertGreater(targets.trace[-1]['range_m'], 4.5, 'projected to the floor beyond the bed')
+
+    def test_lines_of_sight_pass_over_a_bed_but_not_through_a_wall(self):
+        from target_map import OCTOMAP_STEP_M as S
+        targets = TargetMap(CAMERA, [])
+        bed = [(int(round(3.0 / S)), int(round(y / S)), int(round(z / S))) for y in np.arange(1.0, 3.4, 0.05)
+               for z in (0.3, 0.5)]
+        targets.set_occupancy(bed)
+        self.assertTrue(targets.line_of_sight((1.0, 2.2, 1.3), (5.0, 2.2)), 'over a 0.6 m bed to the floor beyond')
+        self.assertFalse(targets.line_of_sight((1.0, 2.2), (5.0, 2.2)), 'no camera height: any mapped column blocks')
+        wall = [(i, j, int(round(z / S))) for i, j, _ in bed for z in np.arange(0.3, 2.0, 0.2)]
+        targets.set_occupancy(wall)
+        self.assertFalse(targets.line_of_sight((1.0, 2.2, 1.3), (5.0, 2.2)))
+
+
 class SightingTraceTest(unittest.TestCase):
     def test_every_box_is_counted_as_accepted_or_with_the_reason_it_was_not(self):
         targets = TargetMap(CAMERA, [])

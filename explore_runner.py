@@ -294,7 +294,9 @@ class ExploreRunner:
         for box in boxes:
             # Only on floor the drones have seen to be empty: a box through an unmapped outer wall was placed
             # 2 m outside the building (Gazebo run 023706).
-            self.targets.add(uav, stamp, pose, box, width, height, accept=self.map.near_free, context=context)
+            # On floor the drones have seen to be empty, or on a furniture top they have mapped (a target on a bed).
+            self.targets.add(uav, stamp, pose, box, width, height, context=context, heights=self.map.surface_heights,
+                             accept=lambda xy: self.map.near_free(xy) or self.map.on_furniture(xy))
         after = self.targets.summary()['found_count']
         if after > before:
             # The list is in sighting order, not confirmation order: name the one confirmed just now.
