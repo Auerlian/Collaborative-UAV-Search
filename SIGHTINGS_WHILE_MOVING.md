@@ -30,8 +30,27 @@ ways, which caused false confirmations.
   mission summary (`targets.sightings`); the latest 300 decisions, with the drone's task and speed, range, tilt and
   confidence, are in `mission.json` (`sighting_trace`).
 
+## Targets on furniture
+
+Every box used to be placed where its bottom edge's ray meets the floor. A figure poking out of a bed was therefore
+placed on the floor beyond the bed (in the test: 7.0 m from the camera instead of 3.2 m, 3.7 m past the figure),
+judged the wrong size or too far, and had it got through, rejected as not near open floor. Now it is placed within
+0.06 m. The hard worlds put most targets in furniture (generate_world
+`--target-difficulty hard`: on mattresses, in baths, under tables, on shelves); every pilot world was easy.
+
+- The ray is followed down through the drones' map: a box whose ray meets a furniture top from above is a target
+  standing on that top, placed where the ray crosses the top's height. A raised top (a table) lets the ray pass
+  under it to the floor.
+- On furniture a figure may show as little as 12% of its height (6-14 cm poking out of a mattress); on the floor
+  still half or more.
+- Line of sight is tested by height against the OctoMap's columns: it passes over a bed, not through a wall.
+- Points on a mapped furniture top are accepted as well as points near open floor. A confirmed target's `base_m`
+  says which (0 on the floor).
+
 ## Not done
 
 - Not yet flown live: no measured real/false target rates or time from sighting to verification yet.
 - The camera still faces where `drone_flight` holds it in transit (item 6, in Ahmad's code).
-- The mirror false confirmation is not explained; the size check passed it.
+- The mirror false confirmation is not explained; the size check passed it. Allowing small boxes on furniture
+  could let more lookalikes through there: confirmation still needs 3 close sightings from 2 viewpoints.
+- Mission Control's own live-feed target overlay still places boxes on the floor (it has no furniture map).

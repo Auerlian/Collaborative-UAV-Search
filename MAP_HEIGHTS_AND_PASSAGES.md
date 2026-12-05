@@ -27,6 +27,23 @@ map's own height drifts 0.2-0.5 m from place to place):
   (proving its top is lower) and nothing hangs within 1.4 m. The drone climbs in place before such a leg; legs are
   split where they enter and leave the furniture. In these worlds most furniture is 0.8-0.9 m tall, so this is rare.
 
+## The clean map and the furniture map
+
+Mission Control's explored map used to draw every obstacle cell as wall. Now (drawing only: routes still avoid every
+obstacle cell):
+
+- **Walls** are tall columns and anything within 0.3 m of one (door jambs, a wall whose top the lidar missed), without
+  fragments under 6 cells.
+- **Ghost walls are left out.** Each cell keeps lidar evidence: +2 for every scan with a ray ending there, -1 for every
+  scan with a ray passing through it at the drones' own height (1.0-1.4 m). A wall cell at -6 or below is a ghost,
+  a wall recorded while SLAM's pose was off: on seed 111 (5 Dec) most of the bars across rooms were such walls, with
+  no wall or object there in truth. `ghost_wall_m2` in the map stats counts them. They still block routes: clearing a
+  real wall by mistake would be far worse than a messy picture.
+- **Furniture is a list of objects**, not wall: connected furniture cells away from walls, joined across one-cell
+  gaps, at least 0.1 m^2, each with a kind (table: mostly raised; low furniture; furniture; lamp), its top and
+  underside, an outline and a label ("Table 0.8 m"), and how much of its top and legroom is still unseen. Specks
+  smaller than that are not drawn.
+
 ## Searching at more than one height
 
 Searched used to mean open floor only. Floor covered by furniture never counted, so targets on a bed or under a
@@ -42,8 +59,12 @@ table were never looked for. The map now keeps two more layers, from the same Oc
   blocks only where the line passes between its underside and its top (0.1 m margins for the 0.2 m OctoMap cells).
   The camera height is the drone's own height, so a drone flown higher sees a top from farther away.
 - Search viewpoints count unsearched tops and floor under tables as well as floor, so once the floor is done the
-  drones still look at the furniture. Search patches stay floor only (one surface check per drone decision, about
-  0.1 s in a cluttered 12 m room). A flown viewpoint marks what it was chosen for, so it is not handed out again.
+  drones still look at the furniture. A flown viewpoint marks what it was chosen for, so it is not handed out again.
+- **Each piece of furniture is a task** of its own once 0.3 m^2 of its top or legroom is unseen (the 4 largest per
+  decision): "Search top of low furniture 0.6 m", "Look under table 0.8 m", from the view that shows most of it.
+- **The floor test knows heights too.** A sight line to the floor is blocked by an obstacle only where it passes
+  through the obstacle's height span: over a low bed or under a table's top it passes, so the floor beyond counts as
+  seen (from 2.8 m the floor past a 0.8 m table is seen under it; from 2.2 m the top hides it).
 - Mission Control's explored map shows furniture seen (light green) and not yet seen (light blue), and the mission's
   end line gives the m^2 of each layer.
 - Not done: flight height still does not change for search (1.15 m, 1.3 m only over low furniture), so nothing lower
