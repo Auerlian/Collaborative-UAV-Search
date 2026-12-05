@@ -35,6 +35,7 @@ from sensor_msgs.msg import CameraInfo, PointCloud2  # noqa: E402
 from sensor_msgs_py import point_cloud2  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
+from target_map import attitude, pose_between, POSE_MATCH_S  # noqa: E402
 GOAL_STATUS = {4: 'SUCCEEDED', 5: 'CANCELED', 6: 'ABORTED'}  # action_msgs GoalStatus
 
 
@@ -48,7 +49,7 @@ class RosTransport:
         self.handles, self.param_clients, self.tilts = {}, {}, {}
         self.px4_positions = {}       # PX4's own estimate (simulated GPS + IMU): the check on SLAM
         self.px4_status = {}          # last PX4 status and wall-clock receipt time
-        self.history = {uav: deque(maxlen=300) for uav in fleet}   # (stamp s, x, y, z, yaw): detections' poses
+        self.history = {uav: deque(maxlen=300) for uav in fleet}   # (stamp s, x, y, z, yaw, roll, pitch)
         self.land_pubs, self.system_ids = {}, {}
         self.fleet = list(fleet)
         self._last_tf_stamp = {}
@@ -96,27 +97,24 @@ class RosTransport:
                 continue
             self._last_tf_stamp[uav] = stamp
             t, q = tf.transform.translation, tf.transform.rotation
-            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            yaw, roll, pitch = attitude((q.x, q.y, q.z, q.w))
             with self.lock:
                 self.poses[uav] = ((t.x, t.y, t.z), (q.x, q.y, q.z, q.w), stamp, time.monotonic())
-                self.history[uav].append((stamp * 1e-9, t.x, t.y, t.z, yaw))
+                self.history[uav].append((stamp * 1e-9, t.x, t.y, t.z, yaw, roll, pitch))
 
     def _pose(self, uav, msg):
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
         stamp = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
-        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        yaw, roll, pitch = attitude((q.x, q.y, q.z, q.w))
         with self.lock:
             self.poses[uav] = ((p.x, p.y, p.z), (q.x, q.y, q.z, q.w), stamp, time.monotonic())
-            self.history[uav].append((stamp * 1e-9, p.x, p.y, p.z, yaw))
+            self.history[uav].append((stamp * 1e-9, p.x, p.y, p.z, yaw, roll, pitch))
 
-    def pose_at(self, uav, stamp_s):
-        """The drone's own pose (x, y, z, yaw) closest to stamp_s, within 1 s, else None."""
+    def pose_at(self, uav, stamp_s, max_gap=POSE_MATCH_S):
+        """The drone's own pose (x, y, z, yaw, roll, pitch) at stamp_s (target_map.pose_between), else None."""
         with self.lock:
             hist = list(self.history.get(uav, ()))
-        if not hist:
-            return None
-        best = min(hist, key=lambda h: abs(h[0] - stamp_s))
-        return best[1:] if abs(best[0] - stamp_s) <= 1.0 else None
+        return pose_between(hist, stamp_s, max_gap)
 
     def _status(self, uav, number, msg):
         with self.lock:
@@ -311,10 +309,10 @@ class MissionNode(Node):
         if drone is not None and drone.loc_lost is not None and not drone.loc_lost.get('relocalised'):
             return       # moved without SLAM following: its scans would be placed in the wrong room (kidnap test)
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        pose = self.transport.pose_at(msg.robot_id, stamp)     # scans arrive late: not the current pose
+        pose = self.transport.pose_at(msg.robot_id, stamp, 1.0)   # scans arrive late: not the current pose
         if pose is None:
             return
-        px, py, pz, yaw = pose
+        px, py, pz, yaw = pose[:4]
         c, s = math.cos(yaw), math.sin(yaw)
         rotation = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])    # level: PX4 holds tilt under ~5 deg
         points = np.asarray(point_cloud2.read_points_numpy(msg.downsampled_cloud, field_names=('x', 'y', 'z')),

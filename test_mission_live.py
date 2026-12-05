@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from target_map import BASE_LINK_HEIGHT_M, TargetMap
+from target_map import attitude, BASE_LINK_HEIGHT_M, pose_between, TargetMap
 
 CAMERA = {'K': [554.26, 0, 320, 0, 554.26, 240, 0, 0, 1], 'mount_xyz_rpy': [0.2, 0, -0.02, 0, 0.35, 0],
           'resolution': {'width': 640, 'height': 480}}
@@ -21,6 +21,57 @@ def pixel_of(point, pose, height=0.0):
     p = 0.35
     d = np.array([math.cos(p) * d[0] - math.sin(p) * d[2], d[1], math.sin(p) * d[0] + math.cos(p) * d[2]])
     return 320 - 554.26 * d[1] / d[0], 240 - 554.26 * d[2] / d[0]
+
+
+def rotation(yaw, roll=0.0, pitch=0.0):
+    cy, sy, cp, sp, cr, sr = (math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch), math.cos(roll),
+                              math.sin(roll))
+    return (np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]])
+            @ np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]]))
+
+
+def pixel_of_tilted(point, pose, height=0.0):
+    """pixel_of for a pose (x, y, z, yaw, roll, pitch): a drone tilted as it speeds up, slows down or turns."""
+    x, y, z, yaw, roll, pitch = pose
+    rot = rotation(yaw, roll, pitch)
+    cam = np.array([x, y, z + BASE_LINK_HEIGHT_M]) + rot @ np.array([0.2, 0, -0.02])
+    d = rot.T @ (np.array([point[0], point[1], height]) - cam)               # into the body frame
+    p = 0.35
+    d = np.array([math.cos(p) * d[0] - math.sin(p) * d[2], d[1], math.sin(p) * d[0] + math.cos(p) * d[2]])
+    return 320 - 554.26 * d[1] / d[0], 240 - 554.26 * d[2] / d[0]
+
+
+class TiltAndTimingTest(unittest.TestCase):
+    def test_a_tilted_drone_places_the_box_where_the_target_stands(self):
+        targets = TargetMap(CAMERA, [])
+        for roll, pitch in ((0.0, math.radians(5)), (0.0, math.radians(-5)), (math.radians(4), math.radians(3))):
+            pose = (0.5, 0.3, 1.15, 0.4, roll, pitch)
+            u, v = pixel_of_tilted((5.0, 2.2), pose)
+            self.assertLess(math.dist(targets.floor_point(pose, u, v, 640, 480), (5.0, 2.2)), 0.02)
+            level = targets.floor_point(pose[:4], u, v, 640, 480)
+            self.assertTrue(level is None or math.dist(level, (5.0, 2.2)) > 0.5,
+                            f'taken as level it is metres off: {level}')
+
+    def test_attitude_from_a_quaternion(self):
+        yaw, roll, pitch = 0.7, 0.05, -0.08
+        cy, sy, cp, sp, cr, sr = (math.cos(yaw / 2), math.sin(yaw / 2), math.cos(pitch / 2), math.sin(pitch / 2),
+                                  math.cos(roll / 2), math.sin(roll / 2))
+        q = (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy,
+             cr * cp * cy + sr * sp * sy)
+        for got, want in zip(attitude(q), (yaw, roll, pitch)):
+            self.assertAlmostEqual(got, want, places=9)
+
+    def test_an_image_gets_the_pose_at_its_own_time_or_none(self):
+        hist = [(10.0, 0.0, 0.0, 1.15, 3.1, 0.0, 0.0), (10.1, 0.15, 0.0, 1.15, -3.1, 0.0, 0.02)]
+        pose = pose_between(hist, 10.05)
+        self.assertAlmostEqual(pose[0], 0.075)
+        self.assertAlmostEqual(abs(pose[3]), math.pi, places=6, msg='yaw the short way round, not through 0')
+        self.assertAlmostEqual(pose[5], 0.01)
+        self.assertEqual(pose_between(hist, 10.25)[:3], (0.15, 0.0, 1.15), 'just after the last pose: that one')
+        self.assertIsNone(pose_between(hist, 10.5), '0.4 s after: in transit that is 0.6 m off')
+        self.assertIsNone(pose_between([], 10.0))
+        gap = [(10.0, 0.0, 0.0, 1.15, 0.0), (11.0, 1.0, 0.0, 1.15, 0.0)]
+        self.assertIsNone(pose_between(gap, 10.5), 'no pose within 0.2 s on either side')
 
 
 class TargetPlacementTest(unittest.TestCase):

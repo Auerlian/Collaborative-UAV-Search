@@ -21,6 +21,40 @@ TWIN_M = 2.0                   # sightings this close to a confirmed target are 
 TARGET_MATCH_M = 1.5           # a confirmed target this close to a true one matches it
 BASE_LINK_HEIGHT_M = 0.0       # SLAM TF map -> droneN/base_link already reports base_link height above z=0 floor
 OCTOMAP_STEP_M = 0.05          # OctoMap cells are given in steps of this
+POSE_MATCH_S = 0.2             # an image's pose is interpolated from navigation poses at most this far from its stamp.
+                               # It was the nearest pose within 1 s: up to 1.5 m or 20 degrees off in transit.
+
+
+def attitude(q) -> tuple:
+    """(yaw, roll, pitch) in rad from a quaternion (x, y, z, w), Z-Y-X as ROS uses them (pitch > 0: nose down)."""
+    x, y, z, w = q
+    yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+    roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+    pitch = math.asin(max(-1.0, min(1.0, 2.0 * (w * y - z * x))))
+    return yaw, roll, pitch
+
+
+def pose_between(history, t, max_gap: float = POSE_MATCH_S):
+    """
+    The pose at time t from history [(t, x, y, z, yaw[, roll, pitch]), ...]: interpolated between the poses either
+    side (angles the short way) when each is within max_gap of t, else the nearest one within max_gap, else
+    None. Returns (x, y, z, yaw[, roll, pitch]).
+    """
+    hist = sorted(history, key=lambda h: h[0])
+    if not hist:
+        return None
+    before = [h for h in hist if h[0] <= t]
+    after = [h for h in hist if h[0] > t]
+    a, b = (before[-1] if before else None), (after[0] if after else None)
+    if a is not None and b is not None and t - a[0] <= max_gap and b[0] - t <= max_gap:
+        f = (t - a[0]) / max(1e-9, b[0] - a[0])
+        out = [a[k] + (b[k] - a[k]) * f for k in (1, 2, 3)]
+        for k in range(4, min(len(a), len(b))):
+            d = (b[k] - a[k] + math.pi) % (2 * math.pi) - math.pi
+            out.append(a[k] + d * f)
+        return tuple(out)
+    near = min((h for h in (a, b) if h is not None), key=lambda h: abs(h[0] - t))
+    return tuple(near[1:]) if abs(near[0] - t) <= max_gap else None
 
 
 def camera_from_sdf(path) -> dict:
@@ -69,15 +103,24 @@ class TargetMap:
         return True
 
     def floor_point(self, pose, u: float, v: float, width: int, height: int):
-        """Where the ray through pixel (u, v) meets the floor, from a level drone pose (x, y, z, yaw)."""
-        x, y, z, yaw = pose
+        """
+        Where the ray through pixel (u, v) meets the floor, from the drone pose (x, y, z, yaw[, roll, pitch]). The
+        tilt matters: flying, the drones pitch over 2.8 degrees 10% of the time (Gazebo truth, seed 111, 5 Dec), and
+        5 degrees at 5 m range puts a target anywhere from 3.5 to 8.2 m away.
+        """
+        x, y, z, yaw = pose[:4]
+        roll, pitch = (float(pose[4]), float(pose[5])) if len(pose) >= 6 else (0.0, 0.0)
         sx = self.cx * 2.0 / width if width else 1.0      # the detector may see a scaled frame
         u, v = u * sx, v * sx
         ray = np.array([1.0, -(u - self.cx) / self.fx, -(v - self.cy) / self.fx])   # camera: x ahead, y left, z up
         c, s = math.cos(self.pitch), math.sin(self.pitch)
         ray = np.array([c * ray[0] + s * ray[2], ray[1], -s * ray[0] + c * ray[2]])  # pitched down by the mount
         cy_, sy_ = math.cos(yaw), math.sin(yaw)
-        rot = np.array([[cy_, -sy_, 0.0], [sy_, cy_, 0.0], [0.0, 0.0, 1.0]])
+        cp, sp = math.cos(pitch), math.sin(pitch)
+        cr, sr = math.cos(roll), math.sin(roll)
+        rot = (np.array([[cy_, -sy_, 0.0], [sy_, cy_, 0.0], [0.0, 0.0, 1.0]])
+               @ np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]])
+               @ np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]]))
         origin = np.array([x, y, z + BASE_LINK_HEIGHT_M]) + rot @ self.offset
         ray = rot @ ray
         if ray[2] >= -1e-3:
