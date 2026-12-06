@@ -33,6 +33,7 @@ TARGET_MAX_BASE_M = 1.0        # a target met at an obstacle's face (in a booksh
 ON_FURNITURE_MIN_SHARE = 0.12  # a target on furniture may show this little of itself (a figure poking 6-14 cm out of a
                                # mattress: generate_world's hard targets); on the floor it must show half or more
 SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
+UNDER_TOP_M = 0.2              # a ray this far below a furniture top where it meets it passes under it (surface_point)
 TWIN_M = 2.0                   # sightings this close to a confirmed target are that target
 VERIFY_SAME_M = 2.0            # a clear verify frame this close to the candidate looked at is that candidate, whichever
                                # candidate it lands nearest: one figure seen from afar is often two candidates 1.2-1.6 m
@@ -181,12 +182,13 @@ class TargetMap:
         found = heights(pts[:, :2])
         top, under = (np.asarray(a, float) for a in found[:2])
         solid = np.asarray(found[2], bool) if len(found) > 2 else np.zeros(len(pts), bool)
-        # Landing on a top: the ray comes down through its height here (it was at or above it a sample before). A ray
-        # that is already below a top where it meets it runs under it (a table the map does not know is raised): seed
-        # 505, 6 Dec: a figure under a 1 m dining table, seen from 1-2 m at 0.87-0.93, was put on the table's edge
-        # 1.9 m short of it, too far off to count as found.
+        # Landing on a top: the ray comes down to it, near or above its height (the map's top is the highest cell
+        # around, so a ray onto a bath's rim meets it up to ~10 cm below). A ray well below a top where it meets it
+        # runs under it (a table the map does not know is raised): seed 505, 6 Dec: a figure under a 1 m dining table,
+        # seen from 1-2 m at 0.87-0.93, was put on the table's edge 1.9 m short of it, too far off to count as found.
+        # With 5 cm here, the next run's bath target was put on the floor beyond the bath and every frame rejected.
         before = np.concatenate(([origin[2]], pts[:-1, 2]))
-        on_top = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under) & (before > top - 0.05)
+        on_top = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under) & (before > top - UNDER_TOP_M)
         # The face of an obstacle with no top (a tall bookshelf): the target is in it, where the ray meets it. Carried
         # on to the floor behind, it was placed 1.4 m past the target and its view was "blocked on the map" (live
         # seed 131 hard, 5 Dec: a verify look saw it 6 times at 0.88-0.95, every one rejected).

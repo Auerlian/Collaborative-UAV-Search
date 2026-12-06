@@ -129,6 +129,10 @@ def table_heights(xy):
     return np.where(on, 1.0, 0.0), np.zeros(len(xy))
 
 
+def OnFurnitureTest_targets():
+    return TargetMap(CAMERA, [])
+
+
 class UnderTableTest(unittest.TestCase):
     def test_a_target_under_a_table_is_placed_on_the_floor_under_it(self):
         # Seed 505, 6 Dec: the figure under a 1 m table was put on the table's near edge, 1.9 m short of it.
@@ -194,6 +198,18 @@ class OnFurnitureTest(unittest.TestCase):
         self.assertIsNotNone(hit, list(targets.trace))
         self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
         self.assertEqual(hit['base_m'], 0.6)
+
+    def test_a_target_in_a_bath_mapped_a_little_higher_than_its_rim_is_placed_in_it(self):
+        # Seed 505, 6 Dec: the map's top over a bath is its highest cell around, above the rim the ray meets. A rule
+        # for rays running under tables (5 cm) put the figure on the floor beyond, and 8 frames at 0.9 were rejected.
+        def bath_heights(xy):
+            xy = np.asarray(xy, float).reshape(-1, 2)
+            on = (xy[:, 0] >= 4.6) & (xy[:, 0] <= 5.4) & (xy[:, 1] >= 1.4) & (xy[:, 1] <= 3.0)
+            return np.where(on, 0.72, 0.0), np.zeros(len(xy))           # the figure's visible bottom at 0.6 m
+        hit = self.poke(OnFurnitureTest_targets(), 1.0, bath_heights)
+        self.assertIsNotNone(hit)
+        self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.5)
+        self.assertGreater(hit['base_m'], 0.5)
 
     def test_without_the_map_s_heights_it_was_put_behind_the_bed_and_rejected(self):
         targets = TargetMap(CAMERA, [])
