@@ -35,6 +35,17 @@ Test one at a time with `python3 test_drone.py --drone 1` (or 0 / 2).
 Use `--no-gui` for server-only Gazebo; sensor rendering still needs a working renderer.
 Keep the same ROS_DOMAIN_ID in both terminals; use different IDs for simultaneous team tests.
 
+`world.sdf` is not in Git, so a fresh clone has none. Without it, `start.py` falls back to the small test room
+in `px4_demo/test_room.sdf`. To fly in a generated building with rooms, furniture and hidden targets, generate
+a world first:
+
+```bash
+python3 generate_world.py --seed 7 --output world.sdf
+```
+
+Mission Control generates the world itself, so this step is only needed when running `start.py` directly.
+[World generation](documentation/WORLD_GENERATION.md) explains the options.
+
 ## MA52 Mission Planner and Computer Vision
 
 Start with the [Mission Planner README](mission_planner_handoff/README.md) for setup
@@ -47,6 +58,11 @@ model checkpoint from the [team release](https://github.com/Auerlian/Collaborati
 See the [validation report](mission_planner_handoff/docs/VALIDATION_REPORT.md)
 for results and the [integration boundaries](mission_planner_handoff/docs/INTEGRATION_BOUNDARIES.md)
 for the team interfaces.
+
+## World generation
+
+Run `python3 generate_world.py --seed 7 --output world.sdf`, then `python3 start.py --world world.sdf`, to fly in a generated building with furniture and hidden targets.
+[World generation](documentation/WORLD_GENERATION.md) explains the options, the output and how to share a world. [World constraints](documentation/WORLD_CONSTRAINTS.md) lists the rules the generator follows.
 
 ## Shared mission records
 
