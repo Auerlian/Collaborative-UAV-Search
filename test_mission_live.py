@@ -68,10 +68,11 @@ class TiltAndTimingTest(unittest.TestCase):
         self.assertAlmostEqual(abs(pose[3]), math.pi, places=6, msg='yaw the short way round, not through 0')
         self.assertAlmostEqual(pose[5], 0.01)
         self.assertEqual(pose_between(hist, 10.25)[:3], (0.15, 0.0, 1.15), 'just after the last pose: that one')
-        self.assertIsNone(pose_between(hist, 10.5), '0.4 s after: in transit that is 0.6 m off')
+        self.assertEqual(pose_between(hist, 10.9)[:3], (0.15, 0.0, 1.15), 'SLAM lagging the camera: the nearest in 1 s')
+        self.assertIsNone(pose_between(hist, 11.2), 'over 1 s from any pose')
         self.assertIsNone(pose_between([], 10.0))
         gap = [(10.0, 0.0, 0.0, 1.15, 0.0), (11.0, 1.0, 0.0, 1.15, 0.0)]
-        self.assertIsNone(pose_between(gap, 10.5), 'no pose within 0.2 s on either side')
+        self.assertEqual(pose_between(gap, 10.3)[:3], (0.0, 0.0, 1.15), 'no pose 0.2 s either side: not interpolated')
 
 
 def sight(targets, t, pose, xy=(5.0, 2.2), seen_at=None, drone='drone1', conf=0.9):
@@ -112,6 +113,37 @@ def bed_heights(xy):
     xy = np.asarray(xy, float).reshape(-1, 2)
     on = (xy[:, 0] >= 4.2) & (xy[:, 0] <= 5.8) & (xy[:, 1] >= 1.4) & (xy[:, 1] <= 3.0)
     return np.where(on, 0.6, 0.0), np.zeros(len(xy))
+
+
+def shelf_heights(xy):
+    """A tall bookshelf (no top: wall-like in the map) from x 4.6 to 5.0, y 1.4 to 3.0: (top, underside, solid)."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    on = (xy[:, 0] >= 4.6) & (xy[:, 0] <= 5.0) & (xy[:, 1] >= 1.4) & (xy[:, 1] <= 3.0)
+    return np.zeros(len(xy)), np.zeros(len(xy)), on
+
+
+class InShelfTest(unittest.TestCase):
+    def shelf_box(self, targets, z, conf=0.9, height=1.15):
+        pose = (2.0, 2.2, height, 0.0, 0.0, 0.0)                    # 2.6 m in front of the shelf, facing it
+        u, v = pixel_of_tilted((4.55, 2.2), pose, height=z)
+        _, top = pixel_of_tilted((4.55, 2.2), pose, height=z + 0.12)   # lying on a board: 12 cm shows
+        return targets.add('drone3', 1.0, pose, {'x1': u - 10, 'x2': u + 10, 'y1': top, 'y2': v, 'confidence': conf},
+                           640, 480, heights=shelf_heights)
+
+    def test_a_target_on_a_shelf_board_is_placed_in_the_shelf(self):
+        targets = TargetMap(CAMERA, [])
+        hit = self.shelf_box(targets, 0.44)
+        self.assertIsNotNone(hit, list(targets.trace))
+        self.assertLess(math.dist(hit['xy'], (4.55, 2.2)), 0.15)
+        self.assertAlmostEqual(hit['base_m'], 0.44, delta=0.05)
+        old = TargetMap(CAMERA, [])                                     # without the shelf: past it, to the floor
+        self.assertIsNone(old.add('drone3', 1.0, (2.0, 2.2, 1.15, 0.0, 0.0, 0.0),
+                                  {'x1': 300, 'x2': 320, 'y1': 0, 'y2': 1, 'confidence': 0.9}, 640, 480))
+
+    def test_a_box_high_up_the_same_face_is_not_a_target(self):
+        targets = TargetMap(CAMERA, [])                                 # a drone flying higher sees it below level
+        self.assertIsNone(self.shelf_box(targets, 1.2, height=1.6))
+        self.assertEqual(targets.trace[-1]['decision'], 'too high on a wall for a target')
 
 
 class OnFurnitureTest(unittest.TestCase):
@@ -161,12 +193,36 @@ class OneVerifyTest(unittest.TestCase):
         self.assertEqual(targets.summary()['found_count'], 0, 'only a verify look confirms')
         self.assertEqual(len(targets.candidates()), 1)
         verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)                    # one place, 2.4 m from it, facing it
-        hit = targets.add('drone2', 10.0, verify, self.box(verify), 640, 480, verifying=True)
-        self.assertFalse(hit['confirmed'], 'one frame is not enough')
-        hit = targets.add('drone2', 10.4, verify, self.box(verify), 640, 480, verifying=True)
-        self.assertTrue(hit['confirmed'])
+        hit = targets.add('drone2', 10.0, verify, self.box(verify, conf=0.78), 640, 480, verifying=True)
+        self.assertFalse(hit['confirmed'], 'one frame at 0.78 is not enough')
+        hit = targets.add('drone2', 10.4, verify, self.box(verify, conf=0.78), 640, 480, verifying=True)
+        self.assertTrue(hit['confirmed'], 'two frames at 0.78 are')
         self.assertEqual(hit['found_by'], 'drone2')
         self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
+
+    def test_one_clear_frame_at_the_verify_point_confirms(self):
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        sight(targets, 0, (-0.6, 2.0, 1.15, 0.05, 0.0, 0.0))                 # a candidate from 5.6 m
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        hit = targets.add('drone3', 10.0, verify, self.box(verify, conf=0.88), 640, 480, verifying=True)
+        self.assertTrue(hit['confirmed'], 'one frame at 0.88, close and facing it (5 Dec: the look got one frame)')
+
+    def test_a_lookalike_scoring_like_run_e224b7_does_not_confirm(self):
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        for t, conf in enumerate((0.64, 0.71, 0.45)):              # its three verify frames (mean 0.60)
+            hit = targets.add('drone1', 10 + t, verify, self.box(verify, conf=conf), 640, 480, verifying=True)
+        self.assertFalse(hit['confirmed'])
+
+    def test_a_look_at_one_candidate_does_not_count_for_another(self):
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        sight(targets, 0, (-0.6, 2.0, 1.15, 0.05, 0.0, 0.0))                 # candidate 1 at (5, 2.2)
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        for t in range(3):
+            hit = targets.add('drone1', 10 + t, verify, self.box(verify, conf=0.9), 640, 480, verifying=99)
+        self.assertFalse(hit['confirmed'], 'the look was for candidate 99')
+        hit = targets.add('drone1', 20, verify, self.box(verify, conf=0.9), 640, 480, verifying=hit['id'])
+        self.assertTrue(hit['confirmed'])
 
     def test_a_verify_look_from_too_far_or_weak_does_not_confirm(self):
         targets = TargetMap(CAMERA, [], verify_confirms=True)

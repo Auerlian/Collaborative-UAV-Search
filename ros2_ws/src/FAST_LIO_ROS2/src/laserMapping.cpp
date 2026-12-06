@@ -65,6 +65,15 @@
 
 #define INIT_TIME           (0.1)
 #define LASER_POINT_COV     (0.001)
+// TEST (drift): the two matching constants as parameters (defaults unchanged) so replays can try other values
+double laser_point_cov = LASER_POINT_COV;   // lidar point-to-plane noise: how much a scan match outweighs the IMU
+double match_max_sqdist = 5.0;              // a scan point's 5 nearest map points must be within this (m^2)
+// TEST (drift): keep gravity at its start-up estimate (from the IMU at rest). In replays of seed 111 the estimate
+// tilted 1-3.7 deg while Gazebo's gravity is vertical (an accelerometer bias moved into it while hovering), giving
+// ~0.2-0.6 m/s^2 of phantom sideways acceleration whenever the lidar match was weak.
+bool fix_gravity = false;
+bool fixed_grav_set = false;
+V3D fixed_grav(0.0, 0.0, -G_m_s2);
 #define MAXN                (720000)
 #define PUBFRAME_PERIOD     (20)
 
@@ -710,7 +719,7 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
         {
             /** Find the closest surfaces in the map **/
             ikdtree.Nearest_Search(point_world, NUM_MATCH_POINTS, points_near, pointSearchSqDis);
-            point_selected_surf[i] = points_near.size() < NUM_MATCH_POINTS ? false : pointSearchSqDis[NUM_MATCH_POINTS - 1] > 5 ? false : true;
+            point_selected_surf[i] = points_near.size() < NUM_MATCH_POINTS ? false : pointSearchSqDis[NUM_MATCH_POINTS - 1] > match_max_sqdist ? false : true;
         }
 
         if (!point_selected_surf[i]) continue;
@@ -821,6 +830,9 @@ public:
         this->declare_parameter<double>("mapping.fov_degree", 180.);
         this->declare_parameter<double>("mapping.gyr_cov", 0.1);
         this->declare_parameter<double>("mapping.acc_cov", 0.1);
+        this->declare_parameter<double>("mapping.laser_point_cov", LASER_POINT_COV);
+        this->declare_parameter<double>("mapping.match_max_sqdist", 5.0);
+        this->declare_parameter<bool>("mapping.fix_gravity", false);
         this->declare_parameter<double>("mapping.b_gyr_cov", 0.0001);
         this->declare_parameter<double>("mapping.b_acc_cov", 0.0001);
         this->declare_parameter<double>("preprocess.blind", 0.01);
@@ -861,6 +873,9 @@ public:
         this->get_parameter_or<double>("mapping.fov_degree",fov_deg,180.f);
         this->get_parameter_or<double>("mapping.gyr_cov",gyr_cov,0.1);
         this->get_parameter_or<double>("mapping.acc_cov",acc_cov,0.1);
+        this->get_parameter_or<double>("mapping.laser_point_cov", laser_point_cov, LASER_POINT_COV);
+        this->get_parameter_or<double>("mapping.match_max_sqdist", match_max_sqdist, 5.0);
+        this->get_parameter_or<bool>("mapping.fix_gravity", fix_gravity, false);
         this->get_parameter_or<double>("mapping.b_gyr_cov",b_gyr_cov,0.0001);
         this->get_parameter_or<double>("mapping.b_acc_cov",b_acc_cov,0.0001);
         this->get_parameter_or<double>("preprocess.blind", p_pre->blind, 0.01);
@@ -931,9 +946,12 @@ public:
         }
         else
         {
-            sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS(), standard_pcl_cbk);
+            // TEST (queue depth): keep up to 50 scans; the default sensor QoS kept 5 and dropped scans while a scan was processed
+            sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS().keep_last(50), standard_pcl_cbk);
         }
-        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 10, imu_cbk);
+        // TEST (queue depth): 10 IMU messages are 0.04 s of simulated time at 250 Hz; while a scan was processed on the same
+        // executor, older ones were dropped and the IMU propagation had gaps. 2000 holds 8 s.
+        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 2000, imu_cbk);
         pubLaserCloudFull_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 20);
         pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_body", 20);
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 20);
@@ -1056,7 +1074,19 @@ private:
             /*** iterated state estimation ***/
             double t_update_start = omp_get_wtime();
             double solve_H_time = 0;
-            kf.update_iterated_dyn_share_modified(LASER_POINT_COV, solve_H_time);
+            if (fix_gravity && !fixed_grav_set)
+            {
+                state_ikfom st0 = kf.get_x();
+                fixed_grav = V3D(st0.grav[0], st0.grav[1], st0.grav[2]);
+                fixed_grav_set = true;
+            }
+            kf.update_iterated_dyn_share_modified(laser_point_cov, solve_H_time);
+            if (fix_gravity && fixed_grav_set)
+            {
+                state_ikfom st1 = kf.get_x();
+                st1.grav = S2(fixed_grav);
+                kf.change_x(st1);
+            }
             state_point = kf.get_x();
             euler_cur = SO3ToEuler(state_point.rot);
             pos_lid = state_point.pos + state_point.rot * state_point.offset_T_L_I;

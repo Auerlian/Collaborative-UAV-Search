@@ -507,6 +507,110 @@ class AllFoundTest(unittest.TestCase):
         self.assertFalse(any('returning to base' in n['note'] for n in runner.notes))
 
 
+class VerifyTimingTest(unittest.TestCase):
+    """Live seed 131 hard, 5 Dec: a verify look's frame came back 0.1 s after the look was judged, and a real target
+    was written off. Frames count by when they were taken; a look is judged VERIFY_LATE_S after it ends."""
+
+    def setup(self):
+        from explore_runner import Goal
+        starts = {'drone1': (1.0, 1.5), 'drone2': (1.0, 2.5)}
+        sim = Sim([(4.5, 0.8)], starts)
+        runner = ExploreRunner(list(starts), sim, run_id='verify', targets_total=2)
+        runner.set_camera(CAMERA)
+        fly(runner, sim, 3)
+        self.box(runner, 'drone1', 4.0, (1.5, 0.8, 1.15, 0.0))           # in passing: a candidate, not confirmed
+        target = runner.targets.targets[0]
+        self.assertFalse(target['confirmed'])
+        drone = runner.drones['drone2']
+        drone.goal = Goal(f'confirm-{target["id"]}', 'confirm', (2.3, 0.8), 0.0, title='Verify target',
+                          target=target['id'])
+        runner._arrived(drone, 10.0)                                      # the look: 10.0 - 15.0
+        runner._goal_done(drone, 15.0)
+        return runner, target
+
+    @staticmethod
+    def box(runner, uav, stamp, pose, now=None):
+        u, v = project((4.5, 0.8), pose)
+        _, top = project((4.5, 0.8), pose, height=0.43)
+        runner.clock = lambda: now if now is not None else stamp
+        runner.on_detections(uav, stamp, pose, [{'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v, 'confidence': 0.9}],
+                             640, 480)
+
+    def test_frames_taken_in_the_look_confirm_however_late_they_arrive(self):
+        runner, target = self.setup()
+        here = (2.3, 0.8, 1.15, 0.0)
+        for stamp in (12.0, 14.5):                                        # taken during the look ...
+            self.box(runner, 'drone2', stamp, here, now=16.0)             # ... returned after it ended
+        self.assertTrue(target['confirmed'])
+        runner._judge_verifies(20.0)
+        self.assertFalse(any('not counted' in n['note'] for n in runner.notes))
+
+    def test_a_look_that_sees_nothing_is_written_off_only_after_the_late_frames(self):
+        runner, target = self.setup()
+        runner._judge_verifies(18.0)
+        self.assertFalse(any('not counted' in n['note'] for n in runner.notes), 'still waiting for late frames')
+        runner._judge_verifies(15.0 + 5.1)
+        self.assertTrue(any('not seen in its verify look' in n['note'] for n in runner.notes))
+        self.box(runner, 'drone1', 25.0, (2.0, 0.8, 1.15, 0.0))           # sighted again later
+        self.assertEqual(runner.verify_tries.get(target['id']), 0, 'it gets another look')
+        self.assertTrue(any('gets another look' in n['note'] for n in runner.notes))
+
+    def test_frames_just_after_the_look_count_only_at_the_verify_point(self):
+        # 5 Dec: no frames in the 5 s look, three at 0.9 just after it, from the verify point.
+        runner, target = self.setup()
+        self.box(runner, 'drone2', 16.0, (3.6, 0.8, 1.15, 0.0), now=19.0)     # 1.3 m on: moving away, not the look
+        self.assertFalse(target['confirmed'])
+        for stamp in (15.8, 16.9):                                            # still at the verify point
+            self.box(runner, 'drone2', stamp, (2.4, 0.9, 1.15, 0.0), now=19.0)
+        self.assertTrue(target['confirmed'])
+
+    def test_a_look_waits_for_frames_not_seconds(self):
+        from explore_runner import Goal, VERIFY_FRAMES, VERIFY_LOOK_MAX_S
+        runner, target = self.setup()
+        drone = runner.drones['drone2']
+        drone.goal = Goal('confirm-x', 'confirm', (2.3, 0.8), 0.0, title='Verify target', target=target['id'])
+        runner._arrived(drone, 30.0)
+        self.assertEqual(drone.hover_until, 30.0 + VERIFY_LOOK_MAX_S)
+        here = (2.3, 0.8, 1.15, 0.0)
+        runner.clock = lambda: 40.0
+        for k in range(VERIFY_FRAMES - 1):                                   # empty frames from the point
+            runner.on_detections('drone2', 31.0 + k, here, [], 640, 480)
+        self.assertFalse(runner._look_done(drone), 'still waiting for frames, not for seconds')
+        runner.on_detections('drone2', 34.0, (3.9, 0.8, 1.15, 0.0), [], 640, 480)   # not at the point
+        self.assertFalse(runner._look_done(drone))
+        runner.on_detections('drone2', 35.0, here, [], 640, 480)
+        self.assertTrue(runner._look_done(drone), f'{VERIFY_FRAMES} frames from the point are back')
+
+    def test_a_look_ends_as_soon_as_its_target_is_confirmed(self):
+        from explore_runner import Goal
+        runner, target = self.setup()
+        drone = runner.drones['drone2']
+        drone.goal = Goal('confirm-x', 'confirm', (2.3, 0.8), 0.0, title='Verify target', target=target['id'])
+        runner._arrived(drone, 30.0)
+        self.box(runner, 'drone2', 31.0, (2.3, 0.8, 1.15, 0.0), now=32.0)     # one clear frame (0.9)
+        self.assertTrue(target['confirmed'] and runner._look_done(drone))
+
+    def test_a_verify_goes_back_to_where_the_target_was_seen_most_clearly(self):
+        # 5 Dec: a figure in a bath, seen at 0.90 from 1.67 m in passing, was behind the rim from the 1.8 m ring.
+        runner, target = self.setup()
+        self.assertIsNotNone(target.get('best_view'))
+        drone = runner.drones['drone2']
+        runner.verify_tries.clear()
+        runner.drones['drone1'].last_xyz = (5.0, 3.2, 1.15)              # the drone that saw it has flown on
+        runner.transport.pos['drone1'][:2] = [5.0, 3.2]
+        pose = runner.transport.pose('drone2')
+        field = runner.map.costs_from(pose[0][:2])
+        goal = runner._confirm_task(drone, field, runner._excluded(drone, 40.0))
+        self.assertIsNotNone(goal)
+        self.assertLess(math.dist(goal.xy, target['best_view']), 1e-6, (goal.xy, target['best_view']))
+
+    def test_a_frame_taken_before_the_drone_reached_the_verify_point_does_not_count(self):
+        runner, target = self.setup()
+        for stamp in (8.0, 9.0):
+            self.box(runner, 'drone2', stamp, (2.3, 0.8, 1.15, 0.0), now=16.0)
+        self.assertFalse(target['confirmed'])
+
+
 def fly_more(runner, sim, dt):
     """One more step of fly() on the clock the runner already has."""
     t = runner.clock() + dt

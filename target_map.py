@@ -20,10 +20,16 @@ CONFIRM_RANGE_M = 4.0          # only sightings this close count towards confirm
                                # sighting's error grows with the square of its range (1 degree of tilt: +-0.5 m at 4 m,
                                # +-1.6 m at 7 m). Further ones make a candidate to verify from close by: pilot runs
                                # seed 127 (4 Dec, twice) confirmed a second target 3 m from a real one.
+VERIFY_MIN_CONF = 0.75         # ... with this mean confidence (verify frames on 5 Dec, seed 131 hard and seed 127:
+                               # real targets 0.87-0.95, lookalikes 0.35-0.71; a lookalike passed a 0.6 mean, run e224b7)
+VERIFY_SURE_CONF = 0.85        # ... or one frame there this sure: a clear look close up (the look got one frame, the
+                               # target at 3.1 m at 0.88)
 VERIFY_CONFIRM_SIGHTINGS = 2   # with verify_confirms (the mission): a target is confirmed by this many detector frames
                                # at one verify point, close by and facing it (as a person checks: seen from afar, then
                                # walked up to and checked once). Sightings from anywhere else only make candidates.
 TARGET_HEIGHT_M = 0.43         # the chameleon figure (generate_world.TARGET): a box of the wrong size is not it
+TARGET_MAX_BASE_M = 1.0        # a target met at an obstacle's face (in a bookshelf) sits at most this high: its boards
+                               # are at 0.06-0.81 m; boxes higher up a wall (posters, mirrors) are not targets
 ON_FURNITURE_MIN_SHARE = 0.12  # a target on furniture may show this little of itself (a figure poking 6-14 cm out of a
                                # mattress: generate_world's hard targets); on the floor it must show half or more
 SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
@@ -32,8 +38,10 @@ TARGET_MATCH_M = 1.5           # a confirmed target this close to a true one mat
 BASE_LINK_HEIGHT_M = 0.0       # SLAM TF map -> droneN/base_link already reports base_link height above z=0 floor
 OCTOMAP_STEP_M = 0.05          # OctoMap cells are given in steps of this
 TRACE_KEEP = 300               # sighting decisions (accepted and rejected) kept for the mission record
-POSE_MATCH_S = 0.2             # an image's pose is interpolated from navigation poses at most this far from its stamp.
-                               # It was the nearest pose within 1 s: up to 1.5 m or 20 degrees off in transit.
+POSE_MATCH_S = 0.2             # an image's pose is interpolated from navigation poses at most this far either side ...
+POSE_FALLBACK_S = 1.0          # ... else the nearest within this (as before): SLAM's pose often lags the camera by more
+                               # than 0.2 s on a loaded machine (live seed 131 hard, 5 Dec: 14 of 30 boxes were dropped
+                               # for "no pose at the image time" with 0.2 s alone, two of them from a verify look)
 
 
 def attitude(q) -> tuple:
@@ -45,10 +53,17 @@ def attitude(q) -> tuple:
     return yaw, roll, pitch
 
 
-def pose_between(history, t, max_gap: float = POSE_MATCH_S):
+def on_surface_top(heights, point) -> bool:
+    """point is on a mapped furniture top (not just met at an obstacle's face)."""
+    if heights is None:
+        return False
+    return bool(np.asarray(heights(np.asarray(point, float).reshape(1, 2))[0], float)[0] > 0)
+
+
+def pose_between(history, t, max_gap: float = POSE_MATCH_S, fallback_gap: float = POSE_FALLBACK_S):
     """
     The pose at time t from history [(t, x, y, z, yaw[, roll, pitch]), ...]: interpolated between the poses either
-    side (angles the short way) when each is within max_gap of t, else the nearest one within max_gap, else
+    side (angles the short way) when each is within max_gap of t, else the nearest one within fallback_gap, else
     None. Returns (x, y, z, yaw[, roll, pitch]).
     """
     hist = sorted(history, key=lambda h: h[0])
@@ -65,7 +80,7 @@ def pose_between(history, t, max_gap: float = POSE_MATCH_S):
             out.append(a[k] + d * f)
         return tuple(out)
     near = min((h for h in (a, b) if h is not None), key=lambda h: abs(h[0] - t))
-    return tuple(near[1:]) if abs(near[0] - t) <= max_gap else None
+    return tuple(near[1:]) if abs(near[0] - t) <= max(max_gap, fallback_gap) else None
 
 
 def camera_from_sdf(path) -> dict:
@@ -158,11 +173,20 @@ class TargetMap:
         n = max(2, int(t_floor * float(np.linalg.norm(ray)) / 0.05))
         ts = np.linspace(0.0, t_floor, n)
         pts = origin[None, :] + ts[:, None] * ray[None, :]
-        top, under = (np.asarray(a, float) for a in heights(pts[:, :2]))
-        hit = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under)
+        found = heights(pts[:, :2])
+        top, under = (np.asarray(a, float) for a in found[:2])
+        solid = np.asarray(found[2], bool) if len(found) > 2 else np.zeros(len(pts), bool)
+        on_top = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under)
+        # The face of an obstacle with no top (a tall bookshelf): the target is in it, where the ray meets it. Carried
+        # on to the floor behind, it was placed 1.4 m past the target and its view was "blocked on the map" (live
+        # seed 131 hard, 5 Dec: a verify look saw it 6 times at 0.88-0.95, every one rejected).
+        at_face = solid & (pts[:, 2] > 0.05)
+        hit = on_top | at_face
         if not hit.any():
             return np.asarray(point, float), 0.0
         k = int(np.argmax(hit))
+        if not on_top[k]:
+            return pts[max(0, k - 1), :2], float(pts[k, 2])
         # Where the ray crosses that top's height, between the last sample above it and this one (not the sample:
         # 5 cm along a ray this shallow is ~10 cm across the bed).
         t_cross = (top[k] - origin[2]) / ray[2]
@@ -215,7 +239,9 @@ class TargetMap:
         context: what the drone was doing (task, speed), kept with the decision (decide). heights: the drones' map's
         furniture tops (surface_point): a box whose ray meets one is a target standing on it, not on the floor
         beyond (generate_world's hard targets: on beds, in baths). verifying: the drone is at a verify point,
-        looking at a candidate (only these sightings confirm when verify_confirms).
+        looking at a candidate (only these sightings confirm when verify_confirms): True, or that candidate's id, when
+        a sighting of any other target in the frame is not that look's (run e224b7: a lookalike next to the candidate
+        being looked at was credited with the look and confirmed).
         """
         tilt = math.degrees(math.hypot(pose[4], pose[5])) if len(pose) >= 6 else None
         why = dict(context=context, conf=float(box.get('confidence', 0.0)), tilt_deg=tilt)
@@ -232,6 +258,8 @@ class TargetMap:
             point, base = self.surface_point(point, heights)
         reach = math.dist(origin[:2], point)
         why.update(range_m=reach, xy=[round(float(point[0]), 2), round(float(point[1]), 2)], base_m=base)
+        if base > TARGET_MAX_BASE_M and not on_surface_top(heights, point):
+            return self.decide(drone, sim_t, 'too high on a wall for a target', **why)
         if not self.plausible_size(box, origin, point, width, base):
             return self.decide(drone, sim_t, 'wrong size for its range', **why)
         if reach > TARGET_MAX_RANGE_M:
@@ -269,6 +297,10 @@ class TargetMap:
         best['confidence'] = max(best['confidence'], conf)
         best['conf_sum'] += conf
         view = [float(origin[0]), float(origin[1])]
+        # Where it was seen most clearly from close by: a verify goes back there (a person walks back to where they saw
+        # it). From a point on a ring 1.8 m out, a figure standing in a bath was all behind the rim (5 Dec).
+        if reach <= 3.5 and conf > best.get('best_conf', 0.0):
+            best['best_view'], best['best_conf'] = view, conf
         if all(math.dist(v, view) >= VIEW_APART_M for v in best['views']):
             best['views'].append(view)
         if reach <= CONFIRM_RANGE_M:
@@ -277,14 +309,16 @@ class TargetMap:
             close_views = best.setdefault('close_views', [])
             if all(math.dist(v, view) >= VIEW_APART_M for v in close_views):
                 close_views.append(view)
-            if verifying:
+            if verifying is True or (verifying and verifying == best['id']):
                 best['verify_sightings'] = best.get('verify_sightings', 0) + 1
                 best['verify_conf'] = best.get('verify_conf', 0.0) + conf
+                best['verify_best'] = max(best.get('verify_best', 0.0), conf)
         if drone not in best['drones']:
             best['drones'].append(drone)
         if self.verify_confirms:
             vn = best.get('verify_sightings', 0)
-            ready = vn >= VERIFY_CONFIRM_SIGHTINGS and best['verify_conf'] / vn >= TARGET_MIN_CONF
+            ready = ((vn >= VERIFY_CONFIRM_SIGHTINGS and best['verify_conf'] / vn >= VERIFY_MIN_CONF)
+                     or best.get('verify_best', 0.0) >= VERIFY_SURE_CONF)
         else:
             close_n = best.get('close_sightings', 0)
             ready = (close_n >= TARGET_CONFIRM and len(best.get('close_views', ())) >= TARGET_VIEWS
@@ -315,7 +349,7 @@ class TargetMap:
 
     def summary(self) -> dict:
         confirmed = [t for t in self.targets if t['confirmed']]
-        hidden = ('views', 'conf_sum', 'close_views', 'close_conf', 'weight', 'verify_conf')
+        hidden = ('views', 'conf_sum', 'close_views', 'close_conf', 'weight', 'verify_conf', 'best_view')
         return {'total': len(self.truth),
                 'found': [{k: (round(v, 2) if isinstance(v, float) else v) for k, v in t.items() if k not in hidden}
                           for t in confirmed],
