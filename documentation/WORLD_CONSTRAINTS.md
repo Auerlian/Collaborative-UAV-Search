@@ -1,6 +1,6 @@
 # World constraints
 
-The rules `generate_world.py` follows when it builds a world, written for generator version 0.14.
+The rules `generate_world.py` follows when it builds a world, written for generator version 0.16.
 The numbers are defaults. Those with a flag can be changed from the command line; the rest are constants
 at the top of `generate_world.py`. Furniture rules are in `furniture_catalogue.py`.
 
@@ -189,7 +189,7 @@ Hiding places for `hard`, measured from each model's mesh:
 | Furniture | How the target hides | Seen from |
 | --- | --- | --- |
 | Double or single bed | Upright inside the bed, with only its top 6–14 cm poking out of the mattress | Above the bed |
-| Bathtub | Standing in the bath, its head just below the rim | Above the rim |
+| Bathtub | Upright in the flat part of the bath, poking out over the rim like a bed target, so its head and shoulders show | Above the bath |
 | Dining table | Standing under the table, among the chair legs | Under the table top |
 | Coffee table | Lying on its side under the table | Under the table top |
 | Bookshelf | Lying on its side on one of the three shelves | In front of the shelf |
@@ -229,7 +229,7 @@ not counted as furniture in these figures.
   blocks), 39% if all furniture blocks.
 - **Bedrooms can be walkways.** The bedroom door rule is only a preference, and about 23% of bedrooms have doors
   to two or more rooms other than cupboards and bathrooms (measured at version 0.5).
-- **Some seeds have no start position.** Seeds 824 and 948 stop with an error. Small maps fail more often: 19%
+- **Some seeds have no start position.** At version 0.8, seeds 824 and 948 stopped with an error; both generate at 0.16. Small maps fail more often: 19%
   at 9 × 7 m and about 50% at 6 × 6 m.
 - **Doorway clearance is unconfirmed.** The drone is about 0.64 m across its rotors, leaving about 18 cm each side
   in a 1 m door when flying straight through.
