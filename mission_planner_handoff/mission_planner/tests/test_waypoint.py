@@ -44,7 +44,7 @@ def test_body_command():
 
 @pytest.mark.parametrize('field,bad',[('source','REPLAY'),('frame_id','map'),('region_id',1),('run_id','other'),
                                       ('map_source','slam'),('input_launched_sha256','old'),('exposure_monotonic',6),
-                                      ('source_world_sha256','other'),('pose_source','unknown'),('stamp_ns',1)])
+                                      ('source_world_sha256','other'),('pose_source','unknown')])
 def test_live_contract(grid,field,bad):
     packet=dict(source=SOURCE,pose_source='gazebo_ground_truth',frame_id=FRAME,region_id=grid.region,run_id='run_1',
                 source_world_sha256=grid.sha,map_source='sdf_debug',input_launched_sha256='sha',exposure_monotonic=9.9,
@@ -52,6 +52,19 @@ def test_live_contract(grid,field,bad):
     validate_view(packet,grid,'run_1','sha',10,10**10)
     packet[field]=bad
     with pytest.raises(ValueError):validate_view(packet,grid,'run_1','sha',10,10**10)
+
+def test_live_contract_uses_receipt_age_when_sim_clock_runs_faster():
+    grid=SimpleNamespace(region=1,sha='world-hash',map_source='generated_sdf',frame_id='map')
+    packet=dict(source=SOURCE,pose_source='gazebo_ground_truth',frame_id='map',region_id=grid.region,run_id='run_1',
+                source_world_sha256=grid.sha,map_source=grid.map_source,input_launched_sha256='sha',exposure_monotonic=9.9,
+                stamp_ns=10**10,selected={'xyz':[1,2,1],'yaw_rad':0},state='SEARCHING')
+    # Fresh wall-clock data may be several simulation seconds behind when the
+    # unthrottled simulator runs faster than real time.
+    validate_view(packet,grid,'run_1','sha',10,30*10**9)
+    with pytest.raises(ValueError,match='future recommendation'):
+        validate_view(packet,grid,'run_1','sha',10,9*10**9)
+    with pytest.raises(ValueError,match='stale recommendation receipt age'):
+        validate_view(packet,grid,'run_1','sha',13,30*10**9)
 
 def test_supervisor_release_invalidates_old_command():
     s=SimpleNamespace(auto_task='a',auto_state='AUTO_NAVIGATING',auto_command=np.ones(4),current_command=np.ones(4),
@@ -66,10 +79,16 @@ def test_supervisor_timeout():
     s=SimpleNamespace(hard_zero_requested=False,external_command_fault=False,fatal_error=False,
                       input_data={'focus':True},last_input_at=10,command_timeout=.35,input_blocked_until=0,
                       _pose_fresh=lambda now:True,auto_task='t',_auto_permitted=lambda now:True,
-                      auto_deadline=9.,_end_auto=Mock())
+                      auto_deadline=9.,_end_auto=Mock(),_auto_blocker=lambda now:None)
+    s._auto_stop_reason=lambda now:FlightSupervisor._auto_stop_reason(s,now)
     command,hard=FlightSupervisor._desired_command(s,10.,True,False)
     assert hard and not command.any()
-    s._end_auto.assert_called_once()
+    # The operator is told why the search stopped (it used to say "AUTO watchdog or flight interlock").
+    s._end_auto.assert_called_once_with('search stopped: the planner sent no command in time')
+
+def test_search_stop_names_the_failed_check():
+    s=SimpleNamespace(_auto_blocker=lambda now:'click the camera window first')
+    assert FlightSupervisor._auto_stop_reason(s,1.)=='search stopped: click the camera window first'
 
 def test_stale_metric_pose():
     now=time.monotonic()
@@ -125,3 +144,14 @@ def test_tilted_body_reconstructs_checked_world_direction(tilt):
     assert np.allclose(world/world[2],delta/delta[2])
     for velocity in (body,world):
         assert np.linalg.norm(velocity[:2])<=.150001 and abs(velocity[2])<=.100001
+
+def test_short_exposure_stalls_do_not_end_the_search():
+    # 2026-11-23 ThinkBook: a 3 s camera stall under load ended a room search at 99.4 % coverage.
+    from mission_planner.planner_node import stream_stale
+    import yaml
+    from pathlib import Path
+    cfg=yaml.safe_load((Path(__file__).resolve().parents[1]/'config.yaml').read_text())['auto_room']
+    limit=cfg['exposure_stream_stale_s']
+    assert limit>cfg['input_wait_s']           # the executor's own wait comes first
+    assert not stream_stale(100.,96.5,limit)   # a 3.5 s gap no longer ends the search
+    assert stream_stale(100.,100.-limit-.1,limit)

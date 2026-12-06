@@ -1,6 +1,10 @@
 import rclpy
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from builtin_interfaces.msg import Time as TimeMsg
 from dataclasses import dataclass
+import threading
 import time
 import numpy as np
 import gtsam
@@ -48,13 +52,10 @@ class SlamBackendNode(Node):
     def __init__(self):
         super().__init__('slam_backend')
         
-        self.keyframes: dict[str, dict[int, Keyframe]] = {
-            'drone1':{},
-            'drone2':{},
-            'drone3':{}}
-        self.robot_ids = {'drone1': 'a', 'drone2': 'b', 'drone3': 'c'}  # Add more robot IDs as needed
+        self.keyframes: dict[str, dict[int, Keyframe]] = {f'drone{i}': {} for i in range(1, 6)}
+        self.robot_ids = {f'drone{i}': chr(ord('a') + i - 1) for i in range(1, 6)}
         self.count_since_last_loop_closure = 0
-        self.octomap_cloud_pub = self.create_publisher(PointCloud2, '/octomap_cloud_in', 50)
+        self.octomap_cloud_pub = self.create_publisher(PointCloud2, '/octomap_cloud_in', 100)
         self.octomap_reset_client = self.create_client(Empty, '/octomap_server/reset')
         self._octomap_replay_keyframes = []
         self._octomap_replay_index = 0
@@ -62,10 +63,14 @@ class SlamBackendNode(Node):
         self._last_octomap_stamp_ns = 0
         self._last_octomap_reset_time = float('-inf')
         self._octomap_reset_pending = False
+        self._octomap_waiting = []
+        self.create_timer(1.0, self._flush_waiting_octomap)
         default_spawns = {
             'drone1': [0.0, 0.0, 0.0, 0.0],
             'drone2': [20.0, 0.0, 0.0, 0.0],
             'drone3': [10.0, float(10.0 * np.sqrt(3.0)), 0.0, 0.0],
+            'drone4': [0.0, 0.0, 0.0, 0.0],
+            'drone5': [0.0, 0.0, 0.0, 0.0],
         }
         self.spawn_transforms: dict[str, np.ndarray] = {}
         for robot_id, default_xyzyaw in default_spawns.items():
@@ -85,8 +90,7 @@ class SlamBackendNode(Node):
         prior_sigmas = np.array([1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4], dtype=float)
         self.prior_noise = gtsam.noiseModel.Diagonal.Sigmas(prior_sigmas)
 
-        odom_sigmas = np.array([0.02, 0.02, 0.05, 0.05, 0.05, 0.05], dtype=float)
-        self.odom_noise = gtsam.noiseModel.Diagonal.Sigmas(odom_sigmas)
+        self.odom_sigmas = np.array([0.02, 0.02, 0.02, 0.02, 0.02, 0.05], dtype=float)
 
         loop_sigmas = np.array([0.05, 0.05, 0.1, 0.1, 0.1, 0.1], dtype=float)
         base_loop_noise = gtsam.noiseModel.Diagonal.Sigmas(loop_sigmas)
@@ -99,9 +103,14 @@ class SlamBackendNode(Node):
 
         self.isam = gtsam.ISAM2()
         self.current_estimate = gtsam.Values()
+        self._tf_lock = threading.Lock()
+        self._tf_cb_group = MutuallyExclusiveCallbackGroup()
         self.tf_broadcast = TransformBroadcaster(self)
+        self.map_odom_tf_broadcast = TransformBroadcaster(self)
         self.latest_map_to_odom: dict[str, np.ndarray] = {}
-        self.tf_broadcast_timer = self.create_timer(0.1, self.broadcast_latest_corrections)
+        self.tf_broadcast_timer = self.create_timer(
+            0.05, self.broadcast_latest_corrections, callback_group=self._tf_cb_group
+        )
 
         # self.path_publisher = self.create_publisher(Path, '/map/drone1/path', 10)
         self.cloud_publisher = self.create_publisher(PointCloud2, '/map/cloud', 10)
@@ -112,13 +121,10 @@ class SlamBackendNode(Node):
             KeyframeMsg,
             "keyframe_result",
             self.keyframe_callback,
-            10,
+            100,
         )
-        self.path_publishers = {
-            'drone1': self.create_publisher(Path, '/map/drone1/path', 10),
-            'drone2': self.create_publisher(Path, '/map/drone2/path', 10),
-            'drone3': self.create_publisher(Path, '/map/drone3/path', 10),
-        }
+        self.path_publishers = {robot_id: self.create_publisher(Path, f'/map/{robot_id}/path', 10)
+                                for robot_id in self.keyframes}
         self.paths: dict[str, Path] = {robot_id: Path() for robot_id in self.keyframes}
       
     def keyframe_callback(self, message):
@@ -141,21 +147,30 @@ class SlamBackendNode(Node):
         """Process a specific keyframe for a given robot."""
         new_factor = gtsam.NonlinearFactorGraph()
         new_values = gtsam.Values()
-        if keyframe_id == 0:
+        earlier = [
+            k for k in self.keyframes[robot_id]
+            if k < keyframe_id and self.current_estimate.exists(self.keyframes[robot_id][k].gtsam_key)
+        ]
+        parent_id = max(earlier) if earlier else None
+        if parent_id is None:
             # Add prior factor for the first keyframe
             kf = self.keyframes[robot_id][keyframe_id]
             T_map_0 = self.spawn_transforms[robot_id] @ kf.T_odom
             pose_map_0 = matrix_to_gtsam(T_map_0)
             new_factor.add(gtsam.PriorFactorPose3(kf.gtsam_key, pose_map_0, self.prior_noise))
             new_values.insert(kf.gtsam_key, pose_map_0)
-        elif keyframe_id > 0:
+        else:
             # Add odometry factor for subsequent keyframes
-            kf_prev = self.keyframes[robot_id][keyframe_id - 1]
+            kf_prev = self.keyframes[robot_id][parent_id]
             kf_curr = self.keyframes[robot_id][keyframe_id]
             T_prev = matrix_to_gtsam(kf_prev.T_odom)
             T_curr = matrix_to_gtsam(kf_curr.T_odom)
             T_relative = T_prev.between(T_curr)
-            new_factor.add(gtsam.BetweenFactorPose3(kf_prev.gtsam_key, kf_curr.gtsam_key, T_relative, self.odom_noise))
+            step_dist = float(np.linalg.norm(T_relative.translation()))
+            edge_noise = gtsam.noiseModel.Diagonal.Sigmas(
+                self.odom_sigmas * np.sqrt(max(step_dist, 0.1))
+            )
+            new_factor.add(gtsam.BetweenFactorPose3(kf_prev.gtsam_key, kf_curr.gtsam_key, T_relative, edge_noise))
             # new_values.insert(kf_curr.gtsam_key, T_curr)
             T_map_prev = self.current_estimate.atPose3(kf_prev.gtsam_key)
             T_map_curr_guess = T_map_prev.compose(T_relative)
@@ -170,12 +185,18 @@ class SlamBackendNode(Node):
         position_after_update = np.asarray(
             self.current_estimate.atPose3(kf.gtsam_key).translation()
         )
-        loop_jump = np.linalg.norm(position_after_update - position_before_update)
+        max_shift = float(np.linalg.norm(position_after_update - position_before_update))
+        if loop_detected:
+            for r_kfs in self.keyframes.values():
+                for prev_kf in r_kfs.values():
+                    if prev_kf.last_T_map is not None and self.current_estimate.exists(prev_kf.gtsam_key):
+                        new_t = self.current_estimate.atPose3(prev_kf.gtsam_key).translation()
+                        max_shift = max(max_shift, float(np.linalg.norm(new_t - prev_kf.last_T_map[:3, 3])))
         reset_octomap = (
             loop_detected
-            and loop_jump >= 0.25
+            and max_shift >= 0.10
             and not self._octomap_reset_pending
-            and time.monotonic() - self._last_octomap_reset_time >= 30.0
+            and time.monotonic() - self._last_octomap_reset_time >= 15.0
         )
         for active_robot, keyframes in self.keyframes.items():
             if keyframes:
@@ -192,10 +213,14 @@ class SlamBackendNode(Node):
                 self.keyframes[robot_id][keyframe_id]
             )
         else:
-            self.send_keyframe_to_octomap(
-                kf,
-                self.next_octomap_stamp(),
-            )
+            if self.octomap_cloud_pub.get_subscription_count() == 0:
+                self._octomap_waiting.append(kf)
+            else:
+                self._flush_waiting_octomap()
+                self.send_keyframe_to_octomap(
+                    kf,
+                    self.next_octomap_stamp(),
+                )
 
     @staticmethod
     def scan_context_distance(
@@ -222,14 +247,16 @@ class SlamBackendNode(Node):
         return best_distance, best_shift
 
     def loop_closure(self, robot_id: str, keyframe_id: int, new_factor: gtsam.NonlinearFactorGraph, new_values: gtsam.Values) -> bool:
-        if self.count_since_last_loop_closure < 4:
+        if self.count_since_last_loop_closure < 10:
             self.count_since_last_loop_closure += 1
-            return False  # Skip loop closure for the first 4 keyframes
+            return False  # Skip loop closure for the first 10 keyframes
+        if keyframe_id % 3 != 0:
+            return False
         candidates = [
             kf
             for other_robot, robot_keyframes in self.keyframes.items()
             for kf in robot_keyframes.values()
-            if other_robot != robot_id or kf.kf_id < (keyframe_id - 19)
+            if other_robot != robot_id or kf.kf_id < (keyframe_id - 76)
         ]
         if not candidates:
             return False
@@ -248,7 +275,7 @@ class SlamBackendNode(Node):
             matches.append((distance, shift))
         index = int(np.argmin([distance for distance, _ in matches]))
         distance, best_shift = matches[index]
-        if distance < 0.2:
+        if distance < 0.15:
             candidate_kf = candidates[int(top_5_indices[index])]
             candidate_points = candidate_kf.points
             current_points = self.keyframes[robot_id][keyframe_id].points
@@ -259,6 +286,9 @@ class SlamBackendNode(Node):
             source_pcd.points = o3d.utility.Vector3dVector(current_points)
             target_pcd = o3d.geometry.PointCloud()
             target_pcd.points = o3d.utility.Vector3dVector(candidate_points)
+            target_pcd.estimate_normals(
+                search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.6, max_nn=30)
+            )
             yaw = best_shift * (2.0 * np.pi / current_sc.shape[1])
             trans_init = np.eye(4)
             trans_init[:3, :3] = R.from_euler('z', yaw).as_matrix()
@@ -273,19 +303,29 @@ class SlamBackendNode(Node):
                 o3d.pipelines.registration.TransformationEstimationPointToPoint()
             )
             reg_p2p = o3d.pipelines.registration.registration_icp(
-                source_pcd, target_pcd, 0.4, reg_coarse.transformation,
-                o3d.pipelines.registration.TransformationEstimationPointToPoint()
+                source_pcd, target_pcd, 0.2, reg_coarse.transformation,
+                o3d.pipelines.registration.TransformationEstimationPointToPlane()
             )
-
             est_dist = np.linalg.norm(
                 current_pose.translation() - candidate_pose.translation()
             )
-            if reg_p2p.fitness > 0.75 and reg_p2p.inlier_rmse < 0.10 and est_dist < 5.0:
+            if reg_p2p.fitness > 0.8 and reg_p2p.inlier_rmse < 0.08 and est_dist < 5.0:
                 T_relative = reg_p2p.transformation
+                T_icp = matrix_to_gtsam(T_relative)
+                T_expected = candidate_pose.between(current_pose)
+                delta = T_expected.between(T_icp)
+                trans_err = float(np.linalg.norm(delta.translation()))
+                rot_err = float(np.linalg.norm(R.from_matrix(delta.rotation().matrix()).as_rotvec()))
+                if trans_err > 1.5 or rot_err > np.deg2rad(15.0):
+                    self.get_logger().warn(
+                        f"Rejected inconsistent loop {keyframe_id} -> {candidate_kf.kf_id}: "
+                        f"trans_err={trans_err:.2f}m, rot_err={np.rad2deg(rot_err):.1f}deg"
+                    )
+                    return False
                 new_factor.add(gtsam.BetweenFactorPose3(
                     candidate_kf.gtsam_key,
                     self.keyframes[robot_id][keyframe_id].gtsam_key,
-                    matrix_to_gtsam(T_relative),
+                    T_icp,
                     self.loop_noise
                 ))
                 self.count_since_last_loop_closure = 0  # Reset the counter after a successful loop closure
@@ -332,13 +372,16 @@ class SlamBackendNode(Node):
         self._octomap_replay_index = 0
         if not self._octomap_replay_keyframes:
             return
+        self.get_logger().info(
+            f"Reset OctoMap after loop closure; replaying {len(self._octomap_replay_keyframes)} optimized keyframes..."
+        )
         self._octomap_replay_timer = self.create_timer(
             0.02,
             self._replay_next_octomap_keyframe,
         )
 
     def _replay_next_octomap_keyframe(self):
-        replay_batch_size = 5
+        replay_batch_size = 3
         replay_end = min(
             self._octomap_replay_index + replay_batch_size,
             len(self._octomap_replay_keyframes),
@@ -349,6 +392,9 @@ class SlamBackendNode(Node):
             self._octomap_replay_index += 1
 
         if self._octomap_replay_index >= len(self._octomap_replay_keyframes):
+            self.get_logger().info(
+                f"OctoMap replay complete ({len(self._octomap_replay_keyframes)} keyframes)."
+            )
             self._octomap_replay_timer.cancel()
             self._octomap_replay_timer = None
 
@@ -408,9 +454,8 @@ class SlamBackendNode(Node):
             self.path_publishers[robot_id].publish(path)
 
     def update_global_map(self, robot_id: str, keyframe_id: int, loop_detected: bool):
-        """Incrementally update the map, rebuilding cached poses after loop closure."""
+        """Incrementally update cached keyframe clouds (global downsample deferred to publish_global_map)."""
         if loop_detected:
-            transformed_clouds = []
             translation_threshold = 0.01
             rotation_threshold = np.deg2rad(0.5)
 
@@ -439,25 +484,12 @@ class SlamBackendNode(Node):
                             points @ pose_matrix[:3, :3].T + pose_matrix[:3, 3]
                         )
                         kf.last_T_map = pose_matrix.copy()
-                    if kf.cached_points_map is not None and kf.cached_points_map.size:
-                        transformed_clouds.append(kf.cached_points_map)
-
-            points_map = (
-                np.vstack(transformed_clouds)
-                if transformed_clouds else np.empty((0, 3), dtype=np.float64)
-            )
         else:
             kf = self.keyframes[robot_id][keyframe_id]
             pose_matrix = self.current_estimate.atPose3(kf.gtsam_key).matrix()
             points = np.asarray(kf.points).reshape((-1, 3))
             kf.cached_points_map = points @ pose_matrix[:3, :3].T + pose_matrix[:3, 3]
             kf.last_T_map = pose_matrix.copy()
-            if kf.cached_points_map.size:
-                points_map = np.vstack((self.global_map_points, kf.cached_points_map))
-            else:
-                points_map = self.global_map_points
-
-        self.global_map_points = self.voxel_downsample(points_map)
 
     @staticmethod
     def voxel_downsample(points: np.ndarray) -> np.ndarray:
@@ -468,10 +500,21 @@ class SlamBackendNode(Node):
         return np.asarray(cloud.voxel_down_sample(voxel_size=0.2).points)
 
     def publish_global_map(self):
-        """Publish the cached global cloud when it has changed."""
-        if not self.map_dirty:
+        """Publish the cached global cloud when it has changed and has subscribers."""
+        if not self.map_dirty or self.cloud_publisher.get_subscription_count() == 0:
             return
 
+        transformed_clouds = [
+            kf.cached_points_map
+            for robot_keyframes in self.keyframes.values()
+            for kf in robot_keyframes.values()
+            if kf.cached_points_map is not None and kf.cached_points_map.size
+        ]
+        points_map = (
+            np.vstack(transformed_clouds)
+            if transformed_clouds else np.empty((0, 3), dtype=np.float64)
+        )
+        self.global_map_points = self.voxel_downsample(points_map)
         cloud_header = Header()
         cloud_header.stamp = self.get_clock().now().to_msg()
         cloud_header.frame_id = 'map'
@@ -479,6 +522,15 @@ class SlamBackendNode(Node):
             point_cloud2.create_cloud_xyz32(cloud_header, self.global_map_points)
         )
         self.map_dirty = False
+
+    def _flush_waiting_octomap(self):
+        if not self._octomap_waiting or self.octomap_cloud_pub.get_subscription_count() == 0:
+            return
+        pending = list(self._octomap_waiting)
+        self._octomap_waiting.clear()
+        for kf in pending:
+            if self.current_estimate.exists(kf.gtsam_key):
+                self.send_keyframe_to_octomap(kf, self.next_octomap_stamp())
 
     def send_keyframe_to_octomap(self, kf: Keyframe, stamp_msg):
         """Publish a keyframe cloud with its optimized pose for octomap."""
@@ -516,15 +568,22 @@ class SlamBackendNode(Node):
         optimized_pose = self.current_estimate.atPose3(kf.gtsam_key).matrix()
         raw_odom = self.keyframes[robot_id][keyframe_id].T_odom 
         updated_odom = optimized_pose @ np.linalg.inv(raw_odom)
-        self.latest_map_to_odom[robot_id] = updated_odom
+        with self._tf_lock:
+            self.latest_map_to_odom[robot_id] = updated_odom
         self.get_logger().info(
             f"Corrected pose for robot {robot_id}, keyframe {keyframe_id}: {optimized_pose}"
         )
 
     def broadcast_latest_corrections(self):
         """Periodically broadcast the latest map-to-odom transform for each robot."""
-        stamp = self.get_clock().now().to_msg()
-        for robot_id, updated_odom in self.latest_map_to_odom.items():
+        now_ns = self.get_clock().now().nanoseconds
+        if now_ns <= 0:
+            return
+        stamp_ns = now_ns + 50_000_000  # +50 ms lookahead so latest FAST-LIO2 odom->base_link is never held back
+        stamp = TimeMsg(sec=int(stamp_ns // 1_000_000_000), nanosec=int(stamp_ns % 1_000_000_000))
+        with self._tf_lock:
+            snapshot = list(self.latest_map_to_odom.items())
+        for robot_id, updated_odom in snapshot:
             transform_message = TransformStamped()
             transform_message.header.stamp = stamp
             transform_message.header.frame_id = "map"
@@ -537,18 +596,21 @@ class SlamBackendNode(Node):
             transform_message.transform.rotation.y = float(rotation_quat[1])
             transform_message.transform.rotation.z = float(rotation_quat[2])
             transform_message.transform.rotation.w = float(rotation_quat[3])
-            self.tf_broadcast.sendTransform(transform_message)
+            self.map_odom_tf_broadcast.sendTransform(transform_message)
 
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = SlamBackendNode()
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:
+        executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()
 

@@ -1,0 +1,17 @@
+=== BO Run Started 20261128_223731 | epochs=20 | headless=True ===
+Text log : /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_run_20261128_223731.log
+JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_run_20261128_223731.jsonl
+
+[22:37:31] === BO Trial 3/22 (1->2->3 drones): v_max=2.517, kr=1.132, kd=2.081, kdelta=5.232, kndrone=0.918, kddrone=1.050 ===
+  [1d] drone1: status=success wps=24/24 time=189.34s clear=0.027 fail=0.0 pen=189.398
+  --- 1-drone stage penalty: 189.398 ---
+  [2d] drone1: status=success wps=6/6 time=61.02s clear=0.060 fail=0.0 pen=61.143
+  [2d] drone2: status=fail wps=1/20 time=10.57s clear=0.034 fail=9500.0 pen=9510.636 | impact=True(lat=106.3, total=106.8, az=10.2 m/s^2, gyro=0.5 rad/s), flipped=False, roll=-0.7deg, pitch=-0.0deg, alt=1.75m, nav=14, offboard_lost=0
+  --- 2-drone stage penalty: 9571.779 ---
+  [3d] drone1: status=success wps=6/6 time=44.93s clear=0.045 fail=0.0 pen=45.021
+  [3d] drone2: status=fail wps=1/10 time=6.60s clear=0.000 fail=4500.0 pen=4506.597 | impact=True(lat=0.7, total=9.2, az=-9.2 m/s^2, gyro=16.1 rad/s), flipped=False, roll=-1.8deg, pitch=0.6deg, alt=1.39m, nav=14, offboard_lost=0
+  [3d] drone3: status=success wps=17/17 time=118.79s clear=0.045 fail=0.0 pen=118.879
+  --- 3-drone stage penalty: 4670.497 ---
+=== Trial 3 Total Penalty: 14431.674 | Best So Far: 14431.674 ({'v_max': 2.5169, 'kr': 1.132, 'kd': 2.0814, 'kdelta': 5.2324, 'kndrone': 0.9181, 'kddrone': 1.0499}) ===
+
+[22:54:29] === BO Trial 5/22 (1->2->3 drones): v_max=2.018, kr=3.042, kd=2.058, kdelta=5.627, kndrone=0.599, kddrone=1.142 ===

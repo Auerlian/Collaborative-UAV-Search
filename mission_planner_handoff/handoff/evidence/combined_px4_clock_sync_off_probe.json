@@ -1,0 +1,192 @@
+{
+  "checkpoint": "combined_px4_clock_sync_off_probe",
+  "launch_id": "combined-setup-20261121T075312-972f",
+  "setup_id": "6b6b7d59c186c4b1",
+  "ros_domain": 0,
+  "probe_duration_s": 12,
+  "parameter": "PX4_PARAM_UXRCE_DDS_SYNCT=0 by px4_demo/start.py SITL default",
+  "counts": {
+    "/fmu/out/vehicle_status_v1": 1,
+    "/fmu/out/vehicle_local_position_v1": 41,
+    "/drone_1/image": 7,
+    "/drone1/points": 2,
+    "/mission_planner/drone1/slam_pose": 0,
+    "/px4_1/fmu/out/vehicle_status_v1": 1,
+    "/px4_1/fmu/out/vehicle_local_position_v1": 44,
+    "/drone_2/image": 6,
+    "/drone2/points": 5,
+    "/mission_planner/drone2/slam_pose": 5,
+    "/px4_2/fmu/out/vehicle_status_v1": 1,
+    "/px4_2/fmu/out/vehicle_local_position_v1": 43,
+    "/drone_3/image": 4,
+    "/drone3/points": 1,
+    "/mission_planner/drone3/slam_pose": 1
+  },
+  "last_values": {
+    "/px4_1/fmu/out/vehicle_local_position_v1": {
+      "z": -0.03281159698963165,
+      "z_valid": true,
+      "epv": 0.18897859752178192,
+      "timestamp_us": 3924000
+    },
+    "/px4_2/fmu/out/vehicle_local_position_v1": {
+      "z": -0.06022389233112335,
+      "z_valid": true,
+      "epv": 0.19326019287109375,
+      "timestamp_us": 3920000
+    },
+    "/mission_planner/drone2/slam_pose": {
+      "frame": "map",
+      "child_frame": "drone2/base_link",
+      "z": 0.08184216678142547
+    },
+    "/fmu/out/vehicle_local_position_v1": {
+      "z": -0.13685256242752075,
+      "z_valid": true,
+      "epv": 0.19681943953037262,
+      "timestamp_us": 3916000
+    },
+    "/mission_planner/drone3/slam_pose": {
+      "frame": "map",
+      "child_frame": "drone3/base_link",
+      "z": 0.08409544587135315
+    },
+    "/px4_1/fmu/out/vehicle_status_v1": {
+      "arming_state": 1,
+      "nav_state": 4
+    },
+    "/fmu/out/vehicle_status_v1": {
+      "arming_state": 1,
+      "nav_state": 4
+    },
+    "/px4_2/fmu/out/vehicle_status_v1": {
+      "arming_state": 1,
+      "nav_state": 4
+    }
+  },
+  "publishers": {
+    "/fmu/out/vehicle_status_v1": [
+      {
+        "node": "_CREATED_BY_BARE_DDS_APP_",
+        "namespace": "_CREATED_BY_BARE_DDS_APP_",
+        "reliability": "2",
+        "durability": "1"
+      }
+    ],
+    "/fmu/out/vehicle_local_position_v1": [
+      {
+        "node": "_CREATED_BY_BARE_DDS_APP_",
+        "namespace": "_CREATED_BY_BARE_DDS_APP_",
+        "reliability": "2",
+        "durability": "1"
+      }
+    ],
+    "/drone_1/image": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ],
+    "/drone1/points": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ],
+    "/mission_planner/drone1/slam_pose": [
+      {
+        "node": "drone1_slam_pose_adapter",
+        "namespace": "/",
+        "reliability": "2",
+        "durability": "2"
+      }
+    ],
+    "/px4_1/fmu/out/vehicle_status_v1": [
+      {
+        "node": "_CREATED_BY_BARE_DDS_APP_",
+        "namespace": "_CREATED_BY_BARE_DDS_APP_",
+        "reliability": "2",
+        "durability": "1"
+      }
+    ],
+    "/px4_1/fmu/out/vehicle_local_position_v1": [
+      {
+        "node": "_CREATED_BY_BARE_DDS_APP_",
+        "namespace": "_CREATED_BY_BARE_DDS_APP_",
+        "reliability": "2",
+        "durability": "1"
+      }
+    ],
+    "/drone_2/image": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ],
+    "/drone2/points": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ],
+    "/mission_planner/drone2/slam_pose": [
+      {
+        "node": "drone2_slam_pose_adapter",
+        "namespace": "/",
+        "reliability": "2",
+        "durability": "2"
+      }
+    ],
+    "/px4_2/fmu/out/vehicle_status_v1": [
+      {
+        "node": "_CREATED_BY_BARE_DDS_APP_",
+        "namespace": "_CREATED_BY_BARE_DDS_APP_",
+        "reliability": "2",
+        "durability": "1"
+      }
+    ],
+    "/px4_2/fmu/out/vehicle_local_position_v1": [
+      {
+        "node": "_CREATED_BY_BARE_DDS_APP_",
+        "namespace": "_CREATED_BY_BARE_DDS_APP_",
+        "reliability": "2",
+        "durability": "1"
+      }
+    ],
+    "/drone_3/image": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ],
+    "/drone3/points": [
+      {
+        "node": "ros_gz_bridge",
+        "namespace": "/",
+        "reliability": "1",
+        "durability": "2"
+      }
+    ],
+    "/mission_planner/drone3/slam_pose": [
+      {
+        "node": "drone3_slam_pose_adapter",
+        "namespace": "/",
+        "reliability": "2",
+        "durability": "2"
+      }
+    ]
+  },
+  "px4_log": "/tmp/combined-px4-synct-off/launches/combined-setup-20261121T075312-972f/px4_fleet.log",
+  "interpretation": "Initial 12-second Combined probe verified status and local-position writers for all three PX4 instances, all three camera/LiDAR streams, and fused map-frame pose output for drones 2 and 3. Drone 1 had not yet produced a pose sample in this short window; the longer follow-up checkpoint confirms all three pose adapters and TF chains.",
+  "superseded_by": "combined_px4_clock_sync_off_long_probe.json"
+}

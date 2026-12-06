@@ -51,31 +51,33 @@ for the team interfaces.
 ## Shared mission records
 
 Run `python3 mission_example.py` to save and reload a small mock mission.
-[Shared mission records](MISSION_MODELS.md) explains the fields and checks.
+[Shared mission records](documentation/MISSION_MODELS.md) explains the fields and checks.
 ## Shared mapping
 Run `python3 mapping_example.py` to replay mock poses, map updates and room activity.
-[Shared mapping](SHARED_MAPPING.md) explains the inputs and rules.
+[Shared mapping](documentation/SHARED_MAPPING.md) explains the inputs and rules.
 ## Task assignment
 Run `python3 task_assignment_example.py` to assign two mock tasks to three mock UAVs, with one cancel and retry.
-[Task assignment](TASK_ASSIGNMENT.md) explains the eligibility, ordering and cancellation rules.
+[Task assignment](documentation/TASK_ASSIGNMENT.md) explains the eligibility, ordering and cancellation rules.
 ## Role assignment
 Run `python3 role_assignment_example.py` to run one mock search with fixed roles and with the dynamic Explorer/Finder rule.
-[Role assignment](ROLE_ASSIGNMENT.md) explains the role rules, requested versus applied roles and the behaviour limits.
+[Role assignment](documentation/ROLE_ASSIGNMENT.md) explains the role rules, requested versus applied roles and the behaviour limits.
 
 ## Multi-agent collaboration
 
 Run `python3 collaboration_example.py` to play a mock teammate handoff and a mock contact gap followed by an abort.
-[Multi-agent collaboration](COLLABORATION.md) explains sightings, teammate verification, message priority, reconnects and the Start/Abort/Complete signals.
+[Multi-agent collaboration](documentation/COLLABORATION.md) explains sightings, teammate verification, message priority, reconnects and the Start/Abort/Complete signals.
 
 ## Risk management and rescue
 
 Run `python3 risk_example.py` to play a mock doorway with two blockers and a mock lost UAV that is investigated from a safe point and then recovered by an operator.
-[Risk management](RISK_MANAGEMENT.md) explains the restrictions, incident states, clearance rules and what is mocked.
+[Risk management](documentation/RISK_MANAGEMENT.md) explains the restrictions, incident states, clearance rules and what is mocked.
 
 ## Strategy races
 
-Run `python3 strategy_search.py --seed 7` to compare and evolve supported settings on mock missions.
-[Strategy races](STRATEGY_RACE.md) explains examples, saved generation replays and the validation checks.
+Open [saved strategy and fleet experiments](documentation/STRATEGY_RACE.md) in Mission Control to replay past results.
+## Mission Control
+Run `python3 mission_server.py --open` (or double-click `Launch Mission Control.command` on macOS). The home page has one button per demo (world and dataset, vision, room search, SLAM, PX4 navigation, fleet coordination and the combined dashboard). It also opens saved runs for replay.
+[Mission Control](documentation/MISSION_CONTROL.md) explains the views, input formats, the labelled viewer fixture and the limits.
 
 ## The six files
 
@@ -208,3 +210,25 @@ Verified in the existing Ubuntu / Jazzy / Harmonic VM: the vertical flight test
 passed for drone 0 in the one-drone setup and drone 2 in the three-drone setup.
 Camera images and lidar scans were received from all three drones. GUI operation
 and other imported drone models have not been checked in this starter.
+
+## Third-Party Attributions & Licenses
+
+First-party project code is licensed under `Apache-2.0` (with `ros2_ws/src/drone_slam_sim` under `MIT`), and file-level licensing across the repository is tracked via [`.reuse/dep5`](.reuse/dep5) and [`LICENSES/`](LICENSES/).
+
+The following upstream open-source repositories, libraries, and assets are used or vendored in this project:
+
+| Component | Location / Scope | Upstream Source | License |
+|---|---|---|---|
+| **FAST_LIO_ROS2** | `ros2_ws/src/FAST_LIO_ROS2/` | HKU-MARS Lab (`FAST_LIO_ROS2`, LOAM) | `GPL-2.0-only` *(see `LICENSE`; `package.xml` lists `BSD`)* |
+| **ikd-Tree** | `ros2_ws/src/FAST_LIO_ROS2/include/ikd-Tree/` | `hku-mars/ikd-Tree` | `GPL-2.0-only` |
+| **IKFoM_toolkit** | `ros2_ws/src/FAST_LIO_ROS2/include/IKFoM_toolkit/` | The University of Hong Kong (Dongjiao HE) | `BSD-3-Clause` |
+| **matplotlib-cpp** | `ros2_ws/src/FAST_LIO_ROS2/include/matplotlibcpp.h` | `lava/matplotlib-cpp` | `MIT` |
+| **Micro-XRCE-DDS-Agent** | `ros2_ws/src/Micro-XRCE-DDS-Agent/` | eProsima | `Apache-2.0` |
+| **px4_msgs** | `ros2_ws/src/px4_msgs/` | `PX4/px4_msgs` (`1.17.0`) | `BSD-3-Clause` |
+| **PX4-Autopilot** | External clone (`../PX4-Autopilot`, `v1.17.0`) & `models/x500_06`, `models/x500_base_06`, `models/gimbal_06` | `PX4/PX4-Autopilot` | `BSD-3-Clause` |
+| **Ultralytics YOLO** | Python runtime (`.venv-yolo`) | Ultralytics | `AGPL-3.0` |
+| **PyQt5** | Python GUI / tests (`mission_planner_handoff`) | Riverbank Computing | `GPL-3.0` |
+| **Poly Haven Props** | `models/props/` | [Poly Haven](https://polyhaven.com) (see [`models/props/CREDITS.md`](models/props/CREDITS.md)) | `CC0-1.0` |
+| **Gazebo Fuel Models** | Downloaded at runtime by Gazebo | OpenRobotics & GoogleResearch (see [`models/props/CREDITS.md`](models/props/CREDITS.md) and [`MA52_CV_LICENSES_AND_SOURCES.md`](mission_planner_handoff/docs/MA52_CV_LICENSES_AND_SOURCES.md)) | `CC-BY-4.0`, `CC0-1.0`, `CC-BY-NC-4.0` |
+
+Additional Python (`torch`, `torchvision`, `numpy`, `scipy`, `open3d`, `gtsam`, `opencv-python`, `scikit-optimize`, `matplotlib`, `pyyaml`, `playwright`, `Pillow`, etc.) and ROS 2 Jazzy / Gazebo Harmonic APT dependencies are documented in [`documentation/SETUP_REQUIREMENTS.md`](documentation/SETUP_REQUIREMENTS.md).

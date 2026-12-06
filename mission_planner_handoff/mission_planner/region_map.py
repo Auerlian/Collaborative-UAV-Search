@@ -75,10 +75,25 @@ def blocked_segments(start, ends, boxes, margin=(0., 0., 0.)):
 
 
 class RegionMap:
-    def __init__(self, config=None):
+    def __init__(self, config=None, world_path=None):
         self.cfg = yaml.safe_load((HERE/'config.yaml').read_text()) if config is None else config
         if self.cfg['map_source'] != 'sdf_debug':
             raise ValueError('SLAM_MAP_UNAVAILABLE: verified 3D geometry and frame registration required')
+        
+        # Auto-detect world_path from environment or use provided one
+        if world_path is None:
+            import os
+            env_world = os.environ.get('GENERATED_WORLD_PATH')
+            if env_world:
+                world_path = Path(env_world)
+        
+        # If world_path is provided, use the generated world adapter
+        if world_path is not None:
+            from .generated_region_map import GeneratedRegionMap
+            adapter = GeneratedRegionMap.from_world(Path(world_path), self.cfg)
+            self.__dict__.update(adapter.__dict__)
+            return
+        
         map_cfg = yaml.safe_load(MAP_CONFIG.read_text())
         self.world = ROOT / map_cfg['world_file']
         self.sha = digest(self.world)

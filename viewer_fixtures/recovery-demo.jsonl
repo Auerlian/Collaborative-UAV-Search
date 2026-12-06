@@ -1,0 +1,62 @@
+{"command": "start-1", "event": "mission_started", "map": "phase-1-rooms", "map_revision": 1, "objective": "verify-one-target", "points": {"alcove": [4, 3], "base": [0, 0], "gallery": [2, 2], "junction": [4, 0], "workshop": [0, 3]}, "rooms": {"alcove": ["gallery", "junction"], "base": ["gallery", "junction", "workshop"], "gallery": ["base", "alcove"], "junction": ["base", "alcove"], "workshop": ["base"]}, "run": "phase-1-search", "scenario": "recovery", "strategy": "sighting", "time_s": 0, "uavs": ["uav-1", "uav-2", "uav-3"]}
+{"command": "start-1", "event": "mission_start_acknowledged", "room": "base", "run": "phase-1-search", "time_s": 0, "uav": "uav-1"}
+{"command": "start-1", "event": "mission_start_acknowledged", "room": "base", "run": "phase-1-search", "time_s": 0, "uav": "uav-2"}
+{"command": "start-1", "event": "mission_start_acknowledged", "room": "base", "run": "phase-1-search", "time_s": 0, "uav": "uav-3"}
+{"attempt": "attempt-1", "behaviour": "frontier-survey", "cautious": false, "destination": "gallery", "event": "assignment_requested", "path": ["base", "gallery"], "role": "explorer", "run": "phase-1-search", "speed_cap": 0.6, "task": "frontier-gallery", "time_s": 0, "travel_cost": 1, "uav": "uav-1"}
+{"attempt": "attempt-2", "behaviour": "frontier-survey", "cautious": false, "destination": "junction", "event": "assignment_requested", "path": ["base", "junction"], "role": "explorer", "run": "phase-1-search", "speed_cap": 0.6, "task": "frontier-junction", "time_s": 0, "travel_cost": 1, "uav": "uav-2"}
+{"attempt": "attempt-3", "behaviour": "frontier-survey", "cautious": false, "destination": "workshop", "event": "assignment_requested", "path": ["base", "workshop"], "role": "explorer", "run": "phase-1-search", "speed_cap": 0.6, "task": "frontier-workshop", "time_s": 0, "travel_cost": 2, "uav": "uav-3"}
+{"attempt": "attempt-1", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_accepted", "role": "explorer", "run": "phase-1-search", "task": "frontier-gallery", "time_s": 1, "uav": "uav-1"}
+{"attempt": "attempt-2", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_accepted", "role": "explorer", "run": "phase-1-search", "task": "frontier-junction", "time_s": 1, "uav": "uav-2"}
+{"attempt": "attempt-3", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_accepted", "role": "explorer", "run": "phase-1-search", "task": "frontier-workshop", "time_s": 1, "uav": "uav-3"}
+{"event": "contact_lost", "last_room": "base", "run": "phase-1-search", "time_s": 2, "uav": "uav-3"}
+{"attempt": "attempt-3", "event": "local_fallback", "response": "stop", "run": "phase-1-search", "time_s": 2, "uav": "uav-3", "visibility": "local"}
+{"attempt": "attempt-1", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_applied", "role": "explorer", "run": "phase-1-search", "task": "frontier-gallery", "time_s": 2, "uav": "uav-1"}
+{"attempt": "attempt-2", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_applied", "role": "explorer", "run": "phase-1-search", "task": "frontier-junction", "time_s": 2, "uav": "uav-2"}
+{"attempt": "attempt-1", "event": "viewpoint_reached", "room": "gallery", "run": "phase-1-search", "time_s": 3, "uav": "uav-1"}
+{"attempt": "attempt-1", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_succeeded", "role": "explorer", "run": "phase-1-search", "task": "frontier-gallery", "time_s": 3, "uav": "uav-1"}
+{"attempt": "attempt-1", "captured_at": 3, "event": "frontier_surveyed", "evidence": "frontier_done:frontier-gallery:1", "room": "gallery", "run": "phase-1-search", "time_s": 3, "uav": "uav-1"}
+{"attempt": "attempt-2", "event": "viewpoint_reached", "room": "junction", "run": "phase-1-search", "time_s": 3, "uav": "uav-2"}
+{"attempt": "attempt-2", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_succeeded", "role": "explorer", "run": "phase-1-search", "task": "frontier-junction", "time_s": 3, "uav": "uav-2"}
+{"attempt": "attempt-2", "captured_at": 3, "event": "frontier_surveyed", "evidence": "frontier_done:frontier-junction:1", "room": "junction", "run": "phase-1-search", "time_s": 3, "uav": "uav-2"}
+{"event": "coverage_summary_sent", "room": "gallery", "run": "phase-1-search", "time_s": 3, "uav": "uav-1"}
+{"attempt": "attempt-4", "behaviour": "stand-off-observation", "cautious": false, "destination": "base", "event": "assignment_requested", "path": ["gallery", "base"], "role": "investigator", "run": "phase-1-search", "speed_cap": 0.2, "task": "investigate-uav-3", "time_s": 3, "travel_cost": 1, "uav": "uav-1"}
+{"attempt": "attempt-4", "behaviour": "stand-off-observation", "cautious": false, "event": "assignment_accepted", "role": "investigator", "run": "phase-1-search", "task": "investigate-uav-3", "time_s": 4, "uav": "uav-1"}
+{"event": "coverage_summary_sent", "room": "junction", "run": "phase-1-search", "time_s": 4, "uav": "uav-2"}
+{"attempt": "attempt-4", "behaviour": "stand-off-observation", "cautious": false, "event": "assignment_applied", "role": "investigator", "run": "phase-1-search", "task": "investigate-uav-3", "time_s": 5, "uav": "uav-1"}
+{"attempt": "attempt-4", "event": "viewpoint_reached", "room": "base", "run": "phase-1-search", "time_s": 6, "uav": "uav-1"}
+{"attempt": "attempt-4", "behaviour": "stand-off-observation", "cautious": false, "event": "assignment_succeeded", "role": "investigator", "run": "phase-1-search", "task": "investigate-uav-3", "time_s": 6, "uav": "uav-1"}
+{"attempt": "attempt-4", "bearing_rad": 1.5707963267948966, "event": "relative_observation", "position": [0.0, 3.1], "range_m": 3.1, "run": "phase-1-search", "subject": "uav-3", "time_s": 6, "uav": "uav-1"}
+{"estimate_error_m": 0.10000000000000009, "event": "localisation_evaluated", "prior_error_m": 3.0, "run": "phase-1-search", "subject": "uav-3", "time_s": 6}
+{"event": "incident_confirmed_downed", "observer": "uav-1", "position": [0.0, 3.1], "recovery": "operator-assisted", "run": "phase-1-search", "time_s": 6, "uav": "uav-3"}
+{"edge": ["base", "workshop"], "event": "risk_opened", "reason": "downed UAV occupancy", "run": "phase-1-search", "time_s": 6}
+{"event": "recovery_requested", "position": [0.0, 3.1], "room": "workshop", "run": "phase-1-search", "time_s": 6, "uav": "uav-3"}
+{"attempt": "attempt-3", "event": "attempt_reconciled", "reason": "stand-off observation confirms disabled UAV", "run": "phase-1-search", "time_s": 6, "uav": "uav-3"}
+{"event": "recovery_confirmed", "run": "phase-1-search", "source": "mock-recovery-operator", "time_s": 8, "uav": "uav-3"}
+{"edge": ["base", "workshop"], "event": "risk_cleared", "reason": "operator confirmed removal and clearance", "run": "phase-1-search", "time_s": 8}
+{"attempt": "attempt-5", "behaviour": "frontier-survey", "cautious": false, "destination": "workshop", "event": "assignment_requested", "path": ["base", "workshop"], "role": "explorer", "run": "phase-1-search", "speed_cap": 0.6, "task": "frontier-workshop", "time_s": 8, "travel_cost": 1, "uav": "uav-1"}
+{"attempt": "attempt-5", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_accepted", "role": "explorer", "run": "phase-1-search", "task": "frontier-workshop", "time_s": 9, "uav": "uav-1"}
+{"attempt": "attempt-5", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_applied", "role": "explorer", "run": "phase-1-search", "task": "frontier-workshop", "time_s": 10, "uav": "uav-1"}
+{"attempt": "attempt-5", "event": "viewpoint_reached", "room": "workshop", "run": "phase-1-search", "time_s": 11, "uav": "uav-1"}
+{"attempt": "attempt-5", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_succeeded", "role": "explorer", "run": "phase-1-search", "task": "frontier-workshop", "time_s": 11, "uav": "uav-1"}
+{"attempt": "attempt-5", "captured_at": 11, "event": "frontier_surveyed", "evidence": "frontier_done:frontier-workshop:1", "room": "workshop", "run": "phase-1-search", "time_s": 11, "uav": "uav-1"}
+{"event": "coverage_summary_sent", "room": "workshop", "run": "phase-1-search", "time_s": 11, "uav": "uav-1"}
+{"attempt": "attempt-6", "behaviour": "frontier-survey", "cautious": false, "destination": "alcove", "event": "assignment_requested", "path": ["junction", "alcove"], "role": "explorer", "run": "phase-1-search", "speed_cap": 0.6, "task": "frontier-alcove", "time_s": 11, "travel_cost": 1, "uav": "uav-2"}
+{"attempt": "attempt-6", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_accepted", "role": "explorer", "run": "phase-1-search", "task": "frontier-alcove", "time_s": 12, "uav": "uav-2"}
+{"attempt": "attempt-6", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_applied", "role": "explorer", "run": "phase-1-search", "task": "frontier-alcove", "time_s": 13, "uav": "uav-2"}
+{"attempt": "attempt-6", "event": "viewpoint_reached", "room": "alcove", "run": "phase-1-search", "time_s": 14, "uav": "uav-2"}
+{"attempt": "attempt-6", "behaviour": "frontier-survey", "cautious": false, "event": "assignment_succeeded", "role": "explorer", "run": "phase-1-search", "task": "frontier-alcove", "time_s": 14, "uav": "uav-2"}
+{"attempt": "attempt-6", "captured_at": 14, "event": "frontier_surveyed", "evidence": "frontier_done:frontier-alcove:1", "room": "alcove", "run": "phase-1-search", "time_s": 14, "uav": "uav-2"}
+{"candidate": "target-1", "captured_at": 14, "event": "sighting_reported", "evidence": "mock-sighting:attempt-6", "priority": "verification", "run": "phase-1-search", "source": "uav-2", "time_s": 14, "viewpoint": "alcove"}
+{"attempt": "attempt-7", "behaviour": "detailed-inspection", "cautious": false, "destination": "junction", "event": "assignment_requested", "path": ["workshop", "base", "junction"], "role": "finder", "run": "phase-1-search", "speed_cap": 0.3, "task": "verify-target-1", "time_s": 14, "travel_cost": 2, "uav": "uav-1"}
+{"attempt": "attempt-7", "candidate": "target-1", "event": "sighting_handed_off", "evidence": "mock-sighting:attempt-6", "finder": "uav-1", "run": "phase-1-search", "source": "uav-2", "task": "verify-target-1", "time_s": 14, "verification_view": "junction"}
+{"attempt": "attempt-7", "behaviour": "detailed-inspection", "cautious": false, "event": "assignment_accepted", "role": "finder", "run": "phase-1-search", "task": "verify-target-1", "time_s": 15, "uav": "uav-1"}
+{"event": "coverage_summary_sent", "room": "alcove", "run": "phase-1-search", "time_s": 15, "uav": "uav-2"}
+{"attempt": "attempt-7", "behaviour": "detailed-inspection", "cautious": false, "event": "assignment_applied", "role": "finder", "run": "phase-1-search", "task": "verify-target-1", "time_s": 16, "uav": "uav-1"}
+{"attempt": "attempt-7", "event": "viewpoint_reached", "room": "junction", "run": "phase-1-search", "time_s": 18, "uav": "uav-1"}
+{"attempt": "attempt-7", "candidate": "target-1", "confirmed": true, "event": "verification_observed", "evidence": ["views_done:verify-target-1:1", "target_verified:verify-target-1:1"], "run": "phase-1-search", "time_s": 18, "uav": "uav-1", "view": "junction"}
+{"attempt": "attempt-7", "behaviour": "detailed-inspection", "cautious": false, "event": "assignment_succeeded", "role": "finder", "run": "phase-1-search", "task": "verify-target-1", "time_s": 18, "uav": "uav-1"}
+{"attempt": "attempt-7", "candidate": "target-1", "event": "target_verified", "evidence": "target_verified:verify-target-1:1", "run": "phase-1-search", "source": "uav-2", "time_s": 18, "uav": "uav-1"}
+{"command": "complete-1", "event": "mission_complete_requested", "run": "phase-1-search", "target": "target-1", "time_s": 18}
+{"command": "complete-1", "event": "mission_complete_acknowledged", "room": "junction", "run": "phase-1-search", "time_s": 19, "uav": "uav-1"}
+{"command": "complete-1", "event": "mission_complete_acknowledged", "room": "alcove", "run": "phase-1-search", "time_s": 19, "uav": "uav-2"}
+{"command": "complete-1", "event": "mission_completed", "incidents": {"uav-3": "recovered"}, "recovered": ["uav-3"], "run": "phase-1-search", "target": "target-1", "time_s": 19, "unresolved": []}

@@ -1,0 +1,68 @@
+{
+  "run_id": "run_20261121T061551_063836Z_89053e98",
+  "world_selection": "camera-positive",
+  "world_source_sha256": "e89d2a7593f782bd0e94456fae6d4b4eaa0add5c0559d33849040793f7c08346",
+  "drone_model_sha256": "940539280ff046e0d438c589c3c9b07c3958c8ec493d058f660bdfabe7dbe690",
+  "flight_events": ["takeoff_completed at 1.051 m", "landing_completed", "simulation_process_shutdown airborne=false"],
+  "frames_received": 115,
+  "unique_results": 82,
+  "positive_results": 82,
+  "positive_confidence_min": 0.5718216896057129,
+  "positive_confidence_max": 0.8482237458229065,
+  "first_positive": {
+    "image_timestamp_ns": 6000000000,
+    "width": 640,
+    "height": 480,
+    "detections": [
+      {
+        "class_id": 0,
+        "class_name": "target",
+        "confidence": 0.8038228154182434,
+        "x1": 301.4941711425781,
+        "y1": 125.26826477050781,
+        "x2": 329.5466613769531,
+        "y2": 212.6807403564453,
+        "image_timestamp_ns": 6000000000
+      }
+    ],
+    "inference_latency_ms": 120.58949900165317,
+    "pose": {
+      "x": -0.9,
+      "y": -3.15,
+      "z": 0.7665527880330836,
+      "frame": "map",
+      "child_frame": "drone_0"
+    }
+  },
+  "weights_sha256": "4a0d58fbd202e6d1be80aeaaa3500946cc960c702687f478227f209bafbb1f8e",
+  "metrics": {
+    "status": "READY",
+    "detection_fps": 3.9856259140538834,
+    "inference_latency_ms_mean": 76.52956035324279,
+    "latest_result_frame_age_s": 0.24649615800080937,
+    "completed_frames": 82,
+    "dropped_pending_frames": 32,
+    "pending_frames": 1,
+    "error": null
+  },
+  "metadata": {
+    "weights": "/mnt/robotics/Collaborative-UAV-Search-2/mission_planner_handoff/model_weights/chameleon_best.pt",
+    "conf": 0.25,
+    "imgsz": 640,
+    "device": "cpu",
+    "max_fps": 4,
+    "weights_sha256": "4a0d58fbd202e6d1be80aeaaa3500946cc960c702687f478227f209bafbb1f8e",
+    "class_names": {
+      "0": "target"
+    },
+    "task": "detect",
+    "ultralytics": "8.4.213",
+    "torch": "2.7.1+cpu",
+    "torch_cuda": null,
+    "gpu": null,
+    "architecture": "DetectionModel",
+    "status": "READY",
+    "error": null
+  },
+  "annotated_frame": "/mnt/robotics/Collaborative-UAV-Search-2/mission_planner_handoff/handoff/evidence/chameleon_live_positive.png"
+}

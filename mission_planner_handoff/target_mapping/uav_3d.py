@@ -18,17 +18,31 @@ from std_msgs.msg import String
 from keybord_control.capture_gui import STATUS_QOS
 from target_mapping.geometry import camera_pose
 
+def accepted_camera(info,world_sha256,generated=False):
+ """Camera mount (offset xyz, rpy) of a run this view may draw, or None.
+
+ MA52 runs must use the pinned MA52 world and its level camera. Generated-world runs (the Room Search card
+ when MA52 is not provisioned) carry their own world and a pitched camera, so the mount is taken from the
+ run: this node used to be skipped for them and RViz never showed the drone (ThinkBook, 2026-11-23)."""
+ try:
+  world=info['world'];camera=world['fixed_camera'];pose=[float(v) for v in camera['pose_xyz_rpy']]
+  if info['pose_source']!='gazebo_ground_truth' or len(pose)!=6:return None
+  if generated:
+   return (pose[:3],pose[3:]) if world.get('selection')=='generated' and world.get('source_sha256') else None
+  return (pose[:3],pose[3:]) if world['source_sha256']==world_sha256 and np.allclose(pose,[.2,0,-.02,0,0,0]) else None
+ except (KeyError,ValueError,TypeError):return None
+
 def point(a):
  p=Point();p.x,p.y,p.z=map(float,a);return p
 class Uav3D(Node):
- def __init__(self,c):
-  super().__init__('uav_3d_visualizer');self.c=c;self.run=None;self.samples=[];self.last=None;self.recv=0.;self.path=PathMsg();self.path.header.frame_id=c['frame_id']
+ def __init__(self,c,generated=False):
+  super().__init__('uav_3d_visualizer');self.c=c;self.generated=generated;self.mount=None;self.run=None;self.samples=[];self.last=None;self.recv=0.;self.path=PathMsg();self.path.header.frame_id=c['frame_id']
   self.pub=self.create_publisher(MarkerArray,c['uav_topic'],10);self.pathpub=self.create_publisher(PathMsg,c['trajectory_topic'],10)
   self.create_subscription(String,'/manual_control/drone_0/run_info',self.runinfo,STATUS_QOS);self.create_subscription(Odometry,'/evaluation/drone_0/ground_truth',self.odom,qos_profile_sensor_data);self.create_timer(.1,self.publish)
  def runinfo(self,m):
   try:
-   d=json.loads(m.data);world=d['world'];camera=world['fixed_camera']
-   if d['pose_source']!='gazebo_ground_truth' or world['source_sha256']!=self.c['world_sha256'] or not np.allclose(camera['pose_xyz_rpy'],[.2,0,-.02,0,0,0]):raise ValueError('run mismatch')
+   d=json.loads(m.data);self.mount=accepted_camera(d,self.c['world_sha256'],self.generated)
+   if self.mount is None:raise ValueError('run mismatch')
    if self.run and self.run!=d['run_id']:self.path.poses.clear();self.last=None
    self.run=d['run_id']
   except (KeyError,ValueError,TypeError):self.run=None;self.path.poses.clear();self.last=None
@@ -47,14 +61,16 @@ class Uav3D(Node):
   arr=MarkerArray();clear=Marker();clear.action=Marker.DELETEALL;arr.markers.append(clear);_,pos,q=self.last
   if time.monotonic()-self.recv < self.c['max_pose_age_s']:
    body=self.m(Marker.CUBE,'uav_body',0,pos);body.pose.orientation.x,body.pose.orientation.y,body.pose.orientation.z,body.pose.orientation.w=map(float,q);body.scale.x=.47;body.scale.y=.47;body.scale.z=.11;body.color.r=.1;body.color.g=.55;body.color.b=1.;arr.markers.append(body)
-   cam,rot=camera_pose(pos,q);s=self.m(Marker.SPHERE,'camera_origin',0,cam);s.scale.x=s.scale.y=s.scale.z=.09;s.color.r=1.;s.color.g=.8;arr.markers.append(s)
+   cam,rot=camera_pose(pos,q,*self.mount);s=self.m(Marker.SPHERE,'camera_origin',0,cam);s.scale.x=s.scale.y=s.scale.z=.09;s.color.r=1.;s.color.g=.8;arr.markers.append(s)
    # optical x right red, y down green, z forward blue
    for i,col in enumerate(((1.,0.,0.),(0.,1.,0.),(0.3,.7,1.))):
     m=self.m(Marker.ARROW,'camera_optical_axes',i,[0,0,0]);m.points=[point(cam),point(cam+rot[:,i]*(.85 if i==2 else .35))];m.scale.x=.025;m.scale.y=.055;m.scale.z=.06;m.color.r,m.color.g,m.color.b=col;arr.markers.append(m)
    label=self.m(Marker.TEXT_VIEW_FACING,'uav_debug_label',0,pos+np.array([0,0,.3]));label.text=f'SIM_POSE_DEBUG UAV ({pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f}) m\noptical +Z: blue';label.scale.z=.19;label.color.r=.8;label.color.g=1.;label.color.b=1.;arr.markers.append(label)
   self.pub.publish(arr);self.path.header.stamp=self.get_clock().now().to_msg();self.pathpub.publish(self.path)
 def main():
- ap=argparse.ArgumentParser();ap.add_argument('--config',type=Path,default=ROOT/'target_mapping/config/3d_map_config.yaml');a=ap.parse_args();c=yaml.safe_load(a.config.read_text());rclpy.init(signal_handler_options=SignalHandlerOptions.NO);node=Uav3D(c)
+ ap=argparse.ArgumentParser();ap.add_argument('--config',type=Path,default=ROOT/'target_mapping/config/3d_map_config.yaml');ap.add_argument('--generated',action='store_true',help='draw a generated-world run (frame map, camera mount from the run)');a=ap.parse_args();c=yaml.safe_load(a.config.read_text())
+ if a.generated:c['frame_id']='map'
+ rclpy.init(signal_handler_options=SignalHandlerOptions.NO);node=Uav3D(c,a.generated)
  try:rclpy.spin(node)
  except KeyboardInterrupt:pass
  finally:

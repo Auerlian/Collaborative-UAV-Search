@@ -62,6 +62,39 @@ def test_cross_room_stops_before_any_future_leg(limits):
     c.send.assert_not_called()
 
 
+def test_brief_exposure_stall_does_not_cancel_an_already_authorized_waypoint():
+    from unittest.mock import Mock
+    from mission_planner.room_executor import RoomController
+    from mission_planner.waypoint_geometry import SOURCE
+
+    grid = SimpleNamespace(region=3, sha='world', map_source='generated_sdf', frame_id='map',
+                           region_at=lambda xyz: 3)
+    packet = dict(source=SOURCE, pose_source='gazebo_ground_truth', map_source='generated_sdf',
+                  frame_id='map', region_id=3, run_id='run', source_world_sha256='world',
+                  input_launched_sha256='launch', exposure_monotonic=0., stamp_ns=1_000_000_000,
+                  state='SEARCHING', checked=[1], selected={'xyz':[1, 0, 1], 'yaw_rad':0.})
+    room = SimpleNamespace(
+        limits={'status_max_age_s':.45, 'pose_max_age_s':.35, 'max_duration_s':100.,
+                'exposure_max_age_s':2.8, 'input_wait_s':4.},
+        run='run', launched='launch', session='session', region=3, token='a'*32,
+        pending=None, start_time=0., state='SEARCHING', observe=Mock(), trace=Mock(),
+    )
+    status = dict(room_session_id='session', room_paused=False, auto_task_id='a'*32, auto_kind='ROOM',
+                  motors_enabled=True, flight_state='FLYING', pose_fresh=True)
+    executor = SimpleNamespace(
+        status=status, status_time=10., run='run', launched='launch', pose_time=10.,
+        pose={'xyz':[0, 0, 1.], 'stamp':10_000_000_000}, grid=grid,
+        task={'room_session_id':'session'}, packet=packet, packet_received_at=0.,
+        packet_received_count=5, phase='AUTO_NAVIGATING', tick_leg=Mock(),
+    )
+    controller = SimpleNamespace(room=room, e=executor, stop=Mock(), send=Mock())
+
+    RoomController.active(controller, 10.)
+
+    controller.stop.assert_not_called()
+    executor.tick_leg.assert_called_once_with(10.)
+
+
 def test_expired_pose_and_no_completion_without_ack(limits):
     from unittest.mock import Mock
     from mission_planner.room_executor import RoomController

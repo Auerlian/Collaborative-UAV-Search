@@ -1,0 +1,108 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Reference Frame: map
+      Cell Size: 1
+      Plane Cell Count: 30
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Room coverage (blue = not seen, green = seen)
+      Enabled: true
+      Topic:
+        Value: /room_mission/coverage
+        Depth: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Hazard rooms and failures (deployed fleet plan)
+      Enabled: true
+      Topic:
+        Value: /room_mission/hazards
+        Depth: 1
+    - Class: rviz_default_plugins/PointCloud2
+      Name: OctoMap cells, coloured by height
+      Enabled: true
+      Topic:
+        Value: /octomap_point_cloud_centers
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Style: Boxes
+      Size (m): 0.2
+      Alpha: 1
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Value Bounds: false
+      Min Value: 0
+      Max Value: 3
+      Use rainbow: true
+      Decay Time: 0
+    - Class: rviz_default_plugins/MarkerArray
+      Name: OctoMap occupied cells (single colour)
+      Enabled: false
+      Topic:
+        Value: /occupied_cells_vis_array
+        Depth: 5
+    - Class: rviz_default_plugins/Path
+      Name: drone1 path
+      Enabled: true
+      Topic:
+        Value: /map/drone1/path
+        Depth: 5
+      Color: 255; 96; 77
+      Line Style: Lines
+      Line Width: 0.05
+    - Class: rviz_default_plugins/Path
+      Name: drone2 path
+      Enabled: true
+      Topic:
+        Value: /map/drone2/path
+        Depth: 5
+      Color: 255; 200; 40
+      Line Style: Lines
+      Line Width: 0.05
+    - Class: rviz_default_plugins/Path
+      Name: drone3 path
+      Enabled: true
+      Topic:
+        Value: /map/drone3/path
+        Depth: 5
+      Color: 200; 90; 255
+      Line Style: Lines
+      Line Width: 0.05
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+  Enabled: true
+  Global Options:
+    Background Color: 32; 34; 38
+    Fixed Frame: map
+    Frame Rate: 15
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+      Hide Inactive Objects: true
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Orbit
+      Distance: 24
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Pitch: 1.35
+      Yaw: 1.5708
+      Near Clip Distance: 0.01
+Window Geometry:
+  Width: 1400
+  Height: 900

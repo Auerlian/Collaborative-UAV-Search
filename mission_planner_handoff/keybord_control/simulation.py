@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -21,7 +22,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.signals import SignalHandlerOptions
 
 from .camera_compat import CameraCompatibilityNode, camera_frame_names
-from .common import LOG_ROOT, RUNTIME_ROOT, sha256_file, utc_now, write_json_atomic
+from .common import LOG_ROOT, PROJECT_ROOT, RUNTIME_ROOT, sha256_file, utc_now, write_json_atomic
 from .supervisor import FlightSupervisor
 
 
@@ -32,9 +33,30 @@ WORLD_CHOICES = {
 }
 
 
+def relocate_model_uris(tree: ET.ElementTree, repo_root: Path = PROJECT_ROOT.parent) -> list[tuple[str, str]]:
+    """Point absolute model paths written by another checkout at this checkout's models/ folder.
+
+    generate_world.py writes local props and targets as absolute paths. A world generated on the lab
+    VM (/mnt/robotics/...) or the Mac and synced to another machine then fails to load in Gazebo
+    ("Parser configurations requested resolved uris ... Failed to load a world"). Paths that exist
+    are left alone. Returns the (old, new) pairs that were changed.
+    """
+    moved = []
+    for uri in tree.iter("uri"):
+        text = (uri.text or "").strip()
+        if not text.startswith("/") or "/models/" not in text or Path(text).exists():
+            continue
+        local = repo_root / "models" / text.rsplit("/models/", 1)[1]
+        if local.exists():
+            uri.text = str(local)
+            moved.append((text, str(local)))
+    return moved
+
+
 def make_world(model_path: Path, count: int, source_world: Path) -> ET.ElementTree:
     """Insert copied drone models into a selected full-furniture world."""
     tree = ET.parse(source_world)
+    relocate_model_uris(tree)
     world = tree.getroot().find("world")
     model = ET.parse(model_path).getroot().find("model")
     if world is None or model is None or model.get("name") != "drone_0":
@@ -149,8 +171,20 @@ def _world_information(selection: str, source: Path, launched: Path) -> dict[str
     if world is None:
         raise ValueError(f"No world element in SDF: {source}")
     seed = 9
+    header_seed = None
+    # Generated SDFs carry their authoritative seed in the provenance header.
+    # A neighboring sidecar can be stale after a world is copied or edited, so
+    # use it only for legacy scenes without that header.
+    try:
+        header = "\n".join(source.read_text(encoding="utf-8").splitlines()[:3])
+        match = re.search(r"<!--\s*generate_world\.py v[^:]+:\s*seed=(\d+)\s+[^>]*-->", header)
+        if match:
+            header_seed = int(match.group(1))
+            seed = header_seed
+    except OSError:
+        pass
     sidecar = source.with_suffix(".json")
-    if sidecar.exists():
+    if sidecar.exists() and header_seed is None:
         try:
             seed = json.loads(sidecar.read_text(encoding="utf-8")).get("seed", seed)
         except (OSError, json.JSONDecodeError):
@@ -173,6 +207,61 @@ def _world_information(selection: str, source: Path, launched: Path) -> dict[str
 def _run_id() -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     return f"run_{stamp}_{uuid.uuid4().hex[:8]}"
+
+
+def _process_table() -> dict[int, tuple[int, str]]:
+    """pid -> (parent pid, start time) from /proc (Linux)."""
+    table = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        table[int(entry.name)] = (int(fields[1]), fields[19])
+    return table
+
+
+def descendants(pid: int) -> list[tuple[int, str]]:
+    """(pid, start time) of every live descendant of pid."""
+    table = _process_table()
+    children: dict[int, list[int]] = {}
+    for child, (parent, _) in table.items():
+        children.setdefault(parent, []).append(child)
+    found, stack = [], list(children.get(pid, []))
+    while stack:
+        child = stack.pop()
+        found.append((child, table[child][1]))
+        stack.extend(children.get(child, []))
+    return found
+
+
+def stop_escaped(snapshot: list[tuple[int, str]], timeout: float = 3.0) -> list[int]:
+    """SIGTERM, then SIGKILL, processes from a descendants() snapshot that are still alive.
+
+    `gz sim` starts its server in its own process group, so killing the launcher's group missed it,
+    and Gazebo Harmonic's server can hang on shutdown ignoring SIGINT/SIGTERM (ThinkBook, 2026-11-23:
+    "gz sim server" left running after Stop, reparented to the container's init). The start time
+    guards against signalling a reused PID. Returns the PIDs that had to be signalled.
+    """
+    def alive() -> list[int]:
+        table = _process_table()
+        return [pid for pid, start in snapshot if pid in table and table[pid][1] == start]
+
+    left = alive()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in left:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and alive():
+            time.sleep(0.1)
+        if not alive():
+            break
+    return left
 
 
 def _terminate_process_group(process: subprocess.Popen[Any], timeout: float = 3.0) -> None:
@@ -222,7 +311,13 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
         if args.world != "generated":
             raise ValueError(f"--scene {scene_selection} cannot be combined with a legacy camera test world")
         source_world = SCENE_WORLD.resolve()
+    elif scene_selection == "generated":
+        if args.world != "generated":
+            raise ValueError("--scene generated requires --world generated (or omit --world)")
+        source_world = (getattr(args, "world_file", None) or WORLD_CHOICES["generated"]).resolve()
     else:
+        if getattr(args, "world_file", None) is not None:
+            raise ValueError("--world-file is only supported with --scene generated")
         source_world = WORLD_CHOICES[args.world].resolve()
     model_path = (RUNTIME_ROOT / "drone.sdf").resolve()
     for path in (source_world, model_path):
@@ -282,6 +377,10 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 from .ma52_scene import prepare_ma52_scene
                 prepared_world, scene_audit = prepare_ma52_scene(Path(folder), args.drones)
                 write_json_atomic(LOG_ROOT / f"{run_id}_ma52_preparation.json", scene_audit)
+            elif scene_selection == "generated":
+                # Generated worlds don't need preparation; use directly
+                prepared_world = source_world
+                scene_audit = {"scene_type": "generated", "world_file": str(source_world)}
             make_world(model_path, args.drones, prepared_world).write(
                 launched_world, encoding="unicode", xml_declaration=True
             )
@@ -290,7 +389,10 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 world_info.update(seed=scene_audit.get("seed"), ma_preparation=scene_audit)
                 shutil.copy2(launched_world, LOG_ROOT / f"{run_id}_{scene_selection}_launched.sdf")
             environment = os.environ.copy()
-            if scene_audit:
+            # For headless operation, use Qt offscreen platform to avoid display requirement
+            if args.no_gui:
+                environment["QT_QPA_PLATFORM"] = "offscreen"
+            if scene_audit and "resource_roots" in scene_audit:
                 environment["GZ_SIM_RESOURCE_PATH"] = os.pathsep.join(scene_audit["resource_roots"] + [environment.get("GZ_SIM_RESOURCE_PATH", "")])
             gazebo_command = ["gz", "sim", "-r"]
             if args.no_gui:
@@ -338,7 +440,7 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 f"ROS_DOMAIN_ID={project_config['ros_domain_id']}, GZ_PARTITION={project_config['gz_partition']}",
                 flush=True,
             )
-            if scene_audit:
+            if scene_audit and "human_count" in scene_audit:
                 print(f"Scene={scene_selection} source={source_world} SHA256={world_info['source_sha256']} "
                       f"loaded={launched_world} SHA256={world_info['launched_file_sha256']} "
                       f"figures={scene_audit['human_count']} furniture_includes={world_info['furniture_include_count']}", flush=True)
@@ -346,6 +448,9 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                     print(f"Generation manifest: seed={world_info['seed']} regions={scene_audit['regions']} "
                           f"furniture_and_objects={scene_audit['reported_furniture_and_objects']} "
                           f"decorations={scene_audit['reported_decorations']}", flush=True)
+            elif scene_audit:
+                print(f"Scene={scene_selection} source={source_world} SHA256={world_info['source_sha256']} "
+                      f"loaded={launched_world} SHA256={world_info['launched_file_sha256']}", flush=True)
             print("Waiting for a stable origin and manual takeoff. Ctrl+C stops this simulation.", flush=True)
             while rclpy.ok() and termination_signal is None:
                 executor.spin_once(timeout_sec=0.05)
@@ -411,11 +516,18 @@ def run_simulation(args: Any, project_config: dict[str, Any]) -> int:
                 except Exception as exc:
                     cleanup_errors.append(f"rclpy.try_shutdown: {exc!r}")
         finally:
+            escaped = [d for process in processes for d in descendants(process.pid)]
             for process in reversed(processes):
                 try:
                     _terminate_process_group(process)
                 except Exception as exc:
                     cleanup_errors.append(f"process_cleanup: {exc!r}")
+            try:
+                forced = stop_escaped(escaped)
+                if forced:
+                    cleanup_errors.append(f"stopped escaped child processes: {forced}")
+            except Exception as exc:
+                cleanup_errors.append(f"escaped_process_cleanup: {exc!r}")
             state.update(
                 {
                     "active": False,

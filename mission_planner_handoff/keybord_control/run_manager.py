@@ -20,8 +20,45 @@ from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
-from .common import LOG_ROOT, PROJECT_ROOT, control_topic
+from .common import LOG_ROOT, PROJECT_ROOT, RUNTIME_ROOT, control_topic, sha256_file
+from .simulation import fixed_camera_information
 from .supervisor import STATUS_QOS
+
+
+def generated_mapping_config(out: Path, world: Path, model: Path = RUNTIME_ROOT / 'drone.sdf') -> Path:
+    """Write the target-mapping config for one generated-world search run.
+
+    The shared target_mapping/config.json describes MA52: its world hash, a level camera and the
+    gazebo_world_debug frame. The mapping node drops every pose from a run whose world or camera
+    differs from its config, so a generated world needs its own hash, the drone's real camera mount
+    and the generated map's frame.
+    """
+    cfg = json.loads((PROJECT_ROOT / 'target_mapping/config.json').read_text(encoding='utf-8'))
+    pose = fixed_camera_information(model)['pose_xyz_rpy']
+    cfg.update(scene='generated', debug_frame='map', world_sha256=sha256_file(world),
+               camera_pose_xyz_rpy=pose, camera_mount_rpy=pose[3:])
+    path = out / 'target_mapping.generated.json'
+    path.write_text(json.dumps(cfg, indent=2) + '\n', encoding='utf-8')
+    return path
+
+
+def generated_rviz_layout(out: Path, world: Path) -> Path:
+    """Copy generated_world.rviz for one run, with the orbit view centred on the drone's spawn.
+
+    The shared layout's focal point is fixed MA52 coordinates, which leaves a generated room in a
+    corner of the view (or off screen). The spawn frame is in the world SDF the launcher verified.
+    """
+    layout = (PROJECT_ROOT / 'target_mapping/rviz/generated_world.rviz').read_text(encoding='utf-8')
+    spawn = ET.parse(world).getroot().find("world/frame[@name='drone_spawn_0']")
+    if spawn is not None and spawn.findtext('pose'):
+        x, y = (float(v) for v in spawn.findtext('pose').split()[:2])
+        focal = re.compile(r'(Focal Point:\n\s+X: )[-\d.]+(\n\s+Y: )[-\d.]+')
+        layout, count = focal.subn(lambda m: f'{m.group(1)}{x:.2f}{m.group(2)}{y:.2f}', layout, count=1)
+        if count != 1:
+            raise ValueError('generated_world.rviz has no orbit focal point to centre')
+    path = out / 'generated_world.rviz'
+    path.write_text(layout, encoding='utf-8')
+    return path
 
 
 def validate_ma52_entities(run_id: str) -> None:
@@ -178,13 +215,16 @@ def run_all(args):
         interrupted = signum
         print('Shutdown requested. Cancelling motion and waiting for a confirmed landing.', flush=True)
 
-    def start(name, command, *, app=True, pass_fds=()):
+    def start(name, command, *, app=True, pass_fds=(), env=None):
         argv = [sys.executable, str(PROJECT_ROOT / 'main.py'), *command] if app else command
         if search:
-            p = search.spawn(name, argv, pass_fds)
+            p = search.spawn(name, argv, pass_fds, env=env)
         else:
             print(f'[run] Starting {name}: {command}', flush=True)
-            p = subprocess.Popen(argv, cwd=PROJECT_ROOT, start_new_session=True)
+            process_env = os.environ.copy()
+            if env:
+                process_env.update(env)
+            p = subprocess.Popen(argv, cwd=PROJECT_ROOT, start_new_session=True, env=process_env)
         children[name] = p
         return p
 
@@ -242,36 +282,61 @@ def run_all(args):
         node = Monitor()
         if search:
             search.preflight(node)
-        sim = start('simulation', ['simulate', '--scene', args.scene, '--drones', '1'])
+        sim_cmd = ['simulate', '--scene', args.scene, '--drones', '1']
+        world_file = search.world_file if search else getattr(args, 'world_file', None)
+        if args.scene == 'generated' and world_file:
+            sim_cmd += ['--world-file', str(Path(world_file).expanduser().resolve())]
+        if args.no_gui:
+            sim_cmd.append('--no-gui')
+        sim = start('simulation', sim_cmd)
         wait_for(sim_ready,120,'/clock, 640×480 RGB, CameraInfo, pose and supervisor from the same run')
         print('[run] /clock, 640×480 RGB, drone_0 pose and supervisor are ready.',flush=True)
         if args.scene=='ma52':
             validate_ma52_entities(node.run_id)
+        elif args.scene=='generated':
+            print('[run] Generated world mode: skipping MA52-specific entity validation.',flush=True)
         if search:
             search.log('SIM_READY',run_id=node.run_id)
+            backend_env = {}
+            if args.scene == 'generated':
+                backend_env['GENERATED_WORLD_PATH'] = str(search.world_file)
+                backend_env['GENERATED_TARGET_MAPPING_CONFIG'] = str(generated_mapping_config(search.out, search.world_file))
+                # The mapping node runs its own detector; give it the run's checkpoint (chameleon by default).
+                backend_env['TARGET_MAPPING_WEIGHTS'] = str(search.weights)
             start('backend',['bash','mission_planner/view.sh','live','--managed-backend',
                              str(search.out/'backend'),str(search.lock.fileno())],
-                  app=False,pass_fds=(search.lock.fileno(),))
+                  app=False,pass_fds=(search.lock.fileno(),), env=backend_env)
             wait_for(search.backend_ready,150,'a live MA52 exposure, 3D map, pose, TF and waypoint executor (see backend/*.log)')
             search.log('PLANNER_READY',run_id=node.run_id,region=search.frame['region_id'],
                        frame=search.frame['frame_id'],stamp_ns=search.frame['stamp_ns'],
                        map_source=search.frame['map_source'],pose_source=search.frame['pose_source'],
                        cmd_publishers=search.owners('/drone_0/cmd_vel'),tf_publishers=search.owners('/tf_static'))
             search.existing_map_readers = {bytes(entry.endpoint_gid) for entry in node.get_subscriptions_info_by_topic('/target_mapping_3d/simulation_map')}
-            start('rviz',['rviz2','-d','target_mapping/rviz/target_mapping_3d.rviz'],app=False)
-        start('keyboard',['keyboard','--drone','0'])
-        wait_for(lambda:node.ready() and node.status.get('keyboard_active'),12,'keyboard heartbeat')
-        cmd = ['capture', '--drone', '0', '--integrated-mouse']
+            if not args.no_gui:
+                layout = (str(generated_rviz_layout(search.out, search.world_file)) if args.scene == 'generated'
+                          else 'target_mapping/rviz/target_mapping_3d.rviz')
+                start('rviz',['rviz2','-d',layout],app=False)
+        if not args.no_gui:
+            start('keyboard',['keyboard','--drone','0'])
+            wait_for(lambda:node.ready() and node.status.get('keyboard_active'),12,'keyboard heartbeat')
+        cmd = ['capture', '--drone', '0']
+        if not args.no_gui:
+            cmd.append('--integrated-mouse')
         if args.detect:
             cmd += ['--detect', '--weights', str(args.weights.expanduser().resolve()), '--conf', str(args.conf),
                     '--imgsz', str(args.imgsz), '--device', args.device, '--detect-fps', str(args.detect_fps)]
         start('capture',cmd)
         if search:
-            wait_for(lambda:search.detecting and node.ready() and search.backend_ready()
-                     and search.rviz_subscribed(),
-                     150,'the RViz map subscription and a completed camera inference (see rviz.log and capture.log)')
+            if not args.no_gui:
+                wait_for(lambda:search.detecting and node.ready() and search.backend_ready()
+                         and search.rviz_subscribed(),
+                         150,'the RViz map subscription and a completed camera inference (see rviz.log and capture.log)')
+            else:
+                wait_for(lambda:search.detecting and node.ready() and search.backend_ready(),
+                         150,'the backend and a completed camera inference (see backend/*.log and capture.log)')
             search.log('MANUAL READY', run_id=node.run_id, message='Focus the camera window. Press T to take off, H to search after hovering and L to land.')
-        print('[run] In the camera window, press M to switch between Q/E and right-drag yaw. Press L to land before exiting.',flush=True)
+        if not args.no_gui:
+            print('[run] In the camera window, press M to switch between Q/E and right-drag yaw. Press L to land before exiting.',flush=True)
         while not interrupted:
             pump()
     except InterruptedError:

@@ -21,6 +21,7 @@ Output, in <output>/targets/:
 Splits use separate seed ranges, so no world (and no near-identical image) is in two of them. Stopping and
 running again carries on where it left off.
 """
+import hashlib
 import json
 import math
 import os
@@ -43,6 +44,10 @@ NOISE_PIXELS = 3  # fewer changed pixels than this count as none
 MIN_PIXELS = 12  # a labelled target shows at least this many pixels
 HIDE_Z = -20.0  # m; a target is moved this far below the floor to render a view without it
 MAX_IDLE_WORLDS = 200  # give up if this many worlds in a row offer nothing still needed
+STALE_FRAMES = 40  # frames to wait for the camera to show a new view before deciding Gazebo is stuck
+HIDE_WAIT_FRAMES = 4  # extra frames to wait when hiding a target changes nothing, before accepting it was hidden
+MAX_FAILED_LOADS = 3  # stop if this many worlds in a row never show a camera image
+MIN_COLOURS = 4  # an image with fewer colours (sampled) is featureless: one plain wall or floor fills the view
 
 
 def add_arguments(parser):
@@ -169,6 +174,32 @@ def rounded_pose(p):
     return round(x, 3), round(y, 3), round(z, 3), round(yaw, 4), round(pitch, 4)
 
 
+def fresh_frame(capture, image, old, frames):
+    """Wait up to frames more frames for an image whose SHA-1 is not in old.
+
+    Returns (image, its bytes, frames waited), or with None for frames waited if every frame matched old: then the
+    image is the last one received.
+    """
+    data = bytes(image.data)
+    for waited in range(frames + 1):
+        if waited:
+            image = capture.next_frame()
+            data = bytes(image.data)
+        if hashlib.sha1(data).digest() not in old:
+            return image, data, waited
+    return image, data, None
+
+
+def colours(data, step=3 * 61):
+    """How many colours a sample of an rgb8 image's pixels has (every 61st pixel; at most 64)."""
+    found = set()
+    for i in range(0, len(data) - 2, step):
+        found.add(data[i:i + 3])
+        if len(found) >= 64:
+            break
+    return len(found)
+
+
 def finish_view(scene, view, args):
     """Set a view's kind and tags from its final labels."""
     if view.labelled:
@@ -231,7 +262,8 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
     """Open the world in Gazebo, take the views and save those that label cleanly. Returns how many were saved."""
     cam = args.camera
     rooms, types, walls, doors, furniture, targets, spawns, decor, _ = scene.world
-    saved = dropped = 0
+    saved = dropped = surplus = blank = late = 0
+    seen = set()  # every image so far in this world: a view showing one of them is a late frame of an old view
     with tempfile.TemporaryDirectory(prefix='capture-targets-') as folder:
         world_path = Path(folder) / 'world.sdf'
         tree = gw.build_sdf(rooms, types, walls, doors, furniture, targets, spawns, decor, scene.settings, cd.WORLD_NAME)
@@ -240,7 +272,18 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
         capture.drain()
         gazebo = capture.world(world_path)
         try:
-            capture.next_frame(timeout=cd.LOAD_TIMEOUT)
+            try:
+                capture.next_frame(timeout=cd.LOAD_TIMEOUT)
+            except RuntimeError:
+                capture.failed_loads = getattr(capture, 'failed_loads', 0) + 1
+                if capture.failed_loads >= MAX_FAILED_LOADS:
+                    raise
+                with open(args.used_seeds, 'a', encoding='utf-8') as f:
+                    f.write(f'{scene.seed}\n')  # so the next pick is another world
+                print(f'  Seed {scene.seed}: Gazebo showed no camera image within {cd.LOAD_TIMEOUT:.0f} s, so this '
+                      'world is skipped.', flush=True)
+                return 0
+            capture.failed_loads = 0
             with open(args.used_seeds, 'a', encoding='utf-8') as f:
                 f.write(f'{scene.seed}\n')  # before any image is saved, so a seed is never reused even after a crash
             for n, view in enumerate(views):
@@ -249,14 +292,31 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
                 image = capture.next_frame(skip=cd.SETTLE_FRAMES)
                 if image.encoding != 'rgb8':
                     raise RuntimeError(f'Expected rgb8 images but got {image.encoding}')
-                full = bytes(image.data)
+                old = seen | {getattr(capture, 'last_view', None)}
+                plain = colours(bytes(image.data)) < MIN_COLOURS
+                # Two views of the same plain wall can match exactly, so for one of those wait only briefly.
+                image, full, waited = fresh_frame(capture, image, old, HIDE_WAIT_FRAMES if plain else STALE_FRAMES)
+                featureless = colours(full) < MIN_COLOURS
+                if waited is None and not featureless:
+                    raise RuntimeError(
+                        f'The camera image did not change after moving to view {n} of seed {scene.seed}, even '
+                        f'after {STALE_FRAMES} more frames, so Gazebo is not showing this world (an old Gazebo '
+                        'may still be running). Stop every capture and Gazebo (pkill -f capture_dataset; '
+                        'pkill -f "gz sim"), then run it again.')
+                late += bool(waited)
+                digest = hashlib.sha1(full).digest()
+                seen.add(digest)
+                capture.last_view = digest
                 unclear = False
                 for t in view.targets:
                     if t.outline is None:
                         continue
                     x, y, z, yaw, pitch = rounded_pose(scene.targets[t.index][1])
                     capture.move_model(f'target_{t.index}', x, y, HIDE_Z, yaw, pitch)
-                    without = bytes(capture.next_frame(skip=cd.SETTLE_FRAMES).data)
+                    hidden = capture.next_frame(skip=cd.SETTLE_FRAMES)
+                    # Unchanged may only mean the frame is late, which would label a visible target as hidden.
+                    _, without, _ = fresh_frame(capture, hidden, {hashlib.sha1(full).digest()}, HIDE_WAIT_FRAMES)
+                    seen.add(hashlib.sha1(without).digest())
                     capture.move_model(f'target_{t.index}', x, y, z, yaw, pitch)
                     t.box, t.pixels = changed_box(full, without, image.step, t.outline, cam)
                     t.labelled = (t.box is not None and t.pixels >= MIN_PIXELS
@@ -267,6 +327,12 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
                     dropped += 1
                     continue
                 finish_view(scene, view, args)
+                if view.kind == 'negative' and featureless:
+                    blank += 1  # a plain wall or floor filling the view teaches nothing
+                    continue
+                if view.kind == 'negative' and not quotas.score(view):
+                    surplus += 1  # aimed at a target that turned out hidden, and no more without one are needed
+                    continue
                 name = f'seed{scene.seed:06d}_{n:02d}'
                 for kind in ('images', 'labels'):
                     (output / kind / split).mkdir(parents=True, exist_ok=True)
@@ -283,6 +349,12 @@ def capture_world(cd, capture, scene, views, args, split, output, quotas):
             cd.stop(gazebo)
     if dropped:
         print(f'  {dropped} image(s) dropped: a target showed too little to label clearly.', flush=True)
+    if surplus:
+        print(f'  {surplus} image(s) without a target not kept: that quota is full.', flush=True)
+    if late:
+        print(f'  {late} view(s) waited for a late camera frame.', flush=True)
+    if blank:
+        print(f'  {blank} image(s) of a plain surface filling the view not kept.', flush=True)
     return saved
 
 
@@ -345,6 +417,40 @@ def write_summary(output, args, all_quotas, worlds):
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
 
 
+def claim_output(output):
+    """Stop two captures writing to one dataset: they would pick the same seeds and overwrite each other's images.
+
+    A file holding this machine's name and process id, removed when the run ends. One left by a crash is taken over.
+    """
+    lock = output / 'capture.pid'
+    host = os.uname().nodename
+    if lock.exists():
+        try:
+            other_host, other_pid = lock.read_text(encoding='utf-8').split()
+            other_pid = int(other_pid)
+        except ValueError:
+            other_host = None  # unreadable, so treat it as left over
+        if other_host is not None and other_host != host:
+            raise SystemExit(f'A capture on {other_host} (process {other_pid}) is writing to {output}. If it is '
+                             f'no longer running, delete {lock} and run again.')
+        if other_host == host and process_running(other_pid):
+            raise SystemExit(f'Another capture (process {other_pid}) is already writing to {output}. Stop it '
+                             f'first (pkill -f capture_dataset) or wait for it to finish. If none is running, '
+                             f'delete {lock}.')
+    lock.write_text(f'{host} {os.getpid()}\n', encoding='utf-8')
+    return lock
+
+
+def process_running(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 def run(args):
     import capture_dataset as cd  # here, as capture_dataset imports this module
     output = args.output / 'targets'
@@ -352,6 +458,7 @@ def run(args):
     capture = None
     if not args.plan_only:
         output.mkdir(parents=True, exist_ok=True)
+        lock = claim_output(output)
         (output / 'dataset.yaml').write_text(
             '# Written by capture_dataset.py targets. Paths are relative to this file.\n'
             'train: images/train\nval: images/val\ntest: images/test\n'
@@ -381,6 +488,8 @@ def run(args):
     finally:
         if capture:
             capture.close()
+        if not args.plan_only:
+            lock.unlink(missing_ok=True)
     for split in args.splits:
         q = all_quotas[split]
         done = 'Would take' if args.plan_only else 'Have'

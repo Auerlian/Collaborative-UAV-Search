@@ -1,0 +1,35 @@
+{
+  "checkpoint": "PX4 plus KISS/GTSAM plus fused map-frame pose, stationary",
+  "date": "2026-11-21",
+  "world_file": "mission_planner_handoff/handoff/evidence/generated_search_4rooms.sdf",
+  "ros_domain_id": 84,
+  "gazebo_partition": "managed by px4_demo/start.py",
+  "px4_command": "python3 px4_demo/start.py --drones 1 --no-gui --world mission_planner_handoff/handoff/evidence/generated_search_4rooms.sdf --px4-dir /mnt/robotics/PX4-Autopilot",
+  "slam_command": "ros2 launch slam_backend slam_stack.launch.py auto_install_deps:=false rviz:=false drone1_spawn:=2.1,2.6,0.06,-3.14159265 px4_local_position_topic:=/fmu/out/vehicle_local_position_v1 require_px4_height:=true",
+  "ground_truth_tf_published": false,
+  "ground_truth_source": "/evaluation/drone_1/ground_truth",
+  "slam_pose_source": "/mission_planner/drone1/slam_pose",
+  "px4_height_source": "/fmu/out/vehicle_local_position_v1",
+  "sample_window": {
+    "fused_slam_poses": 2,
+    "ground_truth_poses": 67,
+    "valid_px4_local_position_samples": 200,
+    "timestamp_matched_pose_pairs": 2,
+    "mean_signed_xyz_error_m": [
+      0.003,
+      0.002,
+      0.036
+    ],
+    "maximum_absolute_xyz_error_m": [
+      0.003,
+      0.002,
+      0.037
+    ],
+    "latest_px4_z_ned_m": 0.026455432,
+    "latest_fused_map_z_m": 0.023207692
+  },
+  "map_cloud_messages_in_sample_window": 0,
+  "result": "With GT TF disabled and PX4 height required, the live PX4 estimator, KISS/GTSAM graph, TF correction, and pose adapter produced map-frame odometry. The small stationary sample matched Gazebo evaluation odometry within 3.7 cm.",
+  "limits": "Only two timestamp-matched poses were captured while disarmed and stationary. No map cloud was observed in this window, and there was no PX4 movement, planner waypoint, detector search, or fleet coordination. This does not validate moving-flight accuracy.",
+  "validation_note": "The versioned topic path is correct for PX4 runtime. Startup UXRCE_DDS_SYNCT configuration was not captured in this historical record; repeat the three-drone Combined fusion gate with the launcher default that disables external agent-clock synchronization in Gazebo lockstep."
+}

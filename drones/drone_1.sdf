@@ -1,0 +1,126 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<sdf version="1.9">
+  <model name="drone_1">
+    <pose>1.500 2.000 0.000 0 0 0.000</pose>
+    <include merge="true">
+      <uri>model://x500_06</uri>
+    </include>
+    <link name="rgbcam_link">
+      <pose relative_to="base_link">0 0 0 0 0 0</pose>
+      <inertial>
+        <mass>0.012</mass>
+        <inertia>
+          <ixx>1e-06</ixx>
+          <iyy>1e-06</iyy>
+          <izz>1e-06</izz>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <sensor name="rgbcam" type="camera">
+        <pose>0.12 0 -0.012 0 0.35 0</pose>
+        <topic>/drone_1/image</topic>
+        <gz_frame_id>drone_1/camera_sensor_frame</gz_frame_id>
+        <update_rate>5</update_rate>
+        <camera>
+          <horizontal_fov>1.2</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>480</height>
+          </image>
+          <clip>
+            <near>0.1</near>
+            <far>30</far>
+          </clip>
+          <camera_info_topic>/drone_1/camera_info</camera_info_topic>
+          <optical_frame_id>drone_1/camera_optical_frame</optical_frame_id>
+        </camera>
+        <always_on>1</always_on>
+      </sensor>
+    </link>
+    <joint name="rgbcam_joint" type="fixed">
+      <parent>base_link</parent>
+      <child>rgbcam_link</child>
+    </joint>
+    <link name="lidar_link">
+      <pose relative_to="base_link">0 0 0.108 0 0 0</pose>
+      <inertial>
+        <mass>0.05</mass>
+        <inertia>
+          <ixx>1e-05</ixx>
+          <iyy>1e-05</iyy>
+          <izz>1e-05</izz>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <visual name="lidar_3d_mast">
+        <pose>0 0 -0.048 0 0 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.0048</radius>
+            <length>0.072</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.150 0.150 0.150 1</ambient>
+          <diffuse>0.150 0.150 0.150 1</diffuse>
+        </material>
+      </visual>
+      <visual name="lidar_3d_visual">
+        <geometry>
+          <cylinder>
+            <radius>0.018</radius>
+            <length>0.024</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.150 0.150 0.150 1</ambient>
+          <diffuse>0.150 0.150 0.150 1</diffuse>
+        </material>
+      </visual>
+      <sensor name="lidar_3d" type="gpu_lidar">
+        <gz_frame_id>drone1/lidar_link</gz_frame_id>
+        <pose>0 0 0 0 0 0</pose>
+        <topic>/drone_1/scan</topic>
+        <update_rate>10</update_rate>
+        <lidar>
+          <scan>
+            <horizontal>
+              <samples>512</samples>
+              <resolution>1</resolution>
+              <min_angle>-3.141593</min_angle>
+              <max_angle>3.141593</max_angle>
+            </horizontal>
+            <vertical>
+              <samples>64</samples>
+              <resolution>1</resolution>
+              <min_angle>-0.785398</min_angle>
+              <max_angle>0.785398</max_angle>
+            </vertical>
+          </scan>
+          <range>
+            <min>0.25</min>
+            <max>15.0</max>
+            <resolution>0.01</resolution>
+          </range>
+        </lidar>
+        <always_on>1</always_on>
+        <visualize>false</visualize>
+      </sensor>
+    </link>
+    <joint name="lidar_joint" type="fixed">
+      <parent>base_link</parent>
+      <child>lidar_link</child>
+    </joint>
+    <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+      <dimensions>3</dimensions>
+      <odom_topic>/drone_1/odom</odom_topic>
+      <odom_publish_frequency>20</odom_publish_frequency>
+      <odom_frame>map</odom_frame>
+      <robot_base_frame>drone_1</robot_base_frame>
+    </plugin>
+  </model>
+</sdf>

@@ -39,6 +39,10 @@ auto_room:
   status_max_age_s: 0.45
   pose_max_age_s: 0.35
   exposure_max_age_s: 2.8
+  # The planner ends the search (DEFERRED) only after this long without a valid exposure. It was 3 s, below
+  # the executor's own input_wait_s, so a brief camera stall on a loaded 4-core laptop ended a search at
+  # 99.4 % coverage (ThinkBook, 2026-11-23); the executor already holds or waits through shorter stalls.
+  exposure_stream_stale_s: 8.0
   settle_s: 0.60
   stable_speed_mps: 0.045
   stable_yaw_rate_radps: 0.055

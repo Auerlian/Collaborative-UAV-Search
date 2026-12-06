@@ -1,0 +1,29 @@
+{
+  "checkpoint": "three per-drone DroneFlight action servers in isolated ROS domain",
+  "result": "passed",
+  "run_mode": "ROS graph smoke only; no PX4, map snapshot, goal, arm command, or flight",
+  "ros_domain": 95,
+  "action_servers": [
+    {
+      "action": "/drone1/target_setpoint_coordinates",
+      "base_frame": "drone1/base_link",
+      "px4_status_topic": "/fmu/out/vehicle_status_v1"
+    },
+    {
+      "action": "/drone2/target_setpoint_coordinates",
+      "base_frame": "drone2/base_link",
+      "px4_status_topic": "/px4_1/fmu/out/vehicle_status_v1"
+    },
+    {
+      "action": "/drone3/target_setpoint_coordinates",
+      "base_frame": "drone3/base_link",
+      "px4_status_topic": "/px4_2/fmu/out/vehicle_status_v1"
+    }
+  ],
+  "logs": {
+    "drone1": "/tmp/combined_nav_drone1.log",
+    "drone2": "/tmp/combined_nav_drone2.log",
+    "drone3": "/tmp/combined_nav_drone3.log"
+  },
+  "note": "All three nodes logged their expected map-to-base frame and PX4 status topic. Processes were stopped after discovery."
+}

@@ -1,0 +1,101 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Reference Frame: map
+      Cell Size: 1
+      Plane Cell Count: 40
+    - Class: rviz_default_plugins/TF
+      Name: TF (map -> odom -> base_link)
+      Enabled: true
+      Show Names: true
+      Marker Scale: 0.6
+    - Class: rviz_default_plugins/PointCloud2
+      Name: SLAM map /map/cloud
+      Enabled: false
+      Topic:
+        Value: /map/cloud
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        Depth: 5
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: AxisColor
+      Axis: Z
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Live scan /drone1/points
+      Enabled: false
+      Topic:
+        Value: /drone1/points
+        Reliability Policy: Best Effort
+        Depth: 5
+      Style: Points
+      Size (Pixels): 1
+      Color Transformer: Intensity
+    - Class: rviz_default_plugins/PointCloud2
+      Name: OctoMap cells, coloured by height
+      Enabled: true
+      Topic:
+        Value: /octomap_point_cloud_centers
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        Depth: 1
+      Style: Boxes
+      Size (m): 0.2
+      Alpha: 1
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Value Bounds: false
+      Min Value: 0
+      Max Value: 3
+      Use rainbow: true
+      Decay Time: 0
+    - Class: rviz_default_plugins/MarkerArray
+      Name: OctoMap occupied cells (single colour)
+      Enabled: false
+      Topic:
+        Value: /occupied_cells_vis_array
+        Depth: 5
+    - Class: rviz_default_plugins/Path
+      Name: Estimated trajectory /map/drone1/path
+      Enabled: true
+      Topic:
+        Value: /map/drone1/path
+        Depth: 5
+      Color: 255; 96; 77
+      Line Style: Lines
+      Line Width: 0.05
+    - Class: rviz_default_plugins/Odometry
+      Name: KISS-ICP odometry /drone1/kiss/odometry
+      Enabled: false
+      Topic:
+        Value: /drone1/kiss/odometry
+        Depth: 5
+  Global Options:
+    Fixed Frame: map
+    Background Color: 255; 255; 255
+    Frame Rate: 30
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 35
+      Focal Point:
+        X: 10
+        Y: 6
+        Z: 0
+      Pitch: 0.9
+      Yaw: 3.9
+    Saved: ~
+Window Geometry:
+  Width: 1280
+  Height: 800

@@ -19,7 +19,25 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WEIGHTS = ROOT / "model_weights/best_optimized.pt"
+# Fine-tuned on the chameleon search target in generated worlds (train_target_detector.py at the repo root).
+CHAMELEON_WEIGHTS = ROOT / "model_weights/chameleon_best.pt"
 DEFAULT_PYTHON = ROOT / ".venv-yolo/bin/python"
+INFERENCE_THREADS = 2
+
+
+def worker_environment(base: dict[str, str]) -> dict[str, str]:
+    """Environment for the inference worker: native thread pools capped at INFERENCE_THREADS.
+
+    torch.set_num_threads(2) alone left OpenMP/OpenCV pools of one thread per core spinning in the
+    worker (ThinkBook i7-1165G7, 2026-11-23: ~560% CPU), which starved Gazebo and the flight
+    supervisor so badly that T arrived 37 s late and was rejected as focused_input_not_fresh.
+    Values the user already set are kept.
+    """
+    env = dict(base)
+    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        env.setdefault(name, str(INFERENCE_THREADS))
+    env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+    return env
 
 
 def draw_detections(image: Any, result: dict[str, Any]) -> Any:
@@ -118,7 +136,7 @@ class LatestFrameDetector:
             digest = hashlib.sha256(weights.read_bytes()).hexdigest()
             with self.lock:
                 self.info["weights_sha256"] = digest
-            env = os.environ.copy()
+            env = worker_environment(os.environ)
             env["YOLO_CONFIG_DIR"] = str(ROOT / ".venv-yolo/ultralytics_config")
             self.process = subprocess.Popen(
                 [str(DEFAULT_PYTHON), "-m", "keybord_control.yolo_detector", "--worker", json.dumps(self.config)],
@@ -205,7 +223,12 @@ def worker(config: dict[str, Any]) -> None:
         import torch
         import ultralytics
         from ultralytics import YOLO
-        torch.set_num_threads(2)
+        torch.set_num_threads(INFERENCE_THREADS)
+        try:
+            import cv2
+            cv2.setNumThreads(1)  # OpenCV's own pool would otherwise take every core
+        except ImportError:
+            pass
         device = config["device"]
         if device == "auto":
             device = "0" if torch.cuda.is_available() else "cpu"
@@ -213,8 +236,8 @@ def worker(config: dict[str, Any]) -> None:
             raise RuntimeError("CUDA was requested but is unavailable in PyTorch. Use --device cpu for CPU inference.")
         model = YOLO(config["weights"])
         names = {int(k): str(v) for k, v in model.names.items()}
-        if model.task != "detect" or names != {0: "game_figure"}:
-            raise RuntimeError(f"Expected single-class detection weights for 0: game_figure. Loaded task={model.task}, classes={names}")
+        if model.task != "detect" or len(names) != 1 or 0 not in names:
+            raise RuntimeError(f"Expected a single-class detection checkpoint with class id 0. Loaded task={model.task}, classes={names}")
         options = dict(imgsz=config["imgsz"], conf=config["conf"], device=device, verbose=False, save=False)
         model.predict(np.zeros((480, 640, 3), dtype=np.uint8), **options)
         if device != "cpu":

@@ -2,9 +2,14 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .venv/
+.venv-yolo/
 build/
 install/
 log/
 generated_world.sdf
 world.sdf
 .control_panel.json
+mission_runs/
+# Captured datasets and YOLO training runs: data, kept out of git
+/dataset/
+/runs/

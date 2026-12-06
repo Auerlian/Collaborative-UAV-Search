@@ -1,0 +1,24 @@
+=== Shared Distributed BO Started 20261128_214558 | target_epochs=20 | seed=42 ===
+Text log : /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_shared_20261128_214558.log
+JSONL log: /home/abdal/IntelRobotics_project/Collaborative-UAV-Search/bo_logs/bo_shared_20261128_214558.jsonl
+[Warm-Start] Loaded 2 in-bounds prior trial(s). Best prior penalty: 12483.800 ({'v_max': 2.3777, 'kr': 2.8029, 'kd': 1.3144, 'kdelta': 5.2769, 'kndrone': 0.64, 'kddrone': 5.8316}). Total target trials set to 22.
+[21:46:09] [ASK] Trial 3/22 -> worker='laptop1' | {'v_max': 2.5169, 'kr': 1.132, 'kd': 2.0814, 'kdelta': 5.2324, 'kndrone': 0.9181, 'kddrone': 1.0499}
+
+[21:58:44] === Trial 3 Finished on 'laptop1' (3/22 done, 755s) | {'v_max': 2.5169, 'kr': 1.132, 'kd': 2.0814, 'kdelta': 5.2324, 'kndrone': 0.9181, 'kddrone': 1.0499} ===
+  [1d] drone1: status=success wps=24/24 time=204.38s clear=0.055 fail=0.0 pen=204.495
+  --- 1-drone stage penalty: 204.495 ---
+  [2d] drone1: status=fail wps=1/6 time=27.00s clear=0.008 fail=2500.0 pen=2527.016 | impact=True(lat=71.7, total=71.9, az=4.3 m/s^2, gyro=3.7 rad/s), flipped=False, roll=0.6deg, pitch=10.6deg, alt=1.47m, nav=14, offboard_lost=0
+  [2d] drone2: status=fail wps=2/20 time=12.70s clear=0.004 fail=9000.0 pen=9012.703 | impact=True(lat=0.7, total=1.3, az=-1.0 m/s^2, gyro=10.1 rad/s), flipped=True, roll=48.0deg, pitch=19.2deg, alt=0.40m, nav=14, offboard_lost=0
+  --- 2-drone stage penalty: 11539.719 ---
+  [3d] drone1: status=fail wps=1/6 time=17.62s clear=0.005 fail=2500.0 pen=2517.634 | impact=True(lat=128.8, total=130.2, az=-19.0 m/s^2, gyro=2.8 rad/s), flipped=False, roll=-1.0deg, pitch=1.5deg, alt=0.48m, nav=14, offboard_lost=0
+  [3d] drone2: status=fail wps=1/10 time=9.26s clear=0.001 fail=4500.0 pen=4509.258 | impact=True(lat=0.7, total=8.2, az=-8.1 m/s^2, gyro=15.2 rad/s), flipped=False, roll=-1.0deg, pitch=0.4deg, alt=1.43m, nav=14, offboard_lost=0
+  [3d] drone3: status=fail wps=6/17 time=54.44s clear=0.210 fail=5500.0 pen=5554.856 | impact=True(lat=80.7, total=154.2, az=-131.4 m/s^2, gyro=10.1 rad/s), flipped=False, roll=2.6deg, pitch=-27.4deg, alt=0.03m, nav=14, offboard_lost=0
+  --- 3-drone stage penalty: 12581.747 ---
+=== Trial 3 Total: 24325.961 | Best So Far: 12483.800 (Trial 1 on 'warm_start:bo_run_20261128_184117.jsonl': {'v_max': 2.3777, 'kr': 2.8029, 'kd': 1.3144, 'kdelta': 5.2769, 'kndrone': 0.64, 'kddrone': 5.8316}) ===
+[21:58:52] [ASK] Trial 4/22 -> worker='laptop1' | {'v_max': 2.6271, 'kr': 3.5, 'kd': 2.0601, 'kdelta': 6.0286, 'kndrone': 0.4759, 'kddrone': 6.0}
+[22:00:04] [ASK] Trial 5/22 -> worker='laptop2' | {'v_max': 2.3295, 'kr': 2.6555, 'kd': 2.033, 'kdelta': 5.2338, 'kndrone': 0.6744, 'kddrone': 5.7975}
+
+=== FINAL DISTRIBUTED BO SUMMARY (3 trials) ===
+Best Trial : #1 (worker: warm_start:bo_run_20261128_184117.jsonl)
+Best Params: {'v_max': 2.3777, 'kr': 2.8029, 'kd': 1.3144, 'kdelta': 5.2769, 'kndrone': 0.64, 'kddrone': 5.8316}
+Min Penalty: 12483.8000

@@ -102,6 +102,8 @@ class RoomSearch:
     def __init__(self, output, run, session, region, grid, launched, now):
         self.run, self.session, self.region = run, session, region
         self.world_sha, self.launched = grid.sha, launched
+        self.frame_id = getattr(grid, 'frame_id', FRAME)
+        self.map_source = getattr(grid, 'map_source', 'sdf_debug')
         self.limits = room_limits(grid.cfg)
         self.start_time, self.started_utc = now, utc_now()
         self.folder = Path(output) / run / session
@@ -201,8 +203,8 @@ class RoomSearch:
         p = self.last
         checked = len(p['checked']) if p else None
         counts = {k:len(v) for k,v in p['remaining'].items()} if p else {}
-        return dict(run_id=self.run, room_session_id=self.session, region_id=self.region, frame_id=FRAME,
-            map_source='sdf_debug', pose_source='gazebo_ground_truth', source_world_sha256=self.world_sha,
+        return dict(run_id=self.run, room_session_id=self.session, region_id=self.region, frame_id=self.frame_id,
+            map_source=self.map_source, pose_source='gazebo_ground_truth', source_world_sha256=self.world_sha,
             input_launched_sha256=self.launched, state=self.state, reason=self.reason, goal=self.goal, start_xyz=self.start_xyz,
             total_room_cells=p and p['total_room_cells'], checked_count=checked, eligible=p and p['eligible'],
             unchecked_count=(p['eligible']-checked) if p else None, coverage=(checked/p['eligible']) if p and p['eligible'] else None,

@@ -61,7 +61,8 @@ class Pilot(Node):
         self.anchor.sendTransform(t)
     self.k=None;self.samples=[];self.path=[];self.tracks={};self.nextid=1;self.last_stamp=None;self.last_image=None;self.latest_pose=None;self.vo=TwoView(cfg);self.seen_manual=set();self.current_run=None
     self.manual_versions={};self.manual_watermarks={};self.manual_epoch_blocked=False;self.human_marker_ids={};self.human_marker_owners={};self.active_human_ids=set()
-    self.detector=LatestFrameDetector(DEFAULT_WEIGHTS,.25,640,'auto',4.0)
+    detector_weights=Path(os.environ.get('TARGET_MAPPING_WEIGHTS', str(DEFAULT_WEIGHTS))).expanduser().resolve()
+    self.detector=LatestFrameDetector(detector_weights,.25,640,'auto',4.0)
     self.create_subscription(Image,cfg['image_topic'],self.image,qos_profile_sensor_data)
     self.create_subscription(CameraInfo,cfg['camera_info_topic'],self.info,qos_profile_sensor_data)
     if mode=='SIM_POSE_DEBUG':self.create_subscription(String,'/manual_control/drone_0/run_info',self.runinfo,STATUS_QOS)
@@ -71,14 +72,24 @@ class Pilot(Node):
     self.vopub=self.create_publisher(String,cfg['vo_topic'],10);self.obspub=self.create_publisher(String,cfg['observation_topic'],10)
     self.coverage_pub=self.create_publisher(String,'/target_mapping/inspection_frame',10)
     self.coverage_epoch=0
+    # Runtime counters make camera/pose/detector/exposure stalls diagnosable
+    # without inferring mapping health from the separate capture GUI process.
+    self.diag={'camera_rx':0,'pose_rx':0,'detector_results':0,'pose_matches':0,
+               'inspection_tx':0,'last_camera_stamp_ns':None,'last_pose_stamp_ns':None,
+               'last_detector_stamp_ns':None,'last_inspection_stamp_ns':None}
     self.pose_stream_id=uuid.uuid4().hex
     self.log=(self.run/'target_observations.csv').open('w',newline='',encoding='utf8');self.writer=csv.DictWriter(self.log,fieldnames=['image_stamp_ns','image_frame_id','pose_source','pose_match','track_id','state','pixel_x','pixel_y','bbox_xyxy','camera_xyz_m','ray_world_unit','method','result_xyz_m','confidence','note']);self.writer.writeheader();self.log.flush()
     self.volog=(self.run/'vo_diagnostic.jsonl').open('w',encoding='utf8');self.timer=self.create_timer(.1,self.tick)
+    self.diag_timer=self.create_timer(2.,self.report_health)
     self.get_logger().info(f'{mode} frame={self.frame}; no motion commands or existing TF edges published; bearing length is display only')
  def runinfo(self,m):
     try:
         info=json.loads(m.data);run=info['run_id'];world=info['world'];camera=world['fixed_camera']
-        if info['pose_source']!='gazebo_ground_truth' or world['source_sha256']!='45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e' or not np.allclose(camera['pose_xyz_rpy'],[.2,0,-.02,0,0,0]):raise ValueError('unexpected scene or camera')
+        expected_sha = self.cfg.get('world_sha256', '45cf09705b165ffbd2c4fabf21e9ff70fa38fdd8aa28203aaa44fc94b1d74c5e')
+        expected_camera = self.cfg.get('camera_pose_xyz_rpy', [.2,0,-.02,0,0,0])
+        if (info['pose_source']!='gazebo_ground_truth' or world['source_sha256']!=expected_sha
+                or not np.allclose(camera['pose_xyz_rpy'], expected_camera, atol=1e-6)):
+            raise ValueError('unexpected scene or camera')
         if self.current_run is not None and run!=self.current_run:
             self.samples.clear();self.tracks.clear();self.path.clear();self.latest_pose=None;self.vo=TwoView(self.cfg);self.detector.reset();self.last_stamp=None;self.seen_manual.clear();self.manual_versions.clear();self.manual_watermarks.clear();self.manual_epoch_blocked=False
         self.current_run=run
@@ -97,6 +108,7 @@ class Pilot(Node):
     if self.mode=='SLAM_POSE' and (m.header.frame_id!=self.cfg['slam_pose_frame'] or m.child_frame_id!=self.cfg['slam_child_frame']):return
     if self.samples and (st < self.samples[-1].stamp_ns-100_000_000 or np.linalg.norm(pos-self.samples[-1].position)>1.0):
         self.get_logger().warning('pose clock reset or >1m jump: clearing pose history, tracks and path');self.samples.clear();self.tracks.clear();self.path.clear();self.vo=TwoView(self.cfg);self.manual_epoch_blocked=True;self.coverage_epoch+=1
+    self.diag['pose_rx']+=1;self.diag['last_pose_stamp_ns']=st
     sample=PoseSample(st,pos,quat,m.header.frame_id,m.child_frame_id,time.monotonic())
     if self.samples and st<=self.samples[-1].stamp_ns:return
     self.samples.append(sample);self.samples=self.samples[-250:];self.latest_pose=sample
@@ -108,7 +120,7 @@ class Pilot(Node):
     if st<=0:return
     if self.last_image is not None and st<self.last_image-100_000_000:
         self.tracks.clear();self.samples.clear();self.path.clear();self.vo=TwoView(self.cfg);self.detector.reset();self.last_stamp=None;self.manual_epoch_blocked=True;self.coverage_epoch+=1
-    self.last_image=st
+    self.last_image=st;self.diag['camera_rx']+=1;self.diag['last_camera_stamp_ns']=st
     try:im=decode_image(m)
     except ValueError as e:self.get_logger().warning(str(e));return
     self.detector.submit(Frame(st,m.header.frame_id,m.width,m.height,im,time.monotonic()))
@@ -126,7 +138,8 @@ class Pilot(Node):
     if snapshot:
         f,result=snapshot
         if f.stamp_ns!=self.last_stamp:
-            self.last_stamp=f.stamp_ns;self.process_frame(f,result)
+            self.last_stamp=f.stamp_ns;self.diag['detector_results']+=1
+            self.diag['last_detector_stamp_ns']=f.stamp_ns;self.process_frame(f,result)
     if self.mode=='VO_DIAGNOSTIC':return
     markers=MarkerArray();clear=Marker();clear.action=Marker.DELETEALL;markers.markers.append(clear)
     now=time.monotonic()
@@ -185,7 +198,9 @@ class Pilot(Node):
     match=match_pose(self.samples,f.stamp_ns,self.cfg['max_pose_delta_s'])
     if match is None or time.monotonic()-f.received_monotonic>2:
         self.record(f,None,None,None,None,'pose unavailable or frame stale');return
-    origin,rot=camera_pose(match.position,match.quaternion,self.cfg['camera_translation_base_m']);now=time.monotonic()
+    self.diag['pose_matches']+=1
+    origin,rot=camera_pose(match.position,match.quaternion,self.cfg['camera_translation_base_m'],
+                           self.cfg.get('camera_mount_rpy',(0.,0.,0.)));now=time.monotonic()
     # Mutual unique, shape-and-world-bearing association. Ambiguity is retained;
     # no metric-distance-only person merge and no geometric depth claim.
     active={i:t for i,t in self.tracks.items() if now-t['received']<=self.cfg['track_timeout_s']}
@@ -215,6 +230,13 @@ class Pilot(Node):
                         tracking_log=str((self.run/'target_observations.csv').resolve()),
                         confirmed_ids=[i for i in frame_tracks if self.tracks[i].get('state')=='CONFIRMED_GEOMETRY'])
         self.coverage_pub.publish(String(data=json.dumps(inspection)))
+        self.diag['inspection_tx']+=1;self.diag['last_inspection_stamp_ns']=f.stamp_ns
+ def report_health(self):
+    detector=self.detector.metrics()
+    self.get_logger().info('MAPPING_HEALTH '+json.dumps({**self.diag,'detector_status':detector['status'],
+        'detector_error':detector['error'],'detector_completed':detector['completed_frames'],
+        'detector_pending':detector['pending_frames'],'inspection_subscribers':self.coverage_pub.get_subscription_count()},
+        separators=(',',':')))
  def record(self,f,match,tid,pix,b,note,origin=None,direction=None,state=None):
     row={'image_stamp_ns':f.stamp_ns,'image_frame_id':f.frame_id,'pose_source':self.mode,'pose_match':json.dumps(match.details) if match else 'unavailable','track_id':tid,'state':state or ('BEARING_ONLY' if tid else 'POSE_UNAVAILABLE'),'pixel_x':pix[0] if pix is not None else '', 'pixel_y':pix[1] if pix is not None else '', 'bbox_xyxy':json.dumps([b[k] for k in ('x1','y1','x2','y2')]) if b else '', 'camera_xyz_m':json.dumps(origin.tolist()) if origin is not None else '', 'ray_world_unit':json.dumps(direction.tolist()) if direction is not None else '', 'method':'bbox_center_bearing_only','result_xyz_m':'','confidence':b['confidence'] if b else '', 'note':note}
     self.writer.writerow(row);self.log.flush();msg=String();msg.data=json.dumps(row);self.obspub.publish(msg)

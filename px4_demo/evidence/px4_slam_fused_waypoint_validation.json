@@ -1,0 +1,74 @@
+{
+  "checkpoint": "PX4 local-position fused SLAM pose during blocked waypoint",
+  "recorded_utc": "2026-11-21T09:00:56.259089+00:00",
+  "world": "mission_planner_handoff/handoff/evidence/generated_search_4rooms.sdf",
+  "drones": 1,
+  "pose_topic": "/mission_planner/drone1/slam_pose",
+  "pose_frame": "map",
+  "translation_source": "PX4 VehicleLocalPosition NED anchored at generated spawn; orientation remains KISS/GTSAM SLAM",
+  "map_origin_xyz_m": [
+    2.1,
+    2.6,
+    0.06
+  ],
+  "goal_map_xyz_m": [
+    1.4,
+    2.6,
+    1.6
+  ],
+  "action": {
+    "accepted": true,
+    "status": 6,
+    "result": "Goal aborted due to being blocked.",
+    "feedback_samples": 29,
+    "last_feedback_map_xyz_m": [
+      1.6017590761184692,
+      1.413442611694336,
+      2.008329153060913
+    ]
+  },
+  "pose_accuracy": {
+    "ground_truth_samples": 238,
+    "fused_pose_samples": 19,
+    "matched_pairs": 19,
+    "closest_stamp_delta_s": 0.004,
+    "mean_signed_error_xyz_m": [
+      0.0017016854813371538,
+      0.025103482570638377,
+      0.02732481699657177
+    ],
+    "max_abs_error_xyz_m": [
+      0.0375962596828896,
+      0.06603152144514102,
+      0.08869175703617996
+    ],
+    "closest_fused_xyz_m": [
+      2.088751055672765,
+      2.6125773753970862,
+      0.056596544981002805
+    ],
+    "closest_ground_truth_xyz_m": [
+      2.10000000010668,
+      2.5999999999999566,
+      -0.013000178647965849
+    ]
+  },
+  "ulog": "/mnt/robotics/PX4-Autopilot/build/px4_sitl_default/rootfs/log/2026-11-21/08_57_31.ulg",
+  "ulog_size_bytes": 23800442,
+  "magnetic_field_failure_final": false,
+  "accepted_land_command_count": 4,
+  "px4_land_detector_final": {
+    "landed": true,
+    "ground_contact": true
+  },
+  "px4_local_ned_last_xyz_m": [
+    0.15837691724300385,
+    0.1316358894109726,
+    0.052374228835105896
+  ],
+  "px4_final_status": {
+    "arming_state": 1,
+    "nav_state": 14,
+    "preflight_check_passed_while_armed": true
+  }
+}

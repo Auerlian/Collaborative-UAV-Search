@@ -1,0 +1,69 @@
+{
+  "source_run": "bo_logs/bo_shared_20261129_020714.jsonl",
+  "world_seed": 7,
+  "completed_trials": 23,
+  "winners_zero_crash_all_stages": [
+    {
+      "rank": 1,
+      "trial": 4,
+      "worker_id": "laptop3",
+      "total_penalty": 593.3005,
+      "stage_penalties": {"1d": 192.660, "2d": 186.709, "3d": 213.932},
+      "params": {
+        "v_max": 1.65,
+        "kr": 1.5,
+        "kd": 1.5,
+        "kdelta": 5.2,
+        "kndrone": 0.12,
+        "kddrone": 1.5
+      }
+    },
+    {
+      "rank": 2,
+      "trial": 26,
+      "worker_id": "laptop2",
+      "total_penalty": 599.111,
+      "stage_penalties": {"1d": 215.307, "2d": 175.464, "3d": 208.339},
+      "params": {
+        "v_max": 1.931,
+        "kr": 1.3804,
+        "kd": 1.7032,
+        "kdelta": 4.1505,
+        "kndrone": 0.2641,
+        "kddrone": 3.4413
+      }
+    }
+  ],
+  "diverse_good_runs": [
+    {
+      "rank": 3,
+      "trial": 11,
+      "worker_id": "laptop1",
+      "total_penalty": 1131.945,
+      "stage_penalties": {"1d": 189.551, "2d": 179.596, "3d": 762.799},
+      "params": {
+        "v_max": 1.9152,
+        "kr": 1.4983,
+        "kd": 1.1603,
+        "kdelta": 3.9651,
+        "kndrone": 0.1206,
+        "kddrone": 2.2598
+      }
+    },
+    {
+      "rank": 4,
+      "trial": 10,
+      "worker_id": "laptop3",
+      "total_penalty": 3122.298,
+      "stage_penalties": {"1d": 208.061, "2d": 212.414, "3d": 2701.823},
+      "params": {
+        "v_max": 1.3143,
+        "kr": 1.4988,
+        "kd": 0.758,
+        "kdelta": 5.3757,
+        "kndrone": 0.1206,
+        "kddrone": 2.3341
+      }
+    }
+  ]
+}

@@ -25,10 +25,16 @@ from .viewpoint_planner import Planner, DecisionLog
 from .waypoint_geometry import Clearance, SOURCE
 
 
+
+def stream_stale(now,last_valid,limit):
+    """True when no valid exposure has arrived for longer than limit seconds (wall clock)."""
+    return now-last_valid>limit
+
 class Inspection(Node):
     def __init__(self,args):
         super().__init__('mission_planner_inspection')
-        m=RegionMap(); self.p=Planner(m);self.layers=Layers(self,m,live=not bool(args.snapshot))
+        world_path = getattr(args, 'world_path', None)
+        m=RegionMap(world_path=world_path); self.p=Planner(m);self.layers=Layers(self,m,live=not bool(args.snapshot))
         self.out=args.out;self.log=None;self.run=None;self.epoch=None;self.last=0.;self.last_stamp=None
         self.active=False;self.launched=None;self.last_valid=0.;self.policy=args.policy;self.last_decision=None
         if args.snapshot:
@@ -69,13 +75,14 @@ class Inspection(Node):
             raise ValueError('replay exposure identity mismatch')
         relative=path.relative_to(folder).as_posix()
         rec=next(r for r in map(json.loads,(folder/'metadata.jsonl').read_text().splitlines()) if r['filename']==relative)
-        origin,rot=camera_pose(valid['position'],valid['quaternion'])
+        camera_pose_fn = getattr(m, 'camera_pose', camera_pose)
+        origin,rot=camera_pose_fn(valid['position'],valid['quaternion'])
         rows=[]
         for i,b in enumerate(rec['yolo']['result']['detections']):
             pixel=[(b['x1']+b['x2'])/2,(b['y1']+b['y2'])/2]
             rows.append(dict(camera_xyz_m=json.dumps(origin.tolist()),track_id=f"frame-{i+1}",
                              ray_world_unit=json.dumps(ray(pixel,m.k,rot).tolist())))
-        array=recorded_markers(FRAME,rows)
+        array=recorded_markers(getattr(m, 'frame_id', FRAME),rows)
         pub=self.create_publisher(MarkerArray,'/target_mapping/markers',10)
         def publish():
             for marker in array.markers:
@@ -87,7 +94,8 @@ class Inspection(Node):
     def pause(self,reason):
         eligible=int(self.p.m.free.sum())
         decision=dict(selected=None,state='DEFERRED',coverage=float(self.p.obs.checked.sum()/max(1,eligible)),
-                      frame_id='gazebo_world_debug',map_source='sdf_debug',region_id=self.p.m.region,
+                      frame_id=getattr(self.p.m, 'frame_id', FRAME),
+                      map_source=getattr(self.p.m, 'map_source', 'sdf_debug'),region_id=self.p.m.region,
                       run_id=self.run,source_world_sha256=self.p.m.sha,reason=reason)
         self.p.obs.occluded.fill(False)
         self.layers.display(self.p.obs,decision,'LIVE '+reason)
@@ -220,7 +228,8 @@ class Inspection(Node):
             write_json_atomic(self.out/'last_observation_snapshot.json',snapshot(self.p,{**d,'source':f['source']}))
 
     def watchdog(self):
-        if self.active and time.monotonic()-self.last_valid>3.:
+        if self.active and stream_stale(time.monotonic(),self.last_valid,
+                                         self.p.m.cfg['auto_room'].get('exposure_stream_stale_s',8.)):
             self.pause('EXPOSURE STREAM STALE')
 
     def close(self):

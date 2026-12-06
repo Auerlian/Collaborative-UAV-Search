@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import random
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -292,10 +293,16 @@ class Capture:
         from sensor_msgs.msg import Image
         self.frames = 0
         self.latest = None
-        self.node.create_subscription(Image, CAMERA_TOPIC, self.on_image, 10)
+        # A ROS topic of this capture's own. GZ_PARTITION keeps each capture's Gazebo apart, but ROS topics are
+        # shared by every process on the machine: on the plain camera topic, a capture also receives the images of
+        # any other capture, or of a camera bridge left running, and saves another world's view under its labels.
+        self.topic = f'/capture_dataset_{os.getpid()}/image'
+        self.node.create_subscription(Image, self.topic, self.on_image, 10)
         self.bridge = subprocess.Popen(
-            ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge',
-             f'{CAMERA_TOPIC}@sensor_msgs/msg/Image[gz.msgs.Image'], env=env, stdout=subprocess.DEVNULL)
+            ['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge', f'{CAMERA_TOPIC}@sensor_msgs/msg/Image[gz.msgs.Image',
+             '--ros-args', '-r', f'{CAMERA_TOPIC}:={self.topic}'],
+            env=env, stdout=subprocess.DEVNULL, start_new_session=True)
+        self.bridge.own_group = True  # so stop() also ends the bridge that `ros2 run` starts
 
     def on_image(self, message):
         self.frames += 1
@@ -334,23 +341,62 @@ class Capture:
 
     def world(self, world_path):
         engine = ['--render-engine', self.render_engine] if self.render_engine else []
-        return subprocess.Popen(['gz', 'sim', '-s', '-r'] + engine + [str(world_path)], env=self.env)
+        # Its own process group, so stop() also ends the simulation server that `gz sim` starts. Otherwise a
+        # server can outlive it (often after a crash on shutdown) and keep publishing the old world's camera.
+        gazebo = subprocess.Popen(['gz', 'sim', '-s', '-r'] + engine + [str(world_path)], env=self.env,
+                                  start_new_session=True)
+        gazebo.own_group = True
+        return gazebo
 
     def close(self):
-        self.bridge.terminate()
         stop(self.bridge)
         self.node.destroy_node()
         self.rclpy.shutdown()
 
 
 def stop(process):
-    if process.poll() is None:
-        process.terminate()
+    """End a process, and every process in its group if it was started leading one (Gazebo, see Capture.world).
+
+    The group is ended even when its leader has already exited, as the server it started may still be running.
+    """
+    group = getattr(process, 'own_group', False)
+
+    def signal_all(sig):
+        try:
+            if group:
+                os.killpg(process.pid, sig)
+            elif process.poll() is None:
+                process.send_signal(sig)
+        except ProcessLookupError:
+            pass
+
+    signal_all(signal.SIGTERM)
     try:
         process.wait(timeout=8)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
+        pass
+    if group:
+        # The leader may have exited while the server it started is still shutting down, or stuck in a crash.
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and group_alive(process.pid):
+            time.sleep(0.2)
+    signal_all(signal.SIGKILL)
+    process.wait()
+    deadline = time.monotonic() + 5
+    while group and time.monotonic() < deadline and group_alive(process.pid):
+        time.sleep(0.05)  # killed processes can take a moment to go, and the next world must not meet them
+    if group and group_alive(process.pid):
+        raise RuntimeError(f'Gazebo (process group {process.pid}) would not stop. End it with: pkill -f "gz sim"')
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 def capture_world(capture, seed, world, shots, camera, used_seeds_path, split, mode, output):

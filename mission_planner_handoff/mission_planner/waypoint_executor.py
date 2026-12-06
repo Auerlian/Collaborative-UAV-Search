@@ -73,6 +73,7 @@ class Executor(Node):
         self.grid=RegionMap()
         self.clearance=Clearance(self.grid)
         self.run=self.launched=self.pose=self.packet=self.task=self.last_id=None
+        self.packet_received_at=None;self.packet_received_count=0
         self.status={}
         self.status_time=self.pose_time=0.
         self.request=self.create_publisher(String,PREFIX+'auto_request',5)
@@ -102,6 +103,7 @@ class Executor(Node):
 
     def on_view(self,msg):
         self.packet=json.loads(msg.data)
+        self.packet_received_at=time.monotonic();self.packet_received_count+=1
 
     def on_pose(self,msg):
         if (msg.header.frame_id,msg.child_frame_id)!=('map','drone_0'):
@@ -150,8 +152,11 @@ class Executor(Node):
 
     def start(self,token,now,room_goal=None):
         self.last_id=token
-        self.task=dict(run_id=self.run,task_id=token,region_id=self.grid.region,frame_id=FRAME,
-                       pose_source='gazebo_ground_truth',mode='SDF_DEBUG',started=now)
+        self.task=dict(run_id=self.run,task_id=token,region_id=self.grid.region,
+                       frame_id=getattr(self.grid, 'frame_id', FRAME),
+                       map_source=getattr(self.grid, 'map_source', 'sdf_debug'),
+                       pose_source='gazebo_ground_truth',
+                       mode=getattr(self.grid, 'map_source', 'sdf_debug').upper(),started=now)
         self.before=self.latest=self.settled_stamp=self.arrival_capture=None
         self.stable_since=None
         self.trajectory=[]

@@ -1,0 +1,18 @@
+{
+  "checkpoint": "px4_gazebo_clock_alignment_without_uxrce_external_sync",
+  "date": "2026-11-21",
+  "px4_commit": "d6f12ad",
+  "world": "mission_planner_handoff/current_others/runtime_project/world.sdf",
+  "command": "PX4_PARAM_UXRCE_DDS_SYNCT=0 python3 px4_demo/start.py --drones 1 --no-gui --world mission_planner_handoff/current_others/runtime_project/world.sdf --px4-dir /mnt/robotics/PX4-Autopilot",
+  "observed_parameter_log": "UXRCE_DDS_SYNCT: curr: 1 -> new: 0",
+  "probe_window_s": 3,
+  "vehicle_local_position_messages": 65,
+  "last_sample": {
+    "px4_timestamp_us": 56592000,
+    "ros_clock_ns": 56608000000,
+    "px4_timestamp_minus_ros_clock_s": -0.016
+  },
+  "result": "PX4 local-position messages and PX4 HRT timestamps were live; the last PX4 timestamp was 16 ms behind Gazebo ROS /clock in the sample window.",
+  "limits": "Single-drone stationary SITL timestamp comparison only. It does not validate moving-flight timestamps or navigation.",
+  "cleanup": "SITL and agent were stopped; unrelated Gazebo PID 80731 was left untouched."
+}

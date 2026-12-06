@@ -1,6 +1,10 @@
 float32 x
 float32 y
 float32 z
+float32 yaw 0.0
+bool use_yaw false
+bool direct false
+float32 max_speed 0.0
 ---
 string result
 ---

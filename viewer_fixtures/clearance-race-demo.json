@@ -1,0 +1,2987 @@
+{
+  "format": "uav-clearance-race-v1",
+  "seed": 7,
+  "scenario": "blocked",
+  "development": [
+    "nominal",
+    "blocked",
+    "late-sighting",
+    "offline"
+  ],
+  "history": [
+    {
+      "generation": 0,
+      "leader": "Generation 0 \u00b7 candidate 3",
+      "cleared": 4,
+      "mean_clear_s": 14,
+      "evaluated": 6
+    },
+    {
+      "generation": 1,
+      "leader": "Generation 0 \u00b7 candidate 3",
+      "cleared": 4,
+      "mean_clear_s": 14,
+      "evaluated": 7
+    },
+    {
+      "generation": 2,
+      "leader": "Generation 0 \u00b7 candidate 3",
+      "cleared": 4,
+      "mean_clear_s": 14,
+      "evaluated": 7
+    },
+    {
+      "generation": 3,
+      "leader": "Generation 3 \u00b7 candidate 5",
+      "cleared": 4,
+      "mean_clear_s": 13.5,
+      "evaluated": 9
+    },
+    {
+      "generation": 4,
+      "leader": "Generation 4 \u00b7 candidate 3",
+      "cleared": 4,
+      "mean_clear_s": 12.75,
+      "evaluated": 11
+    },
+    {
+      "generation": 5,
+      "leader": "Generation 4 \u00b7 candidate 3",
+      "cleared": 4,
+      "mean_clear_s": 12.75,
+      "evaluated": 11
+    }
+  ],
+  "leaderboard": [
+    {
+      "strategy": {
+        "name": "Generation 4 \u00b7 candidate 3",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 4,
+        "nearest_task_first": true
+      },
+      "cleared": 4,
+      "mean_clear_s": 12.75
+    },
+    {
+      "strategy": {
+        "name": "Generation 3 \u00b7 candidate 5",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 3,
+        "nearest_task_first": true
+      },
+      "cleared": 4,
+      "mean_clear_s": 13.5
+    },
+    {
+      "strategy": {
+        "name": "Generation 0 \u00b7 candidate 3",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 2,
+        "nearest_task_first": true
+      },
+      "cleared": 4,
+      "mean_clear_s": 14
+    },
+    {
+      "strategy": {
+        "name": "Dynamic baseline",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 2,
+        "nearest_task_first": false
+      },
+      "cleared": 4,
+      "mean_clear_s": 14.25
+    },
+    {
+      "strategy": {
+        "name": "Generation 0 \u00b7 candidate 5",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 4,
+        "nearest_task_first": false
+      },
+      "cleared": 4,
+      "mean_clear_s": 14.75
+    },
+    {
+      "strategy": {
+        "name": "Generation 3 \u00b7 candidate 4",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 3,
+        "nearest_task_first": false
+      },
+      "cleared": 4,
+      "mean_clear_s": 15
+    },
+    {
+      "strategy": {
+        "name": "Generation 1 \u00b7 candidate 6",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 1,
+        "nearest_task_first": true
+      },
+      "cleared": 4,
+      "mean_clear_s": 15.25
+    },
+    {
+      "strategy": {
+        "name": "Generation 0 \u00b7 candidate 4",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 1,
+        "nearest_task_first": false
+      },
+      "cleared": 4,
+      "mean_clear_s": 15.5
+    },
+    {
+      "strategy": {
+        "name": "Fixed Finder",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": true,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 2,
+        "nearest_task_first": false
+      },
+      "cleared": 4,
+      "mean_clear_s": 20.25
+    },
+    {
+      "strategy": {
+        "name": "Generation 0 \u00b7 candidate 6",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": true,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 2,
+        "nearest_task_first": true
+      },
+      "cleared": 4,
+      "mean_clear_s": 20.25
+    },
+    {
+      "strategy": {
+        "name": "Generation 4 \u00b7 candidate 5",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": true,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 3,
+        "nearest_task_first": true
+      },
+      "cleared": 4,
+      "mean_clear_s": 20.25
+    }
+  ],
+  "winner": {
+    "name": "Generation 4 \u00b7 candidate 3",
+    "cluster_size": 0,
+    "cluster_cost": 1,
+    "fixed_finder": false,
+    "defer_inspection_for_verification": false,
+    "inspection_backlog": 4,
+    "nearest_task_first": true
+  },
+  "lanes": [
+    {
+      "strategy": {
+        "name": "Dynamic baseline",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 2,
+        "nearest_task_first": false
+      },
+      "result": {
+        "scenario": "blocked",
+        "outcome": "completed",
+        "clear_s": 15,
+        "inspected": 4,
+        "required": 4,
+        "unresolved": []
+      },
+      "events": [
+        {
+          "time_s": 0,
+          "event": "mission_started",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "map": "phase-1-rooms",
+          "map_revision": 1,
+          "rooms": {
+            "base": [
+              "gallery",
+              "junction",
+              "workshop"
+            ],
+            "gallery": [
+              "base",
+              "alcove"
+            ],
+            "junction": [
+              "base",
+              "alcove"
+            ],
+            "workshop": [
+              "base"
+            ],
+            "alcove": [
+              "gallery",
+              "junction"
+            ]
+          },
+          "uavs": [
+            "uav-1",
+            "uav-2",
+            "uav-3"
+          ],
+          "objective": "clear-space",
+          "required_rooms": [
+            "alcove",
+            "gallery",
+            "junction",
+            "workshop"
+          ],
+          "points": {
+            "base": [
+              0,
+              0
+            ],
+            "gallery": [
+              2,
+              2
+            ],
+            "junction": [
+              4,
+              0
+            ],
+            "workshop": [
+              0,
+              3
+            ],
+            "alcove": [
+              4,
+              3
+            ]
+          },
+          "strategy": "Dynamic baseline",
+          "scenario": "blocked"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-1",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-2",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-3",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "gallery",
+          "travel_cost": 1,
+          "path": [
+            "base",
+            "gallery"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 0,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "frontier-junction",
+          "attempt": "attempt-2",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "junction",
+          "travel_cost": 1,
+          "path": [
+            "base",
+            "junction"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 0,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-3",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "workshop",
+          "travel_cost": 1,
+          "path": [
+            "base",
+            "workshop"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 1,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 1,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 1,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 2,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 2,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 2,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 3,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-1",
+          "evidence": "frontier_done:frontier-gallery:1",
+          "captured_at": 3
+        },
+        {
+          "time_s": 3,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 3,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction",
+          "attempt": "attempt-2",
+          "evidence": "frontier_done:frontier-junction:1",
+          "captured_at": 3
+        },
+        {
+          "time_s": 3,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 3,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop",
+          "attempt": "attempt-3",
+          "evidence": "frontier_done:frontier-workshop:1",
+          "captured_at": 3
+        },
+        {
+          "time_s": 3,
+          "event": "sighting_reported",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "source": "uav-1",
+          "captured_at": 3,
+          "viewpoint": "gallery",
+          "evidence": "mock-sighting:attempt-1",
+          "priority": "verification"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-4",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 1,
+          "path": [
+            "junction",
+            "alcove"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 3,
+          "event": "sighting_handed_off",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "source": "uav-1",
+          "finder": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-4",
+          "verification_view": "alcove",
+          "evidence": "mock-sighting:attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "inspect-gallery",
+          "attempt": "attempt-5",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "gallery",
+          "travel_cost": 1,
+          "path": [
+            "gallery"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "task": "inspect-junction",
+          "attempt": "attempt-6",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "junction",
+          "travel_cost": 2,
+          "path": [
+            "workshop",
+            "base",
+            "junction"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 4,
+          "event": "risk_opened",
+          "run": "phase-1-search",
+          "risk": "mock-mapping:world:alcove|junction",
+          "edge": [
+            "junction",
+            "alcove"
+          ],
+          "reason": "blocked doorway",
+          "evidence": "observation:mock-mapping:world:alcove|junction:4",
+          "constraint": "keep-out:mock-mapping:world:alcove|junction"
+        },
+        {
+          "time_s": 4,
+          "event": "route_invalidated",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "attempt": "attempt-4",
+          "path": [
+            "junction",
+            "alcove"
+          ],
+          "reason": "route restricted"
+        },
+        {
+          "time_s": 4,
+          "event": "cancellation_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-4"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_cancelled",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-4"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-gallery",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "inspect-junction",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 4,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-7",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": true,
+          "destination": "alcove",
+          "travel_cost": 3,
+          "path": [
+            "junction",
+            "base",
+            "gallery",
+            "alcove"
+          ],
+          "speed_cap": 0.2
+        },
+        {
+          "time_s": 4,
+          "event": "sighting_handed_off",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "source": "uav-1",
+          "finder": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-7",
+          "verification_view": "alcove",
+          "evidence": "mock-sighting:attempt-1"
+        },
+        {
+          "time_s": 5,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-gallery",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 5,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "inspect-junction",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 5,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": true,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 5,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction"
+        },
+        {
+          "time_s": 6,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 6,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-gallery",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 6,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 6,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": true,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 6,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop"
+        },
+        {
+          "time_s": 6,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "inspect-workshop",
+          "attempt": "attempt-8",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "workshop",
+          "travel_cost": 2,
+          "path": [
+            "gallery",
+            "base",
+            "workshop"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 7,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "junction",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 7,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "inspect-junction",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 7,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "junction",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 7,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 7,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "task": "frontier-alcove",
+          "attempt": "attempt-9",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 3,
+          "path": [
+            "junction",
+            "base",
+            "gallery",
+            "alcove"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 8,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 8,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-alcove",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 9,
+          "event": "risk_cleared",
+          "run": "phase-1-search",
+          "risk": "mock-mapping:world:alcove|junction",
+          "edge": [
+            "junction",
+            "alcove"
+          ],
+          "reason": "clearance observation"
+        },
+        {
+          "time_s": 9,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "alcove",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 9,
+          "event": "verification_observed",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "candidate": "target-1",
+          "attempt": "attempt-7",
+          "view": "alcove",
+          "confirmed": true,
+          "evidence": [
+            "views_done:verify-target-1:1",
+            "target_verified:verify-target-1:1"
+          ]
+        },
+        {
+          "time_s": 9,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": true,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 9,
+          "event": "target_verified",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "uav": "uav-2",
+          "source": "uav-1",
+          "attempt": "attempt-7",
+          "evidence": "target_verified:verify-target-1:1"
+        },
+        {
+          "time_s": 9,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-alcove",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 10,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 10,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 10,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 12,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "alcove",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 12,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-alcove",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 12,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "alcove",
+          "attempt": "attempt-9",
+          "evidence": "frontier_done:frontier-alcove:1",
+          "captured_at": 12
+        },
+        {
+          "time_s": 12,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "alcove"
+        },
+        {
+          "time_s": 12,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "inspect-alcove",
+          "attempt": "attempt-10",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 1,
+          "path": [
+            "alcove"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 13,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-alcove",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 14,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-alcove",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 15,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "alcove",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 15,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-alcove",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 15,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "alcove",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 15,
+          "event": "space_cleared",
+          "run": "phase-1-search",
+          "rooms": [
+            "alcove",
+            "gallery",
+            "junction",
+            "workshop"
+          ],
+          "target": "target-1"
+        },
+        {
+          "time_s": 15,
+          "event": "mission_complete_requested",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "target": "target-1"
+        },
+        {
+          "time_s": 16,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-1",
+          "room": "workshop"
+        },
+        {
+          "time_s": 16,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-2",
+          "room": "alcove"
+        },
+        {
+          "time_s": 16,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-3",
+          "room": "alcove"
+        },
+        {
+          "time_s": 16,
+          "event": "mission_completed",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "target": "target-1",
+          "unresolved": [],
+          "recovered": [],
+          "incidents": {}
+        }
+      ]
+    },
+    {
+      "strategy": {
+        "name": "Fixed Finder",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": true,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 2,
+        "nearest_task_first": false
+      },
+      "result": {
+        "scenario": "blocked",
+        "outcome": "completed",
+        "clear_s": 21,
+        "inspected": 4,
+        "required": 4,
+        "unresolved": []
+      },
+      "events": [
+        {
+          "time_s": 0,
+          "event": "mission_started",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "map": "phase-1-rooms",
+          "map_revision": 1,
+          "rooms": {
+            "base": [
+              "gallery",
+              "junction",
+              "workshop"
+            ],
+            "gallery": [
+              "base",
+              "alcove"
+            ],
+            "junction": [
+              "base",
+              "alcove"
+            ],
+            "workshop": [
+              "base"
+            ],
+            "alcove": [
+              "gallery",
+              "junction"
+            ]
+          },
+          "uavs": [
+            "uav-1",
+            "uav-2",
+            "uav-3"
+          ],
+          "objective": "clear-space",
+          "required_rooms": [
+            "alcove",
+            "gallery",
+            "junction",
+            "workshop"
+          ],
+          "points": {
+            "base": [
+              0,
+              0
+            ],
+            "gallery": [
+              2,
+              2
+            ],
+            "junction": [
+              4,
+              0
+            ],
+            "workshop": [
+              0,
+              3
+            ],
+            "alcove": [
+              4,
+              3
+            ]
+          },
+          "strategy": "Fixed Finder",
+          "scenario": "blocked"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-1",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-2",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-3",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "gallery",
+          "travel_cost": 1,
+          "path": [
+            "base",
+            "gallery"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 0,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "task": "frontier-junction",
+          "attempt": "attempt-2",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "junction",
+          "travel_cost": 1,
+          "path": [
+            "base",
+            "junction"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 1,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 1,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 2,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 2,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 3,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-1",
+          "evidence": "frontier_done:frontier-gallery:1",
+          "captured_at": 3
+        },
+        {
+          "time_s": 3,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 3,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "junction",
+          "attempt": "attempt-2",
+          "evidence": "frontier_done:frontier-junction:1",
+          "captured_at": 3
+        },
+        {
+          "time_s": 3,
+          "event": "sighting_reported",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "source": "uav-1",
+          "captured_at": 3,
+          "viewpoint": "gallery",
+          "evidence": "mock-sighting:attempt-1",
+          "priority": "verification"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-3",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 2,
+          "path": [
+            "base",
+            "gallery",
+            "alcove"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 3,
+          "event": "sighting_handed_off",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "source": "uav-1",
+          "finder": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-3",
+          "verification_view": "alcove",
+          "evidence": "mock-sighting:attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "frontier-alcove",
+          "attempt": "attempt-4",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 1,
+          "path": [
+            "gallery",
+            "alcove"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-5",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "workshop",
+          "travel_cost": 2,
+          "path": [
+            "junction",
+            "base",
+            "workshop"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 4,
+          "event": "risk_opened",
+          "run": "phase-1-search",
+          "risk": "mock-mapping:world:alcove|junction",
+          "edge": [
+            "junction",
+            "alcove"
+          ],
+          "reason": "blocked doorway",
+          "evidence": "observation:mock-mapping:world:alcove|junction:4",
+          "constraint": "keep-out:mock-mapping:world:alcove|junction"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-alcove",
+          "attempt": "attempt-4"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 4,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery"
+        },
+        {
+          "time_s": 5,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 5,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-alcove",
+          "attempt": "attempt-4"
+        },
+        {
+          "time_s": 5,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 5,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "junction"
+        },
+        {
+          "time_s": 6,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "alcove",
+          "attempt": "attempt-4"
+        },
+        {
+          "time_s": 6,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-alcove",
+          "attempt": "attempt-4"
+        },
+        {
+          "time_s": 6,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "alcove",
+          "attempt": "attempt-4",
+          "evidence": "frontier_done:frontier-alcove:1",
+          "captured_at": 6
+        },
+        {
+          "time_s": 6,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "alcove"
+        },
+        {
+          "time_s": 7,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "alcove",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 7,
+          "event": "verification_observed",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "candidate": "target-1",
+          "attempt": "attempt-3",
+          "view": "alcove",
+          "confirmed": true,
+          "evidence": [
+            "views_done:verify-target-1:1",
+            "target_verified:verify-target-1:1"
+          ]
+        },
+        {
+          "time_s": 7,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 7,
+          "event": "target_verified",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "uav": "uav-2",
+          "source": "uav-1",
+          "attempt": "attempt-3",
+          "evidence": "target_verified:verify-target-1:1"
+        },
+        {
+          "time_s": 7,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 7,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 7,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop",
+          "attempt": "attempt-5",
+          "evidence": "frontier_done:frontier-workshop:1",
+          "captured_at": 7
+        },
+        {
+          "time_s": 7,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop"
+        },
+        {
+          "time_s": 7,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "inspect-alcove",
+          "attempt": "attempt-6",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 1,
+          "path": [
+            "alcove"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 8,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-alcove",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 9,
+          "event": "risk_cleared",
+          "run": "phase-1-search",
+          "risk": "mock-mapping:world:alcove|junction",
+          "edge": [
+            "junction",
+            "alcove"
+          ],
+          "reason": "clearance observation"
+        },
+        {
+          "time_s": 9,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-alcove",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 10,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "alcove",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 10,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-alcove",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 10,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "alcove",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 10,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "inspect-gallery",
+          "attempt": "attempt-7",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "gallery",
+          "travel_cost": 1,
+          "path": [
+            "alcove",
+            "gallery"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 11,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-gallery",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 12,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-gallery",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 13,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "gallery",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 13,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-gallery",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 13,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "gallery",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 13,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "inspect-junction",
+          "attempt": "attempt-8",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "junction",
+          "travel_cost": 2,
+          "path": [
+            "gallery",
+            "base",
+            "junction"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 14,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-junction",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 15,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-junction",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 17,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 17,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-junction",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 17,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 17,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "inspect-workshop",
+          "attempt": "attempt-9",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "workshop",
+          "travel_cost": 2,
+          "path": [
+            "junction",
+            "base",
+            "workshop"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 18,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-workshop",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 19,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-workshop",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 21,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "workshop",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 21,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-workshop",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 21,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "workshop",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 21,
+          "event": "space_cleared",
+          "run": "phase-1-search",
+          "rooms": [
+            "alcove",
+            "gallery",
+            "junction",
+            "workshop"
+          ],
+          "target": "target-1"
+        },
+        {
+          "time_s": 21,
+          "event": "mission_complete_requested",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "target": "target-1"
+        },
+        {
+          "time_s": 22,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-1",
+          "room": "alcove"
+        },
+        {
+          "time_s": 22,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-2",
+          "room": "workshop"
+        },
+        {
+          "time_s": 22,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-3",
+          "room": "workshop"
+        },
+        {
+          "time_s": 22,
+          "event": "mission_completed",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "target": "target-1",
+          "unresolved": [],
+          "recovered": [],
+          "incidents": {}
+        }
+      ]
+    },
+    {
+      "strategy": {
+        "name": "Generation 4 \u00b7 candidate 3",
+        "cluster_size": 0,
+        "cluster_cost": 1,
+        "fixed_finder": false,
+        "defer_inspection_for_verification": false,
+        "inspection_backlog": 4,
+        "nearest_task_first": true
+      },
+      "result": {
+        "scenario": "blocked",
+        "outcome": "completed",
+        "clear_s": 12,
+        "inspected": 4,
+        "required": 4,
+        "unresolved": []
+      },
+      "events": [
+        {
+          "time_s": 0,
+          "event": "mission_started",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "map": "phase-1-rooms",
+          "map_revision": 1,
+          "rooms": {
+            "base": [
+              "gallery",
+              "junction",
+              "workshop"
+            ],
+            "gallery": [
+              "base",
+              "alcove"
+            ],
+            "junction": [
+              "base",
+              "alcove"
+            ],
+            "workshop": [
+              "base"
+            ],
+            "alcove": [
+              "gallery",
+              "junction"
+            ]
+          },
+          "uavs": [
+            "uav-1",
+            "uav-2",
+            "uav-3"
+          ],
+          "objective": "clear-space",
+          "required_rooms": [
+            "alcove",
+            "gallery",
+            "junction",
+            "workshop"
+          ],
+          "points": {
+            "base": [
+              0,
+              0
+            ],
+            "gallery": [
+              2,
+              2
+            ],
+            "junction": [
+              4,
+              0
+            ],
+            "workshop": [
+              0,
+              3
+            ],
+            "alcove": [
+              4,
+              3
+            ]
+          },
+          "strategy": "Generation 4 \u00b7 candidate 3",
+          "scenario": "blocked"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-1",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-2",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "mission_start_acknowledged",
+          "run": "phase-1-search",
+          "command": "start-1",
+          "uav": "uav-3",
+          "room": "base"
+        },
+        {
+          "time_s": 0,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "gallery",
+          "travel_cost": 1,
+          "path": [
+            "base",
+            "gallery"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 0,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "frontier-junction",
+          "attempt": "attempt-2",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "junction",
+          "travel_cost": 1,
+          "path": [
+            "base",
+            "junction"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 0,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-3",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "workshop",
+          "travel_cost": 1,
+          "path": [
+            "base",
+            "workshop"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 1,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 1,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 1,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 2,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 2,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 2,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 3,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-gallery",
+          "attempt": "attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-1",
+          "evidence": "frontier_done:frontier-gallery:1",
+          "captured_at": 3
+        },
+        {
+          "time_s": 3,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "frontier-junction",
+          "attempt": "attempt-2"
+        },
+        {
+          "time_s": 3,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction",
+          "attempt": "attempt-2",
+          "evidence": "frontier_done:frontier-junction:1",
+          "captured_at": 3
+        },
+        {
+          "time_s": 3,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "frontier-workshop",
+          "attempt": "attempt-3"
+        },
+        {
+          "time_s": 3,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop",
+          "attempt": "attempt-3",
+          "evidence": "frontier_done:frontier-workshop:1",
+          "captured_at": 3
+        },
+        {
+          "time_s": 3,
+          "event": "sighting_reported",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "source": "uav-1",
+          "captured_at": 3,
+          "viewpoint": "gallery",
+          "evidence": "mock-sighting:attempt-1",
+          "priority": "verification"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-4",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 1,
+          "path": [
+            "junction",
+            "alcove"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 3,
+          "event": "sighting_handed_off",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "source": "uav-1",
+          "finder": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-4",
+          "verification_view": "alcove",
+          "evidence": "mock-sighting:attempt-1"
+        },
+        {
+          "time_s": 3,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "frontier-alcove",
+          "attempt": "attempt-5",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 1,
+          "path": [
+            "gallery",
+            "alcove"
+          ],
+          "speed_cap": 0.6
+        },
+        {
+          "time_s": 4,
+          "event": "risk_opened",
+          "run": "phase-1-search",
+          "risk": "mock-mapping:world:alcove|junction",
+          "edge": [
+            "junction",
+            "alcove"
+          ],
+          "reason": "blocked doorway",
+          "evidence": "observation:mock-mapping:world:alcove|junction:4",
+          "constraint": "keep-out:mock-mapping:world:alcove|junction"
+        },
+        {
+          "time_s": 4,
+          "event": "route_invalidated",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "attempt": "attempt-4",
+          "path": [
+            "junction",
+            "alcove"
+          ],
+          "reason": "route restricted"
+        },
+        {
+          "time_s": 4,
+          "event": "cancellation_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-4"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_cancelled",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-4"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-alcove",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 4,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery"
+        },
+        {
+          "time_s": 4,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-6",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": true,
+          "destination": "alcove",
+          "travel_cost": 3,
+          "path": [
+            "junction",
+            "base",
+            "gallery",
+            "alcove"
+          ],
+          "speed_cap": 0.2
+        },
+        {
+          "time_s": 4,
+          "event": "sighting_handed_off",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "source": "uav-1",
+          "finder": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-6",
+          "verification_view": "alcove",
+          "evidence": "mock-sighting:attempt-1"
+        },
+        {
+          "time_s": 5,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-alcove",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 5,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": true,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 5,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction"
+        },
+        {
+          "time_s": 6,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "alcove",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 6,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "explorer",
+          "behaviour": "frontier-survey",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "frontier-alcove",
+          "attempt": "attempt-5"
+        },
+        {
+          "time_s": 6,
+          "event": "frontier_surveyed",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "alcove",
+          "attempt": "attempt-5",
+          "evidence": "frontier_done:frontier-alcove:1",
+          "captured_at": 6
+        },
+        {
+          "time_s": 6,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": true,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 6,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "alcove"
+        },
+        {
+          "time_s": 6,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "inspect-alcove",
+          "attempt": "attempt-7",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "alcove",
+          "travel_cost": 1,
+          "path": [
+            "alcove"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 6,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "task": "inspect-workshop",
+          "attempt": "attempt-8",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "workshop",
+          "travel_cost": 1,
+          "path": [
+            "workshop"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 7,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-alcove",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 7,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "inspect-workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 7,
+          "event": "coverage_summary_sent",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop"
+        },
+        {
+          "time_s": 8,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-alcove",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 8,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "inspect-workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 9,
+          "event": "risk_cleared",
+          "run": "phase-1-search",
+          "risk": "mock-mapping:world:alcove|junction",
+          "edge": [
+            "junction",
+            "alcove"
+          ],
+          "reason": "clearance observation"
+        },
+        {
+          "time_s": 9,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "alcove",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 9,
+          "event": "verification_observed",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "candidate": "target-1",
+          "attempt": "attempt-6",
+          "view": "alcove",
+          "confirmed": true,
+          "evidence": [
+            "views_done:verify-target-1:1",
+            "target_verified:verify-target-1:1"
+          ]
+        },
+        {
+          "time_s": 9,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "detailed-inspection",
+          "cautious": true,
+          "uav": "uav-2",
+          "task": "verify-target-1",
+          "attempt": "attempt-6"
+        },
+        {
+          "time_s": 9,
+          "event": "target_verified",
+          "run": "phase-1-search",
+          "candidate": "target-1",
+          "uav": "uav-2",
+          "source": "uav-1",
+          "attempt": "attempt-6",
+          "evidence": "target_verified:verify-target-1:1"
+        },
+        {
+          "time_s": 9,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "alcove",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 9,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-alcove",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 9,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "alcove",
+          "attempt": "attempt-7"
+        },
+        {
+          "time_s": 9,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 9,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-3",
+          "task": "inspect-workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 9,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-3",
+          "room": "workshop",
+          "attempt": "attempt-8"
+        },
+        {
+          "time_s": 9,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "task": "inspect-gallery",
+          "attempt": "attempt-9",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "gallery",
+          "travel_cost": 1,
+          "path": [
+            "alcove",
+            "gallery"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 9,
+          "event": "assignment_requested",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "task": "inspect-junction",
+          "attempt": "attempt-10",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "destination": "junction",
+          "travel_cost": 1,
+          "path": [
+            "alcove",
+            "junction"
+          ],
+          "speed_cap": 0.3
+        },
+        {
+          "time_s": 10,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-gallery",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 10,
+          "event": "assignment_accepted",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-junction",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 11,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-gallery",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 11,
+          "event": "assignment_applied",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-junction",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 12,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 12,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-1",
+          "task": "inspect-gallery",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 12,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-1",
+          "room": "gallery",
+          "attempt": "attempt-9"
+        },
+        {
+          "time_s": 12,
+          "event": "viewpoint_reached",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 12,
+          "event": "assignment_succeeded",
+          "run": "phase-1-search",
+          "role": "finder",
+          "behaviour": "room-inspection",
+          "cautious": false,
+          "uav": "uav-2",
+          "task": "inspect-junction",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 12,
+          "event": "room_inspected",
+          "run": "phase-1-search",
+          "uav": "uav-2",
+          "room": "junction",
+          "attempt": "attempt-10"
+        },
+        {
+          "time_s": 12,
+          "event": "space_cleared",
+          "run": "phase-1-search",
+          "rooms": [
+            "alcove",
+            "gallery",
+            "junction",
+            "workshop"
+          ],
+          "target": "target-1"
+        },
+        {
+          "time_s": 12,
+          "event": "mission_complete_requested",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "target": "target-1"
+        },
+        {
+          "time_s": 13,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-1",
+          "room": "gallery"
+        },
+        {
+          "time_s": 13,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-2",
+          "room": "junction"
+        },
+        {
+          "time_s": 13,
+          "event": "mission_complete_acknowledged",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "uav": "uav-3",
+          "room": "workshop"
+        },
+        {
+          "time_s": 13,
+          "event": "mission_completed",
+          "run": "phase-1-search",
+          "command": "complete-1",
+          "target": "target-1",
+          "unresolved": [],
+          "recovered": [],
+          "incidents": {}
+        }
+      ]
+    }
+  ],
+  "grid_check": {
+    "settings": 16,
+    "matches_best": true,
+    "mean_clear_s": 12.75
+  },
+  "holdout": [
+    {
+      "strategy": "Dynamic baseline",
+      "runs": [
+        {
+          "scenario": "recovery",
+          "outcome": "completed",
+          "clear_s": 21,
+          "inspected": 4,
+          "required": 4,
+          "unresolved": []
+        },
+        {
+          "scenario": "occluded",
+          "outcome": "completed",
+          "clear_s": 12,
+          "inspected": 4,
+          "required": 4,
+          "unresolved": []
+        }
+      ]
+    },
+    {
+      "strategy": "Generation 4 \u00b7 candidate 3",
+      "runs": [
+        {
+          "scenario": "recovery",
+          "outcome": "completed",
+          "clear_s": 20,
+          "inspected": 4,
+          "required": 4,
+          "unresolved": []
+        },
+        {
+          "scenario": "occluded",
+          "outcome": "completed",
+          "clear_s": 12,
+          "inspected": 4,
+          "required": 4,
+          "unresolved": []
+        }
+      ]
+    }
+  ]
+}

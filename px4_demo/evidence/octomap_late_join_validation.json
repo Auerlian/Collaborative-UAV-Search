@@ -1,0 +1,33 @@
+{
+  "checkpoint": "SLAM OctoMap snapshot late-join handoff",
+  "recorded_date": "2026-11-21",
+  "world": "mission_planner_handoff/handoff/evidence/generated_search_4rooms.sdf",
+  "drones": 1,
+  "startup": "PX4 SITL started first; multi_slam_stack.launch.py started after 20 seconds with PX4 height fusion",
+  "octomap_server_latch": true,
+  "occupied_cells_vis_array_qos": {
+    "publisher_node": "octomap_server",
+    "publisher_durability": "TRANSIENT_LOCAL",
+    "late_subscriber_node": "drone_flight",
+    "late_subscriber_durability": "TRANSIENT_LOCAL"
+  },
+  "late_subscriber_probe": {
+    "received_retained_snapshot": true,
+    "marker_array_count": 1,
+    "markers": 17,
+    "marker_namespace": "map",
+    "occupied_points": 1907,
+    "frame": "map"
+  },
+  "drone_flight_log": "Received occupied-cell map snapshot: 1907 points in 17 markers.",
+  "vfh_snapshot_check": {
+    "pose_map_xyz_m": [2.1003565, 2.6000410, 0.0625855],
+    "evaluated_goal_map_xyz_m": [2.4, 2.6, 1.5],
+    "histogram_occupied_bins": 876,
+    "safe_direction_body": [-0.9998477, -0.0000001, 0.0174524],
+    "selected_speed_mps": 0.3
+  },
+  "goal_sent": false,
+  "armed": false,
+  "result": "Late-starting PX4 navigator received the retained map snapshot. This validates map delivery and initial VFH input only; it does not validate flight or route completion."
+}

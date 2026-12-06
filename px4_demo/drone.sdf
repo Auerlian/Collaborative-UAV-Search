@@ -5,13 +5,47 @@
     <include merge="true">
       <uri>model://x500</uri>
     </include>
-    <include merge="true">
-      <uri>model://gimbal</uri>
-      <pose>0 0 0.26 0 0 3.14</pose>
-    </include>
-    <joint name="GimbalAttachJoint" type="fixed">
+    <!-- Fixed room-search camera, the same sensor as Fan's planner drone
+         (mission_planner_handoff/current_others/runtime_project/drone.sdf, rgbcam): 640x480, 1.2 rad
+         horizontal FOV, pitched 0.35 rad down, 5 Hz. It replaces PX4's 1280x720 / 30 Hz gimbal camera, which
+         nothing used and which made three drones too slow on CPU rendering. start.py renames drone_1 per drone. -->
+    <link name="rgbcam_link">
+      <pose relative_to="base_link">0 0 0 0 0 0</pose>
+      <inertial>
+        <mass>0.02</mass>
+        <inertia>
+          <ixx>1e-06</ixx>
+          <iyy>1e-06</iyy>
+          <izz>1e-06</izz>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <sensor name="rgbcam" type="camera">
+        <pose>0.2 0 -0.02 0 0.35 0</pose>
+        <topic>/drone_1/image</topic>
+        <gz_frame_id>drone_1/camera_sensor_frame</gz_frame_id>
+        <update_rate>5</update_rate>
+        <camera>
+          <horizontal_fov>1.2</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>480</height>
+          </image>
+          <clip>
+            <near>0.1</near>
+            <far>30</far>
+          </clip>
+          <camera_info_topic>/drone_1/camera_info</camera_info_topic>
+          <optical_frame_id>drone_1/camera_optical_frame</optical_frame_id>
+        </camera>
+        <always_on>1</always_on>
+      </sensor>
+    </link>
+    <joint name="rgbcam_joint" type="fixed">
       <parent>base_link</parent>
-      <child>cgo3_mount_link</child>
+      <child>rgbcam_link</child>
     </joint>
     <link name="lidar_link">
       <pose relative_to="base_link">0 0 0.18 0 0 0</pose>
@@ -84,6 +118,55 @@
     <joint name="lidar_joint" type="fixed">
       <parent>base_link</parent>
       <child>lidar_link</child>
+    </joint>
+    <!-- Downward rangefinder, as PX4's x500_lidar_down (LW20 layout: 0.05 m under base_link; 20 Hz, not 50, for CPU). It publishes on
+         its own topic, so PX4 does not fuse it (its conditional range aiding would follow the tops of tables); the
+         pose adapter corrects PX4's height with it where it sees the floor (slam_pose_adapter, range_topic). -->
+    <link name="range_link">
+      <pose relative_to="base_link">0 0 -0.05 0 1.5708 0</pose>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia>
+          <ixx>1e-06</ixx>
+          <iyy>1e-06</iyy>
+          <izz>1e-06</izz>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <sensor name="range_down" type="gpu_lidar">
+        <gz_frame_id>drone1/range_link</gz_frame_id>
+        <topic>/drone_1/range</topic>
+        <update_rate>20</update_rate>
+        <lidar>
+          <scan>
+            <horizontal>
+              <samples>1</samples>
+              <resolution>1</resolution>
+              <min_angle>0</min_angle>
+              <max_angle>0</max_angle>
+            </horizontal>
+            <vertical>
+              <samples>1</samples>
+              <resolution>1</resolution>
+              <min_angle>0</min_angle>
+              <max_angle>0</max_angle>
+            </vertical>
+          </scan>
+          <range>
+            <min>0.05</min>
+            <max>8.0</max>
+            <resolution>0.01</resolution>
+          </range>
+        </lidar>
+        <always_on>1</always_on>
+        <visualize>false</visualize>
+      </sensor>
+    </link>
+    <joint name="range_joint" type="fixed">
+      <parent>base_link</parent>
+      <child>range_link</child>
     </joint>
     <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
       <dimensions>3</dimensions>

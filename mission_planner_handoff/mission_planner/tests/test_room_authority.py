@@ -197,3 +197,87 @@ def test_paused_room_accepts_only_fresh_scoped_release(supervisor):
     request(s, **stop)
     assert not s.room_paused and s.room_session_id is None and s.room_reason == "TIME_BUDGET"
     assert s.motors_enabled and not s.current_command.any()
+
+
+def test_h_starts_a_room_search_in_a_generated_world(supervisor):
+    s = supervisor
+    s.world_info = {"selection": "generated", "source_sha256": "a" * 64, "launched_file_sha256": "b" * 64}
+    action(s, "room_toggle")
+    assert s.auto_kind == "ROOM" and s.auto_task and s.room_session_id
+
+
+@pytest.mark.parametrize("failure, reason", [
+    ("grounded", "H rejected: take off with T and wait for a steady hover"),
+    ("taking_off", "H rejected: wait for a steady hover (taking off)"),
+    ("unfocused", "H rejected: click the camera window first"),
+    ("wrong_world", "H rejected: the world is not verified (MA52 hash or generated SDF)"),
+    ("two_executors", "H rejected: need exactly one waypoint executor, found 2"),
+])
+def test_h_rejection_names_the_failed_condition(supervisor, failure, reason):
+    s = supervisor
+    if failure == "grounded":
+        s.flight_state, s.motors_enabled = "STOPPED", False
+    elif failure == "taking_off":
+        s.flight_state = "TAKING_OFF"
+    elif failure == "unfocused":
+        s.input_data["focus"] = False
+    elif failure == "wrong_world":
+        s.world_info["source_sha256"] = "other"
+    elif failure == "two_executors":
+        s.count_publishers.return_value = 2
+    action(s, "room_toggle")
+    assert not s.auto_task and s.auto_reason == reason
+
+
+def test_camera_shows_generated_world_room_status(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    window = CaptureWindow(SimpleNamespace(drone=0, output=tmp_path), Mock())
+    window.show()
+    app.processEvents()
+    try:
+        window.receive_run_info({"run_id": "gen_room", "world": {"selection": "generated"}})
+        window.receive_status({"run_id": "gen_room", "room_session_id": "room-1"})
+        packet = dict(run_id="gen_room", room_session_id="room-1", region_id=7, pose_source="gazebo_ground_truth",
+                      state="SEARCHING", checked_count=40, eligible=264)
+        window.receive_auto_room({**packet, "frame_id": "gazebo_world_debug", "map_source": "sdf_debug"})
+        assert not window.auto_room_status
+        window.receive_auto_room({**packet, "frame_id": "map", "map_source": "generated_sdf"})
+        assert window.auto_room_status["checked_count"] == 40
+    finally:
+        window.close()
+
+
+def test_h_rejection_relays_the_planner_blocked_reason(supervisor):
+    s = supervisor
+    s.room_offer = ("BLOCKED", False, time.monotonic() + 2.8)
+    s.room_offer_reason = "drone is within 0.48 m of a wall or obstacle; fly toward the room centre, then press H"
+    action(s, "room_toggle")
+    assert not s.auto_task
+    assert s.auto_reason == "H rejected: " + s.room_offer_reason
+
+
+@pytest.mark.parametrize("latency_ms, fps, age, expected", [
+    (20., 4., .5, ""),                                  # GPU: fresh boxes, no label
+    (20., 4., 1.0, "STALE DETECTION"),                  # GPU: 1 s old is genuinely stale
+    (350., 1.7, 1.0, "Detections 1.0 s behind"),       # lab VM CPU: shown, labelled
+    (350., 1.7, 2.5, "STALE DETECTION"),                # never older than 2 s
+])
+def test_slow_detector_boxes_are_shown_with_their_lag(tmp_path, monkeypatch, latency_ms, fps, age, expected):
+    # 2026-11-22 VM: the detector found the target in 36/42 reports (conf 0.83-0.97) but results arrived
+    # 0.7-1.0 s after their frame, so the fixed 0.75 s window showed "STALE DETECTION" and never a box.
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])  # keep a reference: Qt aborts if it is collected
+    window = CaptureWindow(SimpleNamespace(drone=0, output=tmp_path), Mock())
+    try:
+        now = time.monotonic()
+        window.current_frame = SimpleNamespace(received_monotonic=now)
+        source = SimpleNamespace(received_monotonic=now - age)
+        window.detector = SimpleNamespace(error=None, status="READY",
+                                          snapshot=lambda: (source, {"detections": [{"class_name": "target"}]}),
+                                          metrics=lambda: {"inference_latency_ms_mean": latency_ms, "detection_fps": fps})
+        frame, result, state = window._display_selection()
+        assert state == expected
+        assert (result is not None) == (expected != "STALE DETECTION")
+    finally:
+        window.close()

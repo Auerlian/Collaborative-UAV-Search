@@ -1,0 +1,25 @@
+{
+  "image_timestamp_ns": 6000000000,
+  "width": 640,
+  "height": 480,
+  "detections": [
+    {
+      "class_id": 0,
+      "class_name": "target",
+      "confidence": 0.8038228154182434,
+      "x1": 301.4941711425781,
+      "y1": 125.26826477050781,
+      "x2": 329.5466613769531,
+      "y2": 212.6807403564453,
+      "image_timestamp_ns": 6000000000
+    }
+  ],
+  "inference_latency_ms": 120.58949900165317,
+  "pose": {
+    "x": -0.9,
+    "y": -3.15,
+    "z": 0.7665527880330836,
+    "frame": "map",
+    "child_frame": "drone_0"
+  }
+}

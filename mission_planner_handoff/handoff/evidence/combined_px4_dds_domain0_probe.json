@@ -1,0 +1,48 @@
+{
+  "launch_id": "combined-setup-20261121T073327-84ce",
+  "setup_id": "534cf3506f436776",
+  "ros_domain": 0,
+  "probe": {
+    "counts": {
+      "/drone1/points": 1,
+      "/drone2/points": 1,
+      "/drone3/points": 0,
+      "/fmu/out/vehicle_local_position_v1": 0,
+      "/fmu/out/vehicle_status_v1": 0,
+      "/px4_1/fmu/out/vehicle_local_position_v1": 0,
+      "/px4_1/fmu/out/vehicle_status_v1": 0,
+      "/px4_2/fmu/out/vehicle_local_position_v1": 0,
+      "/px4_2/fmu/out/vehicle_status_v1": 0
+    },
+    "publishers": {
+      "/drone1/points": [
+        {
+          "node": "ros_gz_bridge",
+          "ns": "/",
+          "reliability": "1"
+        }
+      ],
+      "/drone2/points": [
+        {
+          "node": "ros_gz_bridge",
+          "ns": "/",
+          "reliability": "1"
+        }
+      ],
+      "/drone3/points": [
+        {
+          "node": "ros_gz_bridge",
+          "ns": "/",
+          "reliability": "1"
+        }
+      ],
+      "/fmu/out/vehicle_local_position_v1": [],
+      "/fmu/out/vehicle_status_v1": [],
+      "/px4_1/fmu/out/vehicle_local_position_v1": [],
+      "/px4_1/fmu/out/vehicle_status_v1": [],
+      "/px4_2/fmu/out/vehicle_local_position_v1": [],
+      "/px4_2/fmu/out/vehicle_status_v1": []
+    }
+  },
+  "evidence_caveat": "The queried _v1 topic names are the correct PX4 runtime names. The XRCE client sessions/participants connected, but the default UXRCE_DDS_SYNCT convergence gate blocked PX4 DDS writer creation during these probes. Repeat with PX4_PARAM_UXRCE_DDS_SYNCT=0 for Gazebo lockstep; this is now the SITL launcher default."
+}

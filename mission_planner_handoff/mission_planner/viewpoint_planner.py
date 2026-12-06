@@ -30,7 +30,8 @@ class Planner:
         self.views, masks = [], []
         for i, pos in enumerate(self.positions):
             for yaw in np.arange(0.,360.,c['yaw_step_deg']):
-                origin, rot = camera_pose(pos,Rotation.from_euler('z',yaw,degrees=True).as_quat())
+                pose_fn = getattr(m, 'camera_pose', camera_pose)
+                origin, rot = pose_fn(pos,Rotation.from_euler('z',yaw,degrees=True).as_quat())
                 clear,_ = visibility(m,origin,rot,m.k)
                 mask = np.zeros(len(m.xyz),bool)
                 mask[clear] = True
@@ -149,11 +150,21 @@ class Planner:
             state = 'BLOCKED'
         elif not len(options):
             state = 'DEFERRED'
-        result = dict(frame_id=FRAME,map_source='sdf_debug',policy=policy,source_world_sha256=m.sha,
+        result = dict(frame_id=getattr(m, 'frame_id', FRAME),
+                      map_source=getattr(m, 'map_source', 'sdf_debug'), policy=policy,
+                      source_world_sha256=m.sha,
                       region_id=m.region,state=state,coverage=fraction,unobserved_fraction=1-fraction,
                       occluded_fraction=float(obs.occluded[m.free].sum()/n),stamp_ns=int(stamp),
                       reserved_cells=int(self.reserved.sum()),high_priority_reachable=high_reachable,candidate_count=int(reachable.sum()),
-                      unsafe_endpoints_rejected=self.rejected_endpoints,selected=None)
+                      unsafe_endpoints_rejected=self.rejected_endpoints,selected=None,blocked_reason=None)
+        if state == 'BLOCKED':
+            # Tell the operator what to do: every leg starts at the drone, so a drone hovering inside the
+            # wall/obstacle clearance margin blocks every view even though the room has safe viewpoints.
+            if not eligible or (clearance is not None and not clearance.reachable(start,[start])[0]):
+                result['blocked_reason'] = (f'drone is within {self.margin[0]:.2f} m of a wall or obstacle; '
+                                            'fly toward the room centre, then press H')
+            else:
+                result['blocked_reason'] = 'no viewpoint has a safe straight path from here; move and press H again'
         if clearance is not None:
             result.update(
                 total_room_cells=int(m.pilot.sum()),
