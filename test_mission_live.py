@@ -224,6 +224,48 @@ class OneVerifyTest(unittest.TestCase):
         hit = targets.add('drone1', 20, verify, self.box(verify, conf=0.9), 640, 480, verifying=hit['id'])
         self.assertTrue(hit['confirmed'])
 
+    def split_candidates(self, second=(5.0, 3.5)):
+        """One figure at (5, 2.2) placed twice from afar: candidates there and at second (seed 808, 6 Dec)."""
+        targets = TargetMap(CAMERA, [], verify_confirms=True)
+        far = (-0.6, 2.0, 1.15, 0.05, 0.0, 0.0)
+        sight(targets, 0, far, xy=second)
+        sight(targets, 1, far)
+        self.assertEqual(len(targets.targets), 2)
+        looked = next(t for t in targets.targets if math.dist(t['xy'], second) < 0.3)
+        return targets, looked
+
+    def test_a_clear_look_at_one_of_two_candidates_for_one_figure_confirms_it(self):
+        targets, looked = self.split_candidates()
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        for t in range(2):
+            hit = targets.add('drone1', 10 + t, verify, self.box(verify, conf=0.9), 640, 480, verifying=looked['id'])
+        self.assertTrue(hit['confirmed'], 'its clear frames landed nearer the other candidate (seed 808: written off)')
+        self.assertEqual(hit['id'], looked['id'], 'the look ends: the candidate it was for is confirmed')
+        self.assertEqual(len(targets.targets), 1, 'one figure, one target')
+        self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.3, 'placed by the close frames')
+
+    def test_a_weak_frame_or_a_candidate_too_far_away_is_not_the_one_looked_at(self):
+        targets, looked = self.split_candidates()
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        for t, conf in enumerate((0.64, 0.71)):                      # a lookalike's scores (run e224b7)
+            hit = targets.add('drone1', 10 + t, verify, self.box(verify, conf=conf), 640, 480, verifying=looked['id'])
+        self.assertEqual(len(targets.targets), 2)
+        self.assertNotEqual(hit['id'], looked['id'])
+        targets, looked = self.split_candidates(second=(5.0, 4.6))   # 2.4 m off: another figure
+        hit = targets.add('drone1', 10, verify, self.box(verify, conf=0.9), 640, 480, verifying=looked['id'])
+        self.assertEqual(len(targets.targets), 2)
+        self.assertNotEqual(hit['id'], looked['id'])
+        self.assertFalse(looked['confirmed'])
+
+    def test_target_ids_are_never_reused(self):
+        targets, looked = self.split_candidates()
+        verify = (2.6, 2.2, 1.15, 0.0, 0.0, 0.0)
+        targets.add('drone1', 10, verify, self.box(verify, conf=0.9), 640, 480, verifying=looked['id'])
+        sight(targets, 20, (-0.6, 2.0, 1.15, 0.05, 0.0, 0.0), xy=(5.0, -1.5))     # a new candidate after the merge
+        ids = [t['id'] for t in targets.targets]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(max(ids), 3)
+
     def test_a_verify_look_from_too_far_or_weak_does_not_confirm(self):
         targets = TargetMap(CAMERA, [], verify_confirms=True)
         far = (0.0, 2.2, 1.15, 0.0, 0.0, 0.0)                        # 5 m: beyond CONFIRM_RANGE_M

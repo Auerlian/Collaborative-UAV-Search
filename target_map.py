@@ -34,6 +34,10 @@ ON_FURNITURE_MIN_SHARE = 0.12  # a target on furniture may show this little of i
                                # mattress: generate_world's hard targets); on the floor it must show half or more
 SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
 TWIN_M = 2.0                   # sightings this close to a confirmed target are that target
+VERIFY_SAME_M = 2.0            # a clear verify frame this close to the candidate looked at is that candidate, whichever
+                               # candidate it lands nearest: one figure seen from afar is often two candidates 1.2-1.6 m
+                               # apart, and a look at one credited its clear frames to the other (seed 808, 6 Dec: 7
+                               # frames at 0.91 and 6 at 0.95 written off as 'not seen'; seed 505: 4 at 0.92)
 TARGET_MATCH_M = 1.5           # a confirmed target this close to a true one matches it
 BASE_LINK_HEIGHT_M = 0.0       # SLAM TF map -> droneN/base_link already reports base_link height above z=0 floor
 OCTOMAP_STEP_M = 0.05          # OctoMap cells are given in steps of this
@@ -109,6 +113,7 @@ class TargetMap:
             self.pitch = float(mount[4])
         self.truth = truth or []
         self.targets: list[dict] = []
+        self.next_id = 1          # target ids are never reused (len + 1 reused a merged-away target's id)
         self.blocked = set()      # (i, j) of OctoMap cells at wall height, in OCTOMAP_STEP_M steps
         self.counts = {'accepted': 0}             # sightings by decision: accepted, or why not
         self.trace = deque(maxlen=TRACE_KEEP)     # the latest decisions, with what they were based on
@@ -279,11 +284,18 @@ class TargetMap:
             twin = min((t for t in self.targets if t['confirmed']), key=lambda t: math.dist(point, t['xy']), default=None)
             if twin is not None and math.dist(point, twin['xy']) < max(TWIN_M, 0.15 * reach):
                 best = twin
+        conf = float(box.get('confidence', 0.0))
+        looked = self.looked_at(verifying, point, reach, conf)
+        if looked is not None and looked is not best and (best is None or not best['confirmed']):
+            if best is not None:              # the same figure as the candidate looked at: one target, not two
+                self.fold(best, into=looked)
+            best = looked
         if best is None:
-            best = {'id': len(self.targets) + 1, 'xy': [float(point[0]), float(point[1])], 'sightings': 0,
+            best = {'id': self.next_id, 'xy': [float(point[0]), float(point[1])], 'sightings': 0,
                     'first_t': sim_t, 'drones': [], 'confidence': 0.0, 'confirmed': False, 'confirmed_t': None,
                     'views': [], 'conf_sum': 0.0, 'close_sightings': 0, 'close_views': [], 'close_conf': 0.0,
                     'weight': 0.0}
+            self.next_id += 1
             self.targets.append(best)
         # Position: weighted by 1/range^4 (the error's spread grows with range^2), so close sightings decide it.
         w = 1.0 / max(reach, 1.0) ** 4
@@ -293,7 +305,6 @@ class TargetMap:
         best['sightings'] += 1
         best['last_t'] = sim_t
         best['base_m'] = round(base, 2)               # 0 on the floor; a furniture top's height when on one
-        conf = float(box.get('confidence', 0.0))
         best['confidence'] = max(best['confidence'], conf)
         best['conf_sum'] += conf
         view = [float(origin[0]), float(origin[1])]
@@ -341,6 +352,41 @@ class TargetMap:
         match = min(self.truth, key=lambda t: math.dist(t['xy'], best['xy']), default=None)
         best['matches'] = (match['name'] if match and math.dist(match['xy'], best['xy']) <= TARGET_MATCH_M else None)
         return best
+
+    def looked_at(self, verifying, point, reach, conf):
+        """
+        The candidate a verify look is at (verifying: its id), if this frame is a clear, close view of it: confident
+        enough to count for a verify (VERIFY_MIN_CONF: real targets 0.87-0.95 there, lookalikes up to 0.71) and within
+        VERIFY_SAME_M of it. Otherwise None, and the frame goes to the target it lands nearest.
+        """
+        if verifying is None or isinstance(verifying, bool) or reach > CONFIRM_RANGE_M or conf < VERIFY_MIN_CONF:
+            return None
+        return next((t for t in self.targets if t['id'] == verifying and not t['confirmed']
+                     and math.dist(point, t['xy']) <= VERIFY_SAME_M), None)
+
+    def fold(self, other: dict, into: dict) -> None:
+        """Merge candidate other into candidate into (the same figure placed twice) and drop other."""
+        w0, w1 = into.get('weight', 0.0), other.get('weight', 0.0)
+        if w0 + w1 > 0:
+            into['xy'] = [(into['xy'][k] * w0 + other['xy'][k] * w1) / (w0 + w1) for k in (0, 1)]
+        into['weight'] = w0 + w1
+        for key in ('sightings', 'conf_sum', 'close_sightings', 'close_conf', 'verify_sightings', 'verify_conf'):
+            if key in into or key in other:
+                into[key] = into.get(key, 0) + other.get(key, 0)
+        for key in ('confidence', 'verify_best'):
+            if key in into or key in other:
+                into[key] = max(into.get(key, 0.0), other.get(key, 0.0))
+        into['first_t'] = min(into['first_t'], other['first_t'])
+        into['last_t'] = max(into.get('last_t', 0.0), other.get('last_t', 0.0))
+        into['drones'] = sorted(set(into['drones']) | set(other['drones']))
+        for key in ('views', 'close_views'):
+            views = into.setdefault(key, [])
+            for v in other.get(key, ()):
+                if all(math.dist(u, v) >= VIEW_APART_M for u in views):
+                    views.append(v)
+        if other.get('best_conf', 0.0) > into.get('best_conf', 0.0):
+            into['best_view'], into['best_conf'] = other['best_view'], other['best_conf']
+        self.targets.remove(other)
 
     def candidates(self) -> list:
         """Sighted but not confirmed targets worth a look from somewhere else: [{'id', 'xy', 'views', 'sightings'}]."""
