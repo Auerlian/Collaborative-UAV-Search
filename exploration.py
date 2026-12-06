@@ -99,6 +99,12 @@ OVERFLY_TOP_M = 0.6            # a standing column whose top (in the band) is at
 OVERFLY_SEEN_M = (0.7, 0.85)   # ... if rays crossed the cell empty at these heights (so its top is below them)
 OVERFLY_HANG_M = 1.4           # no lamp (anything hanging) this close: at 1.3 m the drones' top reaches ~1.6 m, and a
                                # raised leg reaches NEAR_FURNITURE_M past the furniture (legs are split there)
+LAMP_CLEAR_M = 0.7             # no route, hover or goal this close to a lamp's mapped cells (rotor tips 0.24 m + 0.4 m for
+                               # SLAM drift + 0.05 m cell face). A ceiling lamp's bottom is 1.55 m, the drones' top 1.45 m
+                               # at 1.15 m and ~1.6 m raised: flying under or beside one is not safe (seed 111, 5
+                               # drones, 5 Dec: drone4 crashed 0.5 m from a lamp's edge; that lamp was never mapped)
+LAMP_MAX_M = 1.2               # ... a lamp: something hanging no more than this across (a chandelier is 0.8 m); a larger
+                               # hanging patch is the ceiling mapped low by SLAM drift, not kept out of
 PASS_BAND_M = (1.0, 1.4)       # a lidar ray crossing a cell at these heights (the drones' own) is evidence against a wall
 WALL_EVIDENCE_MAX = 30         # per cell: +2 for each scan with a ray ending there, -1 for each with a ray through
 GHOST_EVIDENCE = -6            # a wall cell at or below this is a ghost: rays at the drones' height go straight through
@@ -696,6 +702,7 @@ class ExploreMap:
         span_lo = np.where(occ & ~solid & (self.under > 0), self.under, -np.inf).astype(np.float32)
         span_hi = np.where(solid, np.inf, np.where(occ, self.top, -np.inf)).astype(np.float32)
         self._derived = {'free': free, 'clearance': clearance, 'frontier': frontier, 'unknown': unknown, 'occ': occ,
+                         'lamp_keepout': self._lamp_keepout(),
                          'unknown_clear': unknown_clear, 'over': over, 'span_lo': span_lo, 'span_hi': span_hi}
         return self._derived
 
@@ -838,7 +845,28 @@ class ExploreMap:
         """Cells a drone may be in anywhere (hover, wait, a goal): CLEAR_SAFE_M from obstacles and unmapped space
         (where a drone has flown, unmapped space nearby is no wall)."""
         d = self.derived() if d is None else d
-        return d['free'] & (d['clearance'] >= CLEAR_SAFE_M) & ((d['unknown_clear'] >= UNKNOWN_CLEAR_M) | self.flown)
+        return (d['free'] & (d['clearance'] >= CLEAR_SAFE_M) & ((d['unknown_clear'] >= UNKNOWN_CLEAR_M) | self.flown)
+                & ~d['lamp_keepout'])
+
+    def lamps(self) -> np.ndarray:
+        """Cells of lamps: hanging objects (mapped from OVERHEAD_M up) that are not furniture, walls or door tops, no
+        more than LAMP_MAX_M across. They are not walls (wall_map) and do not block sight lines; routes keep
+        LAMP_CLEAR_M from them (safe)."""
+        hang = self._furniture_and_lamp_cells()[1]
+        out = np.zeros_like(hang)
+        if not hang.any():
+            return out
+        parts, n = ndimage.label(hang, structure=np.ones((3, 3), bool))
+        for k, box in enumerate(ndimage.find_objects(parts), start=1):
+            if max(s.stop - s.start for s in box) * RES <= LAMP_MAX_M:
+                out[box] |= parts[box] == k
+        return out
+
+    def _lamp_keepout(self) -> np.ndarray:
+        lamps = self.lamps()
+        if not lamps.any():
+            return lamps
+        return ndimage.distance_transform_edt(~lamps) * RES < LAMP_CLEAR_M
 
     def flyable(self, d=None) -> np.ndarray:
         """Cells a route may use: the safe cells, and the centre line of each doorway the drones can fit through."""
@@ -1688,10 +1716,7 @@ class ExploreMap:
         """(labels, kinds): the furniture and lamp pieces (cached per map version), see features()."""
         if getattr(self, '_feature_cache', (None,))[0] == self.version:
             return self._feature_cache[1]
-        near_wall = ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M if self.tall.any() else \
-            np.zeros_like(self.tall)
-        furn = (self.furniture | self.low) & ~self.tall & ~near_wall
-        lamps = (self.overhead | self.hanging) & ~furn & ~self.tall & ~near_wall & ~self._lintels(self.hanging, self.occ)
+        furn, lamps = self._furniture_and_lamp_cells()
         labels = np.zeros(self.occ.shape, np.int32)
         kinds = {}
         for mask, kind in ((furn, 'furniture'), (lamps, 'lamp')):
@@ -1708,6 +1733,15 @@ class ExploreMap:
                 kinds[fid] = kind
         self._feature_cache = (self.version, (labels, kinds))
         return labels, kinds
+
+    def _furniture_and_lamp_cells(self):
+        """(furniture, lamps) cells: not part of a wall (within WALL_NEAR_M of a tall column); lamps hang and are not
+        furniture or a door top."""
+        near_wall = ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M if self.tall.any() else \
+            np.zeros_like(self.tall)
+        furn = (self.furniture | self.low) & ~self.tall & ~near_wall
+        lamps = (self.overhead | self.hanging) & ~furn & ~self.tall & ~near_wall & ~self._lintels(self.hanging, self.occ)
+        return furn, lamps
 
     def features(self) -> list:
         """

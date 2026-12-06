@@ -116,6 +116,29 @@ class LintelTest(unittest.TestCase):
         self.assertTrue(m.hanging[c])
         self.assertEqual(m.risk_at((3.1, 3.1))[1], 'hanging object')
 
+    def test_drones_keep_clear_of_a_lamp_but_not_of_a_ceiling_mapped_low(self):
+        # A ceiling lamp's bottom is 1.55 m: the drones keep beside it, not under it (a crash 0.5 m from one, 5 Dec)
+        lamp = [(x, y, z) for x in (1.5, 1.7) for y in (1.9, 2.1) for z in (1.7, 1.9)]
+        m = ex.ExploreMap()
+        m.set_occupied(wall_with_door(extra=lamp))
+        m.add_body((1.6, 2.0), radius=2.5)
+        seen_low_under(m, (1.6, 2.0))
+        d = m.derived()
+        safe = m.safe(d)
+        self.assertFalse(d['occ'][m.cell((1.6, 2.0))], 'still not a wall')
+        self.assertTrue(m.lamps()[m.cell((1.6, 2.0))])
+        for xy in ((1.6, 2.0), (1.6, 2.6), (2.3, 2.0)):
+            self.assertFalse(safe[m.cell(xy)], f'{xy} is within {ex.LAMP_CLEAR_M} m of the lamp')
+        self.assertTrue(safe[m.cell((0.2, 2.0))], 'beside it is still open')
+        self.assertIsNotNone(m.route(m.costs_from((0.2, 3.0)), (0.2, 1.0)), 'and a route passes it')
+        ceiling = [(x, y, 1.9) for x in np.arange(-1.5, 0.2, 0.2) for y in np.arange(1.5, 3.2, 0.2)]
+        m = ex.ExploreMap()
+        m.set_occupied(wall_with_door(extra=ceiling))
+        m.add_body((-0.6, 2.4), radius=1.8)
+        seen_low_under(m, (-0.6, 2.4), r=1.2)
+        self.assertFalse(m.lamps().any(), '1.7 m across is the ceiling, mapped low')
+        self.assertTrue(m.safe()[m.cell((-0.6, 2.4))])
+
     def test_heights_are_from_the_local_floor(self):
         # SLAM drift: here the whole map is 0.4 m low. A lamp 1.8 m above its floor is still above the drones, and
         # the door top (2.2 m above it) still does not close the door.
