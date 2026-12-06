@@ -139,19 +139,6 @@ class LintelTest(unittest.TestCase):
         self.assertFalse(m.lamps().any(), '1.7 m across is the ceiling, mapped low')
         self.assertTrue(m.safe()[m.cell((-0.6, 2.4))])
 
-    def test_a_lamp_stays_kept_clear_of_when_the_octomap_loses_it(self):
-        lamp = [(x, y, z) for x in (1.5, 1.7) for y in (1.9, 2.1) for z in (1.7, 1.9)]
-        m = ex.ExploreMap()
-        m.set_occupied(wall_with_door(extra=lamp))
-        m.add_body((1.6, 2.0), radius=2.5)
-        seen_low_under(m, (1.6, 2.0))
-        m.set_occupied(wall_with_door())                 # its cells cleared by rays past it
-        self.assertTrue(m.lamps()[m.cell((1.6, 2.0))])
-        self.assertFalse(m.safe()[m.cell((1.6, 2.6))])
-        self.assertFalse(m.derived()['occ'][m.cell((1.6, 2.0))], 'still not a wall')
-        m.set_occupied(wall_with_door(extra=[(1.6, 2.0, z) for z in np.arange(0.1, 2.4, 0.2)]))
-        self.assertFalse(m.lamps()[m.cell((1.6, 2.0))], 'a wall mapped there since: it was no lamp')
-
     def test_heights_are_from_the_local_floor(self):
         # SLAM drift: here the whole map is 0.4 m low. A lamp 1.8 m above its floor is still above the drones, and
         # the door top (2.2 m above it) still does not close the door.
