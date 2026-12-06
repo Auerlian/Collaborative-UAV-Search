@@ -181,7 +181,12 @@ class TargetMap:
         found = heights(pts[:, :2])
         top, under = (np.asarray(a, float) for a in found[:2])
         solid = np.asarray(found[2], bool) if len(found) > 2 else np.zeros(len(pts), bool)
-        on_top = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under)
+        # Landing on a top: the ray comes down through its height here (it was at or above it a sample before). A ray
+        # that is already below a top where it meets it runs under it (a table the map does not know is raised): seed
+        # 505, 6 Dec: a figure under a 1 m dining table, seen from 1-2 m at 0.87-0.93, was put on the table's edge
+        # 1.9 m short of it, too far off to count as found.
+        before = np.concatenate(([origin[2]], pts[:-1, 2]))
+        on_top = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under) & (before > top - 0.05)
         # The face of an obstacle with no top (a tall bookshelf): the target is in it, where the ray meets it. Carried
         # on to the floor behind, it was placed 1.4 m past the target and its view was "blocked on the map" (live
         # seed 131 hard, 5 Dec: a verify look saw it 6 times at 0.88-0.95, every one rejected).

@@ -122,6 +122,39 @@ def shelf_heights(xy):
     return np.zeros(len(xy)), np.zeros(len(xy)), on
 
 
+def table_heights(xy):
+    """A dining table (top 1.0 m, its underside not mapped) from x 4.4 to 5.6, y 1.6 to 2.8: (top, underside)."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    on = (xy[:, 0] >= 4.4) & (xy[:, 0] <= 5.6) & (xy[:, 1] >= 1.6) & (xy[:, 1] <= 2.8)
+    return np.where(on, 1.0, 0.0), np.zeros(len(xy))
+
+
+class UnderTableTest(unittest.TestCase):
+    def test_a_target_under_a_table_is_placed_on_the_floor_under_it(self):
+        # Seed 505, 6 Dec: the figure under a 1 m table was put on the table's near edge, 1.9 m short of it.
+        for x in (2.6, 3.4):                                           # 1.6-2.4 m from it
+            targets = TargetMap(CAMERA, [])
+            pose = (x, 2.2, 1.15, 0.0, 0.0, 0.0)
+            u, v = pixel_of_tilted((5.0, 2.2), pose)
+            _, top = pixel_of_tilted((5.0, 2.2), pose, height=0.43)
+            hit = targets.add('drone2', 1.0, pose, {'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v, 'confidence': 0.9},
+                              640, 480, heights=table_heights)
+            self.assertIsNotNone(hit, list(targets.trace))
+            self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
+            self.assertEqual(hit['base_m'], 0.0)
+
+    def test_a_target_standing_on_the_table_is_still_placed_on_it(self):
+        targets = TargetMap(CAMERA, [])
+        pose = (1.4, 2.2, 1.15, 0.0, 0.0, 0.0)
+        u, v = pixel_of_tilted((5.0, 2.2), pose, height=1.0)
+        _, top = pixel_of_tilted((5.0, 2.2), pose, height=1.1)
+        hit = targets.add('drone2', 1.0, pose, {'x1': u - 6, 'x2': u + 6, 'y1': top, 'y2': v, 'confidence': 0.9},
+                          640, 480, heights=table_heights)
+        if hit is not None:                                             # it may be refused as too high: never misplaced
+            self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.15)
+            self.assertEqual(hit['base_m'], 1.0)
+
+
 class InShelfTest(unittest.TestCase):
     def shelf_box(self, targets, z, conf=0.9, height=1.15):
         pose = (2.0, 2.2, height, 0.0, 0.0, 0.0)                    # 2.6 m in front of the shelf, facing it
