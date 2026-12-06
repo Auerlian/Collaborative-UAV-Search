@@ -11,7 +11,7 @@ from furniture_catalogue import (BATHTUB, BED, BOOKSHELF, CATALOGUE, COFFEE_TABL
 
 
 ROOT = Path(__file__).resolve().parent
-GENERATOR_VERSION = '0.15'
+GENERATOR_VERSION = '0.16'
 
 WALL_HEIGHT = 2.5
 WALL_THICKNESS = 0.1
@@ -136,11 +136,13 @@ class HidingSpot:
     view: tuple
 
 
-# Measured from the meshes: mattress tops, the bath's inner floor, table undersides and the bookshelf's boards.
+# Measured from the meshes: mattress tops, the bath's rim, table undersides and the bookshelf's boards.
+# The bath's rim is 0.48-0.50 m from x = -0.3 to its tap end and rises to 0.56 m at the sloped end, so a bath target
+# stays on the flat part and pokes out like a bed's (standing on, or up to 9 cm above, the bath's inner floor at 0.12 m).
 HIDING_SPOTS = {
     BED: [HidingSpot('poke', (-0.44, 0.76), (-0.9, 0.3), (0.52,), ('above', 0.6))],
     SINGLE_BED: [HidingSpot('poke', (-0.5, 0.8), (-0.3, 0.3), (0.50,), ('above', 0.58))],
-    BATHTUB: [HidingSpot('stand', (-0.55, 0.55), (-0.18, 0.22), (0.12,), ('above', 0.75))],
+    BATHTUB: [HidingSpot('poke', (-0.3, 0.55), (-0.18, 0.22), (0.50,), ('above', 0.58))],
     TABLE: [HidingSpot('stand', (-0.5, 0.5), (-0.22, 0.22), (0.0,), ('below', 0.95))],
     COFFEE_TABLE: [HidingSpot('lie', (-0.1, 0.1), (-0.15, 0.15), (0.0,), ('below', 0.34))],
     BOOKSHELF: [HidingSpot('lie', (-0.2, 0.2), (-0.30, -0.12), (0.06, 0.44, 0.81), ('front',))],

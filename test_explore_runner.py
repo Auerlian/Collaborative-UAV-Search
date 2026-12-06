@@ -581,6 +581,24 @@ class VerifyTimingTest(unittest.TestCase):
         runner.on_detections('drone2', 35.0, here, [], 640, 480)
         self.assertTrue(runner._look_done(drone), f'{VERIFY_FRAMES} frames from the point are back')
 
+    def test_on_a_fast_machine_frames_taken_while_turning_or_settling_do_not_end_the_look(self):
+        # A higher real-time factor brings ~1.5 frames per sim second instead of ~0.2: three can come back while the
+        # drone is still turning to face the candidate, and the look ended before it was ever in view.
+        from explore_runner import Goal, VERIFY_FRAMES
+        runner, target = self.setup()
+        drone = runner.drones['drone2']
+        drone.goal = Goal('confirm-x', 'confirm', (2.3, 0.8), 0.0, title='Verify target', target=target['id'])
+        runner._arrived(drone, 30.0)
+        runner.clock = lambda: 40.0
+        for k in range(VERIFY_FRAMES):                                       # just arrived: not settled
+            runner.on_detections('drone2', 30.2 + 0.25 * k, (2.3, 0.8, 1.15, 0.0), [], 640, 480)
+        for k in range(VERIFY_FRAMES):                                       # still turning: 60 degrees off
+            runner.on_detections('drone2', 31.2 + 0.5 * k, (2.3, 0.8, 1.15, math.radians(60)), [], 640, 480)
+        self.assertFalse(runner._look_done(drone), 'none of those frames could have seen the candidate')
+        for k in range(VERIFY_FRAMES):                                       # settled, facing it
+            runner.on_detections('drone2', 33.0 + 0.5 * k, (2.3, 0.8, 1.15, math.radians(5)), [], 640, 480)
+        self.assertTrue(runner._look_done(drone))
+
     def test_a_look_ends_as_soon_as_its_target_is_confirmed(self):
         from explore_runner import Goal
         runner, target = self.setup()

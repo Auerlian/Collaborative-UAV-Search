@@ -88,6 +88,10 @@ VERIFY_NEAR_M = 0.8            # ... (within this): the detector's frames come l
                                # 5 Dec: none in the 5 s look, three at 0.9 just after it, from the verify point)
 VERIFY_JUDGE_S = 5.0           # a look is judged this long after it ends, once those frames' results are in (5 Dec: a
                                # frame taken 0.1 s after the look was judged "not seen" saw the target at 2.8 m)
+VERIFY_SETTLE_S = 1.0          # frames that end a look (VERIFY_FRAMES) are taken this long after arriving, facing the
+VERIFY_FACING_DEG = 20.0       # candidate to within this: on a faster machine (a higher real-time factor) the detector
+                               # returns ~1.5 frames per sim second per drone instead of ~0.2, and three frames came back
+                               # while the drone was still turning to face it: the look ended with none of it in view
 VERIFY_AGAIN_MAX = 1           # a candidate written off by its look but sighted again gets this many more looks
 FINISH_LOOKING_S = 2.0         # If they're already looking, give them their last second.
 SWITCH_GAIN_S = 3.0            # A small shortcut isn't worth turning a teammate around.
@@ -253,7 +257,7 @@ class ExploreRunner:
         self.last_coverage_frame = {}  # per-UAV acquisition time; reject duplicate or old frames
         self.stall_mark, self.stall_since = None, 0.0    # (explored + searched m^2, found) and when it last grew
         self.verify_tries = {}                        # target id -> verification flights so far
-        self.verify_looks = {}                        # drone id -> [[start, end or None, target, point, frames]]
+        self.verify_looks = {}                        # drone id -> [[start, end or None, target, point, frames, yaw]]
         self.verify_pending = []                      # [(target id, drone id, look end)]: judged VERIFY_LATE_S later
         self.verify_failed = {}                       # target id -> when its look was judged "not seen"
         self.verify_again = {}                        # target id -> extra looks given after it was sighted again
@@ -351,7 +355,7 @@ class ExploreRunner:
             looking = drone.goal is not None and drone.goal.kind == 'confirm' and drone.observing_since is not None
             return drone.goal.target if looking else None
         t = stamp - self.t0
-        for start, end, target, point, _ in reversed(self.verify_looks.get(uav, ())):
+        for start, end, target, point, *_ in reversed(self.verify_looks.get(uav, ())):
             if t < start - 0.2:
                 continue
             if end is None or t <= end:
@@ -371,14 +375,26 @@ class ExploreRunner:
         return look is not None and look[4] >= VERIFY_FRAMES
 
     def _count_look_frame(self, uav, stamp, pose):
-        """A detector frame (with boxes or none) taken at the point of this drone's open verify look."""
+        """
+        A detector frame (with boxes or none) taken at the point of this drone's open verify look, settled there and
+        facing the candidate. Counted in frames, not seconds, so a look lasts as long on a fast machine as on the VM.
+        """
         if pose is None or not (math.isfinite(stamp) and stamp > 0):
             return
         t = stamp - self.t0
         for look in self.verify_looks.get(uav, ()):
-            if (look[1] is None and t >= look[0] - 0.2
-                    and math.dist((float(pose[0]), float(pose[1])), look[3]) <= VERIFY_NEAR_M):
+            if (look[1] is None and t >= look[0] + VERIFY_SETTLE_S
+                    and math.dist((float(pose[0]), float(pose[1])), look[3]) <= VERIFY_NEAR_M
+                    and self._facing(pose, look[5] if len(look) > 5 else None)):
                 look[4] += 1
+
+    @staticmethod
+    def _facing(pose, yaw) -> bool:
+        """The camera points within VERIFY_FACING_DEG of yaw (always, with no yaw or no heading in the pose)."""
+        if yaw is None or len(pose) < 4 or not math.isfinite(float(pose[3])):
+            return True
+        off = (float(pose[3]) - yaw + math.pi) % (2 * math.pi) - math.pi
+        return abs(math.degrees(off)) <= VERIFY_FACING_DEG
 
     def _judge_verifies(self, now):
         """Looks whose late frames have had VERIFY_JUDGE_S to arrive: a candidate still not confirmed is written off."""
@@ -2031,7 +2047,7 @@ class ExploreRunner:
             drone.hover_until = now + (DWELL_S if goal.kind == 'search' else
                                        VERIFY_LOOK_MAX_S if goal.kind == 'confirm' else OBSERVE_S)
             if goal.kind == 'confirm' and goal.target is not None:
-                self.verify_looks.setdefault(drone.id, []).append([now, None, goal.target, tuple(goal.xy), 0])
+                self.verify_looks.setdefault(drone.id, []).append([now, None, goal.target, tuple(goal.xy), 0, goal.yaw])
             return
         if goal.kind == 'explore':
             if goal.frontier is None:
