@@ -5,35 +5,45 @@ Mission Planner demo.
 
 ## Setup
 
-Use Ubuntu 24.04 with ROS 2 Jazzy already installed. Install the Gazebo integration:
+Use Ubuntu 24.04 with ROS 2 Jazzy already installed. Run everything from this folder.
 
 ```bash
-sudo apt install ros-jazzy-ros-gz
 source /opt/ros/jazzy/setup.bash
 ```
 
-Run these commands from this folder. There is no colcon build or pip dependency list.
+```bash
+python3 setup_env.py --verify-all
+```
 
-Terminal 1:
+`setup_env.py` installs the missing APT and Python packages, clones and builds PX4-Autopilot in the folder above
+this one, builds MicroXRCEAgent and the `ros2_ws` workspace, and sets up the YOLO environment and detector weights. If an APT package is
+missing it asks for your password once. `start.py` and Mission Control run the same checks when they start (skip
+them with `--skip-setup`). [Setup requirements](documentation/SETUP_REQUIREMENTS.md) lists every dependency and how
+to install each one by hand.
+
+In every new terminal, source ROS and the workspace:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+```
+
+Start the simulation: Gazebo, PX4 SITL and the ROS bridge, with one drone (`drone_1`):
 
 ```bash
 python3 start.py
 ```
 
-Terminal 2, with ROS sourced too:
+- `--drones N` starts 1 to 5 drones, named `drone_1` to `drone_N`.
+- Gazebo runs without a window. Add `--enable-gui` to open the Gazebo GUI.
+- On a machine without a usable GPU, `start.py` switches to software rendering at 0.2× real time with a lighter
+  lidar. `--cpu-mode` forces this.
+- Ctrl+C closes the simulator, PX4 and the bridge.
 
-```bash
-python3 test_drone.py
-```
+Keep the same `ROS_DOMAIN_ID` in every terminal of one run; use different IDs for simultaneous team tests.
 
-The test uses simulator truth to take off to 1 m, hover for five seconds and land.
-It tests basic vertical flight only, not navigation, localisation or obstacle avoidance.
-Wait for its PASS message. Ctrl+C in terminal 1 closes the simulator and bridge.
-
-For three separate drones, start with `python3 start.py --drones 3`.
-Test one at a time with `python3 test_drone.py --drone 1` (or 0 / 2).
-Use `--no-gui` for server-only Gazebo; sensor rendering still needs a working renderer.
-Keep the same ROS_DOMAIN_ID in both terminals; use different IDs for simultaneous team tests.
+To fly the drones, start the SLAM stack and the flight node as set out in
+[Drone flight](documentation/DRONE_FLIGHT.md). It gives the start-up order for one drone and for several.
 
 `world.sdf` is not in Git, so a fresh clone has none. Without it, `start.py` falls back to the small test room
 in `px4_demo/test_room.sdf`. To fly in a generated building with rooms, furniture and hidden targets, generate
@@ -45,6 +55,28 @@ python3 generate_world.py --seed 7 --output world.sdf
 
 Mission Control generates the world itself, so this step is only needed when running `start.py` directly.
 [World generation](documentation/WORLD_GENERATION.md) explains the options.
+
+## Documentation
+
+| Document | What it covers | Main command |
+| --- | --- | --- |
+| [Setup requirements](documentation/SETUP_REQUIREMENTS.md) | Every dependency, and how to install each by hand | `python3 setup_env.py --verify-all` |
+| [Mission Control](documentation/MISSION_CONTROL.md) | The browser dashboard that launches, monitors and replays every demo and mission | `python3 mission_server.py --open` |
+| [Drone flight](documentation/DRONE_FLIGHT.md) | The `drone_flight` package: start-up order, 3D-VFH navigation, adaptive speed and Bayesian tuning | `ros2 run drone_flight drone_flight --n-drones 1` |
+| [SLAM usage](ros2_ws/SLAM_USAGE.md) | The 3D LiDAR SLAM stack for one or several drones, with the shared point cloud and OctoMap | `ros2 launch slam_backend slam_stack.launch.py` |
+| [PX4 waypoint demo](px4_demo/README.md) | PX4 SITL with the x500, 3D LiDAR and camera in a test room | See the README |
+| [World generation](documentation/WORLD_GENERATION.md) | Running the world generator: options, output, and sharing worlds | `python3 generate_world.py --seed 7 --output world.sdf` |
+| [World constraints](documentation/WORLD_CONSTRAINTS.md) | The rules the generator follows, and what it doesn't enforce yet | — |
+| [Capturing a dataset](documentation/CAPTURE_DATASET_USAGE.md) | Capturing labelled images from generated worlds for the detector | `python3 capture_dataset.py targets` |
+| [Mission Planner](mission_planner_handoff/README.md) | The MA52 Mission Planner and computer vision handoff | See the README |
+| [Shared mission records](documentation/MISSION_MODELS.md) | The mission record fields and their checks | `python3 mission_example.py` |
+| [Shared mapping](documentation/SHARED_MAPPING.md) | Shared map inputs and rules | `python3 mapping_example.py` |
+| [Task assignment](documentation/TASK_ASSIGNMENT.md) | Task eligibility, ordering and cancellation | `python3 task_assignment_example.py` |
+| [Role assignment](documentation/ROLE_ASSIGNMENT.md) | Fixed and dynamic Explorer/Finder roles | `python3 role_assignment_example.py` |
+| [Multi-agent collaboration](documentation/COLLABORATION.md) | Sightings, teammate checks, message priority and mission signals | `python3 collaboration_example.py` |
+| [Risk management](documentation/RISK_MANAGEMENT.md) | Restrictions, incidents and rescuing a lost UAV | `python3 risk_example.py` |
+| [Saved experiments](documentation/STRATEGY_RACE.md) | Replaying saved strategy races, fleet experiments and Gazebo missions in Mission Control | `python3 mission_server.py --open` |
+| [Integration status](documentation/INTEGRATION_STATUS.md) | A checkpoint record (21 November 2026) of what had been validated and what was still to integrate | — |
 
 ## MA52 Mission Planner and Computer Vision
 
@@ -68,13 +100,19 @@ Run `python3 generate_world.py --seed 7 --output world.sdf`, then `python3 start
 
 Run `python3 mission_example.py` to save and reload a small mock mission.
 [Shared mission records](documentation/MISSION_MODELS.md) explains the fields and checks.
+
 ## Shared mapping
+
 Run `python3 mapping_example.py` to replay mock poses, map updates and room activity.
 [Shared mapping](documentation/SHARED_MAPPING.md) explains the inputs and rules.
+
 ## Task assignment
+
 Run `python3 task_assignment_example.py` to assign two mock tasks to three mock UAVs, with one cancel and retry.
 [Task assignment](documentation/TASK_ASSIGNMENT.md) explains the eligibility, ordering and cancellation rules.
+
 ## Role assignment
+
 Run `python3 role_assignment_example.py` to run one mock search with fixed roles and with the dynamic Explorer/Finder rule.
 [Role assignment](documentation/ROLE_ASSIGNMENT.md) explains the role rules, requested versus applied roles and the behaviour limits.
 
@@ -91,20 +129,11 @@ Run `python3 risk_example.py` to play a mock doorway with two blockers and a moc
 ## Strategy races
 
 Open [saved strategy and fleet experiments](documentation/STRATEGY_RACE.md) in Mission Control to replay past results.
+
 ## Mission Control
+
 Run `python3 mission_server.py --open` (or double-click `Launch Mission Control.command` on macOS). The home page has one button per demo (world and dataset, vision, room search, SLAM, PX4 navigation, fleet coordination and the combined dashboard). It also opens saved runs for replay.
 [Mission Control](documentation/MISSION_CONTROL.md) explains the views, input formats, the labelled viewer fixture and the limits.
-
-## The six files
-
-| File | Purpose |
-| --- | --- |
-| `world.sdf` | Fixed 8 m × 8 m room, a dividing wall with a 2 m doorway, two obstacles and a pink target block. |
-| `drone.sdf` | Editable quadrotor, motors, Gazebo velocity controller, RGB camera and 2D lidar. Uses primitive geometry with no external meshes or downloads. |
-| `start.py` | Adds one or three drones to the fixed room and starts Gazebo and ROS bridges. Temporary world files are removed on exit. |
-| `test_drone.py` | Small take-off / hover / landing check using simulator height feedback. |
-| `README.md` | Setup, topic names and team starting points. |
-| `.gitignore` | Keeps build output and caches out of Git. |
 
 ## ROS topics
 
