@@ -267,6 +267,7 @@ class ExploreMap:
         self.low = np.zeros((1, 1), bool)         # standing columns no higher than OVERFLY_TOP_M: beds, sofas
         self.overhead = np.zeros((1, 1), bool)    # hanging from FLY_UNDER_M up (lamps): see derived
         self.seen_high = np.zeros((1, 1), bool)   # cells a lidar ray crossed empty at OVERFLY_SEEN_M
+        self.lamp_seen = np.zeros((1, 1), bool)   # cells ever mapped as a lamp: the OctoMap loses and regains them
         self.top = np.zeros((1, 1), np.float32)   # furniture: its top, m above the local floor (0: none)
         self.under = np.zeros((1, 1), np.float32) # raised furniture (tables): its underside, m above the floor (0: none)
         self.searched_top = np.zeros((1, 1), bool)    # furniture tops the cameras have seen from above
@@ -295,7 +296,7 @@ class ExploreMap:
         lo, hi = lo - self.margin, hi + self.margin
         shape = tuple((hi - lo + 1).tolist())
         names = ('seen', 'occ', 'searched', 'view_headings', 'ghost', 'flown', 'hit_x', 'hit_y', 'hit_n', 'furniture', 'hanging', 'tall', 'low',
-                 'seen_high', 'overhead', 'top', 'under', 'searched_top', 'searched_under', 'wall_evidence')
+                 'seen_high', 'overhead', 'top', 'under', 'searched_top', 'searched_under', 'wall_evidence', 'lamp_seen')
         grown = [np.zeros(shape, getattr(self, n).dtype) for n in names]
         if self.seen.size > 1:
             o = self.k0 - lo
@@ -408,6 +409,7 @@ class ExploreMap:
                 high[self._idx(hkeys)] = True
                 high &= ~self.occ
                 self.overhead[:] = high & ~self._lintels(high, self.occ)
+            self.lamp_seen |= self._furniture_and_lamp_cells()[1]
             new = self.occ & ~before
             if len(drones) and new.any():
                 cells = np.argwhere(new)
@@ -1139,7 +1141,7 @@ class ExploreMap:
                                 hanging=self.hanging, tall=self.tall, low=self.low, seen_high=self.seen_high,
                                 overhead=self.overhead, top=self.top, under=self.under,
                                 searched_top=self.searched_top, searched_under=self.searched_under,
-                                wall_evidence=self.wall_evidence,
+                                wall_evidence=self.wall_evidence, lamp_seen=self.lamp_seen,
                                 **{k: np.asarray(v) for k, v in extra.items()})
 
     def _same(self, field) -> bool:
@@ -1736,11 +1738,14 @@ class ExploreMap:
 
     def _furniture_and_lamp_cells(self):
         """(furniture, lamps) cells: not part of a wall (within WALL_NEAR_M of a tall column); lamps hang and are not
-        furniture or a door top."""
+        furniture or a door top. A lamp stays a lamp once mapped (lamp_seen) until something standing is mapped there:
+        its OctoMap cells come and go (seed 111, 6 Dec: 1 to 12 cells for the same lamp, rays past its edges to the
+        ceiling clearing the cells it only partly fills)."""
         near_wall = ndimage.distance_transform_edt(~self.tall) * RES <= WALL_NEAR_M if self.tall.any() else \
             np.zeros_like(self.tall)
         furn = (self.furniture | self.low) & ~self.tall & ~near_wall
-        lamps = (self.overhead | self.hanging) & ~furn & ~self.tall & ~near_wall & ~self._lintels(self.hanging, self.occ)
+        lamps = ((self.overhead | self.hanging | self.lamp_seen) & ~furn & ~self.tall & ~near_wall
+                 & ~self._lintels(self.hanging, self.occ))
         return furn, lamps
 
     def features(self) -> list:
