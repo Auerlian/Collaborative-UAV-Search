@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 import numpy as np  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.action import ActionClient  # noqa: E402
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
@@ -53,6 +54,8 @@ class RosTransport:
         self.land_pubs, self.system_ids = {}, {}
         self.fleet = list(fleet)
         self._last_tf_stamp = {}
+        self.telemetry_cb_group = ReentrantCallbackGroup()
+        self.tf_poll_cb_group = MutuallyExclusiveCallbackGroup()
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, node)
         status_ver = int(getattr(VehicleStatus, 'MESSAGE_VERSION', 0) or 0)
@@ -67,22 +70,26 @@ class RosTransport:
             # PX4's own attitude: the runner takes a drone that tips over out of the mission (CrashWatch).
             px4 = f'/drone{n}/fmu'
             node.create_subscription(VehicleAttitude, f'{px4}/out/vehicle_attitude',
-                                     lambda m, u=uav: self._attitude(u, m), qos_profile_sensor_data)
+                                     lambda m, u=uav: self._attitude(u, m), qos_profile_sensor_data,
+                                     callback_group=self.telemetry_cb_group)
             # PX4's own position (its estimator, on the simulated GPS): the runner compares how far it and SLAM say
             # the drone moved, and watches PX4's position resets (a GPS jump accepted), to notice a kidnap.
             node.create_subscription(VehicleLocalPosition, f'{px4}/out/vehicle_local_position{lpos_suffix}',
-                                     lambda m, u=uav: self._local_position(u, m), qos_profile_sensor_data)
+                                     lambda m, u=uav: self._local_position(u, m), qos_profile_sensor_data,
+                                     callback_group=self.telemetry_cb_group)
             # Landing: mission control's "landed" and the mission's end land the drone for real.
             node.create_subscription(VehicleStatus, f'{px4}/out/vehicle_status{status_suffix}',
                                      lambda m, u=uav, d_num=int(n): self._status(u, d_num, m),
-                                     qos_profile_sensor_data)
+                                     qos_profile_sensor_data,
+                                     callback_group=self.telemetry_cb_group)
             self.land_pubs[uav] = node.create_publisher(VehicleCommand, f'{px4}/in/vehicle_command{cmd_suffix}', 10)
             # camera_info comes with every frame and is tiny; subscribing to three image streams is wasted load.
             node.create_subscription(CameraInfo, f'/drone_{n}/camera_info', lambda m, u=uav: self._camera(u),
-                                     qos_profile_sensor_data)
+                                     qos_profile_sensor_data,
+                                     callback_group=self.telemetry_cb_group)
             self.clients[uav] = ActionClient(node, TargetSetpointCoordinates, f'/drone{n}/target_setpoint_coordinates')
             self.param_clients[uav] = node.create_client(SetParameters, f'/drone_flight_{n}/set_parameters')
-        node.create_timer(0.05, self._poll_tf_poses)
+        node.create_timer(0.05, self._poll_tf_poses, callback_group=self.tf_poll_cb_group)
 
     def _poll_tf_poses(self):
         for uav in self.fleet:
@@ -283,6 +290,9 @@ class MissionNode(Node):
         # third of the truth, and rooms failed (Gazebo deploys 2026-11-24). Timers run on it too.
         super().__init__('room_mission', parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, True)])
         self.fleet = [f'drone{i}' for i in range(1, args.drones + 1)]
+        self.detection_cb_group = MutuallyExclusiveCallbackGroup()
+        self._det_lock = threading.Lock()
+        self._det_queue = deque(maxlen=400)
         self.transport = RosTransport(self, self.fleet)
         self.runner = self.explore_runner(args)
         self.started = False
@@ -316,7 +326,8 @@ class MissionNode(Node):
         self.create_subscription(PointCloud2, '/octomap_point_cloud_centers', self.on_octomap, latched)
         from drone_measurements.msg import Keyframe
         self.create_subscription(Keyframe, '/keyframe_result', self.on_scan, 10)
-        self.create_subscription(String, '/mission_live/detections', self.on_detections, 10)
+        self.create_subscription(String, '/mission_live/detections', self.on_detections, 100,
+                                 callback_group=self.detection_cb_group)
         return runner
 
     def on_octomap(self, msg):
@@ -350,8 +361,16 @@ class MissionNode(Node):
         if uav not in self.fleet:
             return
         stamp = float(d.get('stamp', 0.0))
-        pose = self.transport.pose_at(uav, stamp)
-        self.runner.on_detections(uav, stamp, pose, d.get('boxes', []), int(d.get('w', 0)), int(d.get('h', 0)))
+        with self._det_lock:
+            self._det_queue.append((uav, stamp, d.get('boxes', []), int(d.get('w', 0)), int(d.get('h', 0))))
+
+    def _drain_detections(self):
+        with self._det_lock:
+            pending = list(self._det_queue)
+            self._det_queue.clear()
+        for uav, stamp, boxes, w, h in pending:
+            pose = self.transport.pose_at(uav, stamp)
+            self.runner.on_detections(uav, stamp, pose, boxes, w, h)
 
     def read_commands(self):
         """Mission Control writes one JSON file per button press ({uav, action, ...}); each is done once and kept,
@@ -381,6 +400,7 @@ class MissionNode(Node):
             self.runner.t0 = self.sim_seconds()   # mission time starts with the simulation clock
             self.started = True
         self.read_commands()
+        self._drain_detections()
         self.runner.tick()
         summary = self.runner.summary()
         notes = self.runner.notes

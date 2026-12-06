@@ -227,14 +227,18 @@ class TargetMap:
         self.last_origin, self.last_ray = origin, ray
         return origin[:2] + t * ray[:2]
 
-    def plausible_size(self, box, origin, point, width, base: float = 0.0) -> bool:
+    def plausible_size(self, box, origin, point, width, base: float = 0.0, height: int = 0) -> bool:
         """The box's height fits a TARGET_HEIGHT_M figure standing at that point, `base` m up (within a factor of 2;
-        on furniture it may be mostly hidden in or behind it: ON_FURNITURE_MIN_SHARE)."""
+        on furniture it may be mostly hidden in or behind it: ON_FURNITURE_MIN_SHARE). When a box is clipped at the
+        top or bottom frame border, only part of the figure is visible so the lower height bound is relaxed."""
         scale = self.cx * 2.0 / width if width else 1.0
         pixels = (box['y2'] - box['y1']) * scale
         distance = math.dist(origin, (point[0], point[1], base + TARGET_HEIGHT_M / 2))
         expected = self.fx * TARGET_HEIGHT_M / max(distance, 0.3)
-        least = ON_FURNITURE_MIN_SHARE if base > 0 else 0.5
+        clipped = height > 0 and (float(box['y2']) >= height - 2.0 or float(box['y1']) <= 2.0)
+        if clipped and float(box.get('confidence', 0.0)) >= 0.70:
+            return pixels <= expected * 2.0
+        least = ON_FURNITURE_MIN_SHARE if (base > 0 or clipped) else 0.5
         return expected * least <= pixels <= expected * 2.0
 
     def add(self, drone: str, sim_t: float, pose, box: dict, width: int, height: int, accept=None, context=None,
@@ -265,7 +269,7 @@ class TargetMap:
         why.update(range_m=reach, xy=[round(float(point[0]), 2), round(float(point[1]), 2)], base_m=base)
         if base > TARGET_MAX_BASE_M and not on_surface_top(heights, point):
             return self.decide(drone, sim_t, 'too high on a wall for a target', **why)
-        if not self.plausible_size(box, origin, point, width, base):
+        if not self.plausible_size(box, origin, point, width, base, height=height):
             return self.decide(drone, sim_t, 'wrong size for its range', **why)
         if reach > TARGET_MAX_RANGE_M:
             return self.decide(drone, sim_t, 'too far', **why)
