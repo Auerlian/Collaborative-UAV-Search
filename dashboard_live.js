@@ -180,6 +180,20 @@
         try { return JSON.parse(line); } catch (error) { return null; }
       }).filter((frame) => frame && Number.isFinite(frame.sim_t));
     },
+    // Recordings made before the recorder kept the mission's last moment end one step early: the last target is
+    // confirmed as the mission ends, and that state (state.json) was never written as a frame, so a 3/3 replay
+    // ended on 2/3. The run's final state is added as its last frame when it is later and differs.
+    async addFinalState(q) {
+      const last = this.frames[this.frames.length - 1];
+      if (!last) return;
+      try {
+        const r = await fetch(`/api/live${q}`, {cache: 'no-store'});
+        const state = r.ok ? (await r.json()).state : null;
+        const confirmed = (s) => ((s.targets && s.targets.found) || []).filter((t) => t && t.confirmed).length;
+        if (state && Number.isFinite(state.sim_t) && state.sim_t > last.sim_t && state.run_id === last.run_id &&
+          (state.finished !== last.finished || confirmed(state) !== confirmed(last))) this.frames.push(state);
+      } catch (error) { /* the recording plays without it */ }
+    },
 
     // ---------- Lifecycle ----------
     mount(run, drone = null) {
@@ -315,6 +329,7 @@
           if (!frames.ok) throw new Error(frames.status === 404 ? 'This mission has no live recording.' : `HTTP ${frames.status}`);
           this.frames = this.parseFrames(await frames.text());
           this.index = index.ok ? await index.json() : {cams: {}, octomap: []};
+          await this.addFinalState(q);
         }
         if (!guided) await this.loadWorld(q);
         if (!this.mounted || this.run !== run || !!this.guided !== !!guided) return;
@@ -529,7 +544,8 @@
       // Replay bar
       p.play = h('button', {class: 'mc-btn', type: 'button', onclick: () => { if (this.t >= this.t1) this.seek(this.t0, true); this.playing = !this.playing; this.lastTick = 0; this.dirty = true; }}, 'Play');
       p.seek = h('input', {type: 'range', min: '0', max: '1', step: '0.1', 'aria-label': 'Replay time',
-        oninput: () => { const t = Number(p.seek.value); this.seek(t, t < this.t); }});
+        // the range's 0.1 s steps count from the start, so its end can stop short of the last frame: the end is the end
+        oninput: () => { let t = Number(p.seek.value); if (t > this.t1 - 0.1) t = this.t1; this.seek(t, t < this.t); }});
       p.speedBtns = SPEEDS.map((sp) => h('button', {class: 'mc-btn small', type: 'button', 'aria-pressed': String(sp === this.speed),
         onclick: () => this.setSpeed(sp)}, `${sp}×`));
       p.time = h('output', {}, '');

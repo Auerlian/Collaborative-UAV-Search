@@ -33,6 +33,10 @@ TARGET_MAX_BASE_M = 1.0        # a target met at an obstacle's face (in a booksh
 ON_FURNITURE_MIN_SHARE = 0.12  # a target on furniture may show this little of itself (a figure poking 6-14 cm out of a
                                # mattress: generate_world's hard targets); on the floor it must show half or more
 SIGHTING_MIN_HEIGHT_M = 0.6    # a drone lower than this (landed, crashed) is not searching
+UNDER_TOP_M = 0.2              # a ray this far below a furniture top where it meets it passes under it (surface_point)
+OPENING_EDGE_M = 0.3           # a solid this thin along the ray, with open space past it all the way down, is the edge
+                               # of an opening (a door's jamb), not a shelf: seed 111, 7 Dec: a figure 3.75 m away seen
+                               # through a doorway was put on the jamb 1.2 m away, 2.6 m short, and confirmed twice
 TWIN_M = 2.0                   # sightings this close to a confirmed target are that target
 VERIFY_SAME_M = 2.0            # a clear verify frame this close to the candidate looked at is that candidate, whichever
                                # candidate it lands nearest: one figure seen from afar is often two candidates 1.2-1.6 m
@@ -181,16 +185,30 @@ class TargetMap:
         found = heights(pts[:, :2])
         top, under = (np.asarray(a, float) for a in found[:2])
         solid = np.asarray(found[2], bool) if len(found) > 2 else np.zeros(len(pts), bool)
-        on_top = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under)
+        # Landing on a top: the ray comes down to it, near or above its height (the map's top is the highest cell
+        # around, so a ray onto a bath's rim meets it up to ~10 cm below). A ray well below a top where it meets it
+        # runs under it (a table the map does not know is raised): seed 505, 6 Dec: a figure under a 1 m dining table,
+        # seen from 1-2 m at 0.87-0.93, was put on the table's edge 1.9 m short of it, too far off to count as found.
+        # With 5 cm here, the next run's bath target was put on the floor beyond the bath and every frame rejected.
+        before = np.concatenate(([origin[2]], pts[:-1, 2]))
+        on_top = (top > 0) & (pts[:, 2] <= top + 0.02) & (pts[:, 2] > under) & (before > top - UNDER_TOP_M)
         # The face of an obstacle with no top (a tall bookshelf): the target is in it, where the ray meets it. Carried
         # on to the floor behind, it was placed 1.4 m past the target and its view was "blocked on the map" (live
         # seed 131 hard, 5 Dec: a verify look saw it 6 times at 0.88-0.95, every one rejected).
         at_face = solid & (pts[:, 2] > 0.05)
         hit = on_top | at_face
+        self.last_face = None
         if not hit.any():
             return np.asarray(point, float), 0.0
         k = int(np.argmax(hit))
         if not on_top[k]:
+            # How thick the solid is along the ray, and whether the ray then runs clear down to the floor: add() uses
+            # these to tell the edge of an opening (thin, open beyond) from a shelf (deep, or more solid behind).
+            end = k
+            while end < len(pts) and solid[end]:
+                end += 1
+            self.last_face = {'run_m': float(np.linalg.norm(pts[min(end, len(pts) - 1), :2] - pts[k, :2])),
+                              'clear_after': end < len(pts) and not hit[end:].any()}
             return pts[max(0, k - 1), :2], float(pts[k, 2])
         # Where the ray crosses that top's height, between the last sample above it and this one (not the sample:
         # 5 cm along a ray this shallow is ~10 cm across the bed).
@@ -241,6 +259,18 @@ class TargetMap:
         least = ON_FURNITURE_MIN_SHARE if (base > 0 or clipped) else 0.5
         return expected * least <= pixels <= expected * 2.0
 
+    def through_opening(self, box, origin, floor, width) -> bool:
+        """
+        Whether the obstacle face surface_point stopped the ray at is only the edge of an opening the target was seen
+        through: the solid is thin along the ray (OPENING_EDGE_M), the ray runs clear past it down to the floor, the
+        box is a whole figure standing at that floor point (not a few cm poking out of a shelf), and the OctoMap's
+        line of sight to it is clear. Then the target stands on the floor beyond, not in the jamb.
+        """
+        face = getattr(self, 'last_face', None)
+        if not face or face['run_m'] > OPENING_EDGE_M or not face['clear_after']:
+            return False
+        return self.plausible_size(box, origin, floor, width, 0.0) and self.line_of_sight(origin, floor, 0.0)
+
     def add(self, drone: str, sim_t: float, pose, box: dict, width: int, height: int, accept=None, context=None,
             heights=None, verifying=False):
         """
@@ -264,7 +294,11 @@ class TargetMap:
         origin = self.last_origin
         base = 0.0
         if heights is not None:
+            floor = point
             point, base = self.surface_point(point, heights)
+            if self.through_opening(box, origin, floor, width):
+                point, base = floor, 0.0
+                why.update(through_opening=True)
         reach = math.dist(origin[:2], point)
         why.update(range_m=reach, xy=[round(float(point[0]), 2), round(float(point[1]), 2)], base_m=base)
         if base > TARGET_MAX_BASE_M and not on_surface_top(heights, point):

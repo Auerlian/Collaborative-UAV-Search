@@ -122,6 +122,43 @@ def shelf_heights(xy):
     return np.zeros(len(xy)), np.zeros(len(xy)), on
 
 
+def table_heights(xy):
+    """A dining table (top 1.0 m, its underside not mapped) from x 4.4 to 5.6, y 1.6 to 2.8: (top, underside)."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    on = (xy[:, 0] >= 4.4) & (xy[:, 0] <= 5.6) & (xy[:, 1] >= 1.6) & (xy[:, 1] <= 2.8)
+    return np.where(on, 1.0, 0.0), np.zeros(len(xy))
+
+
+def OnFurnitureTest_targets():
+    return TargetMap(CAMERA, [])
+
+
+class UnderTableTest(unittest.TestCase):
+    def test_a_target_under_a_table_is_placed_on_the_floor_under_it(self):
+        # Seed 505, 6 Dec: the figure under a 1 m table was put on the table's near edge, 1.9 m short of it.
+        for x in (2.6, 3.4):                                           # 1.6-2.4 m from it
+            targets = TargetMap(CAMERA, [])
+            pose = (x, 2.2, 1.15, 0.0, 0.0, 0.0)
+            u, v = pixel_of_tilted((5.0, 2.2), pose)
+            _, top = pixel_of_tilted((5.0, 2.2), pose, height=0.43)
+            hit = targets.add('drone2', 1.0, pose, {'x1': u - 8, 'x2': u + 8, 'y1': top, 'y2': v, 'confidence': 0.9},
+                              640, 480, heights=table_heights)
+            self.assertIsNotNone(hit, list(targets.trace))
+            self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
+            self.assertEqual(hit['base_m'], 0.0)
+
+    def test_a_target_standing_on_the_table_is_still_placed_on_it(self):
+        targets = TargetMap(CAMERA, [])
+        pose = (1.4, 2.2, 1.15, 0.0, 0.0, 0.0)
+        u, v = pixel_of_tilted((5.0, 2.2), pose, height=1.0)
+        _, top = pixel_of_tilted((5.0, 2.2), pose, height=1.1)
+        hit = targets.add('drone2', 1.0, pose, {'x1': u - 6, 'x2': u + 6, 'y1': top, 'y2': v, 'confidence': 0.9},
+                          640, 480, heights=table_heights)
+        if hit is not None:                                             # it may be refused as too high: never misplaced
+            self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.15)
+            self.assertEqual(hit['base_m'], 1.0)
+
+
 class InShelfTest(unittest.TestCase):
     def shelf_box(self, targets, z, conf=0.9, height=1.15):
         pose = (2.0, 2.2, height, 0.0, 0.0, 0.0)                    # 2.6 m in front of the shelf, facing it
@@ -146,6 +183,36 @@ class InShelfTest(unittest.TestCase):
         self.assertEqual(targets.trace[-1]['decision'], 'too high on a wall for a target')
 
 
+def jamb_heights(xy):
+    """A wall's edge 0.1 m thick at x 4.6-4.7 (a door's jamb, no top), open floor past it: (top, underside, solid)."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    on = (xy[:, 0] >= 4.6) & (xy[:, 0] <= 4.7)
+    return np.zeros(len(xy)), np.zeros(len(xy)), on
+
+
+class ThroughDoorwayTest(unittest.TestCase):
+    """Seed 111, 7 Dec: a figure 3.75 m away, seen through a doorway, was put on the jamb 1.2 m away and confirmed as a
+    second target."""
+    def seen(self, targets, top_z):
+        pose = (2.0, 2.2, 1.15, 0.0, 0.0, 0.0)
+        u, v = pixel_of_tilted((6.2, 2.2), pose, height=0.0)                  # standing on the floor 4.2 m away
+        _, top = pixel_of_tilted((6.2, 2.2), pose, height=top_z)
+        return targets.add('drone3', 1.0, pose, {'x1': u - 10, 'x2': u + 10, 'y1': top, 'y2': v, 'confidence': 0.94},
+                           640, 480, heights=jamb_heights)
+
+    def test_a_whole_figure_seen_past_a_jamb_stands_on_the_floor_beyond_it(self):
+        targets = TargetMap(CAMERA, [])
+        hit = self.seen(targets, 0.43)
+        self.assertIsNotNone(hit, list(targets.trace))
+        self.assertLess(math.dist(hit['xy'], (6.2, 2.2)), 0.3)
+        self.assertEqual(hit['base_m'], 0.0)
+
+    def test_a_sliver_at_the_same_face_still_counts_as_in_it(self):
+        targets = TargetMap(CAMERA, [])                                    # too small to be a whole figure beyond
+        self.seen(targets, 0.03)
+        self.assertLess(targets.trace[-1]['xy'][0], 4.8, list(targets.trace))
+
+
 class OnFurnitureTest(unittest.TestCase):
     def poke(self, targets, t, heights):
         """A figure on the bed at (5.0, 2.2) showing its top 0.1 m above the mattress."""
@@ -161,6 +228,18 @@ class OnFurnitureTest(unittest.TestCase):
         self.assertIsNotNone(hit, list(targets.trace))
         self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.1)
         self.assertEqual(hit['base_m'], 0.6)
+
+    def test_a_target_in_a_bath_mapped_a_little_higher_than_its_rim_is_placed_in_it(self):
+        # Seed 505, 6 Dec: the map's top over a bath is its highest cell around, above the rim the ray meets. A rule
+        # for rays running under tables (5 cm) put the figure on the floor beyond, and 8 frames at 0.9 were rejected.
+        def bath_heights(xy):
+            xy = np.asarray(xy, float).reshape(-1, 2)
+            on = (xy[:, 0] >= 4.6) & (xy[:, 0] <= 5.4) & (xy[:, 1] >= 1.4) & (xy[:, 1] <= 3.0)
+            return np.where(on, 0.72, 0.0), np.zeros(len(xy))           # the figure's visible bottom at 0.6 m
+        hit = self.poke(OnFurnitureTest_targets(), 1.0, bath_heights)
+        self.assertIsNotNone(hit)
+        self.assertLess(math.dist(hit['xy'], (5.0, 2.2)), 0.5)
+        self.assertGreater(hit['base_m'], 0.5)
 
     def test_without_the_map_s_heights_it_was_put_behind_the_bed_and_rejected(self):
         targets = TargetMap(CAMERA, [])

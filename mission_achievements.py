@@ -57,6 +57,14 @@ def mission_results(missions: Path) -> list:
         crashes = sum("crash" in str(i.get("why", "")) for i in incidents)
         last = _last_line(folder / "live" / "frames.jsonl")
         targets = (last or {}).get("targets") or {}
+        # Older recordings miss the mission's last moment (the last target is confirmed as it ends): when the
+        # final live state (state.json) is the finished mission's, its targets are the result
+        try:
+            final = json.loads((folder / "live" / "state.json").read_text()) if last is not None else None
+        except (OSError, ValueError):
+            final = None
+        if final and final.get("finished") and final.get("run_id") == last.get("run_id") and final.get("targets"):
+            targets = final["targets"]
         out.append({"run": folder.name, "finished": bool(record.get("finished")), "rooms": len(tasks), "searched": done,
                     "crashes": crashes, "incidents": len(incidents), "mission_t": record.get("t"),
                     "recorded": last is not None, "targets_total": targets.get("total"),

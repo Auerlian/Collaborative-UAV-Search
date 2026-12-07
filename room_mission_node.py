@@ -434,10 +434,8 @@ def main(argv=None):
     parser.add_argument('--full-search', action='store_true',
                         help='explore: search every reachable space instead of stopping when all targets are found')
     parser.add_argument('--targets', type=int, default=None, help='explore: hidden targets (default: count in --world)')
-    parser.add_argument('--face-travel', action=argparse.BooleanOptionalAction,
-                        default=os.environ.get('MISSION_FACE_TRAVEL', '1') != '0',
-                        help='drone_flight faces the way it travels while moving (on by default; --no-face-travel or '
-                             'MISSION_FACE_TRAVEL=0 turns it off)')
+    parser.add_argument('--face-travel', action='store_true', default=os.environ.get('MISSION_FACE_TRAVEL') == '1',
+                        help='drone_flight faces the way it travels while moving (also MISSION_FACE_TRAVEL=1)')
     args = parser.parse_args(argv)
     args.out = args.out or str(ROOT / 'mission_runs' / 'missions' / args.run_id)
     # Explicit domain: never inherit a value changed by an imported module (see room_mission.py).

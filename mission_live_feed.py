@@ -81,6 +81,11 @@ def mission_targets(found: dict | None, truth: list) -> dict | None:
     return out
 
 
+def confirmed_count(targets: dict | None) -> int:
+    """How many targets a live state shows confirmed."""
+    return sum(1 for t in ((targets or {}).get('found') or []) if isinstance(t, dict) and t.get('confirmed'))
+
+
 def world_layers(world: Path, drones: int) -> dict:
     """Static layers for the five views, from the same map the mission plans on (Fan's GeneratedRegionMap)."""
     import room_mission as rm
@@ -320,6 +325,7 @@ def main(argv=None) -> int:
         except ImportError as error:
             node.get_logger().warning(f'Task-map snapshots unavailable: {error}')
     last_record = -1e9
+    last_key = (False, 0)
     started = time.time()
     node.get_logger().info(f'live feed for {", ".join(names)} -> {out}')
     try:
@@ -393,8 +399,12 @@ def main(argv=None) -> int:
                 if record_octo:
                     (out / 'octomap' / f'{int(now * 1000)}.json').write_bytes(octomap)
             copy_explore(now)
-            if now - last_record >= RECORD_PERIOD_S and now > 0:
-                last_record = now
+            # A confirmation or the mission's end is recorded at once, not at the next 0.5 s: the mission ends the
+            # moment its last target is confirmed, so that state came 0.45 s after the last frame and was never
+            # recorded (seed 111, 7 Dec: the replay ended at 2/3 on a 3/3 run)
+            key = (state['finished'], confirmed_count(state['targets']))
+            if now > 0 and (now - last_record >= RECORD_PERIOD_S or key != last_key):
+                last_record, last_key = now, key
                 frames.write(raw.decode() + '\n')
     except KeyboardInterrupt:
         pass
